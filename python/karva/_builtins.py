@@ -29,8 +29,6 @@ if TYPE_CHECKING:
 
     from karva._benchmark import Benchmark
     from karva._fixtures.mocker import MockerFixture
-
-from karva._fixtures.mocker import MockerFixture
 from karva._fixtures.monkeypatch import MockEnv
 from karva._fixtures.recwarn import WarningsRecorder
 from karva._fixtures.tmpdir import LegacyPath, TempPathFactory
@@ -47,7 +45,6 @@ __all__ = [
     "capsysbinary",
     "mocker",
     "monkeypatch",
-    "mocker",
     "recwarn",
     "temp_dir",
     "temp_path",
@@ -75,6 +72,8 @@ def monkeypatch() -> Generator[MockEnv, None, None]:
 @fixture
 def mocker() -> Generator[MockerFixture, None, None]:
     """Provide call-aware mocks and restore patches after each test attempt."""
+    from karva._fixtures.mocker import MockerFixture
+
     mocks = MockerFixture()
     try:
         yield mocks

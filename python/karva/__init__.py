@@ -1,16 +1,9 @@
 """Karva is a Python test framework, written in Rust."""
 
-<<<<<<< HEAD
 from importlib import import_module
 from typing import TYPE_CHECKING
 
 from karva._fixtures.monkeypatch import MockEnv
-=======
-from karva._approx import approx
-from karva._builtins import MockEnv
-from karva._fixtures.mocker import MockerFixture
-from karva._fixtures.recwarn import deprecated_call, warns
->>>>>>> 924935cf (Add a built-in mocker fixture)
 from karva._importorskip import importorskip
 from karva._karva import (
     Command,
@@ -71,7 +64,6 @@ __all__: list[str] = [
     "FailError",
     "MockEnv",
     "MockerFixture",
-    "MockerFixture",
     "RaisesContext",
     "SkipError",
     "SnapshotMismatchError",
@@ -92,3 +84,17 @@ __all__: list[str] = [
     "tags",
     "warns",
 ]
+
+
+if TYPE_CHECKING:
+    from karva._fixtures.mocker import MockerFixture
+
+
+def __getattr__(name: str) -> object:
+    """Load mock helpers only when requested, keeping worker startup light."""
+    if name == "MockerFixture":
+        from karva._fixtures.mocker import MockerFixture
+
+        globals()[name] = MockerFixture
+        return MockerFixture
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
