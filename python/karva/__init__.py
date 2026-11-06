@@ -1,9 +1,16 @@
 """Karva is a Python test framework, written in Rust."""
 
+<<<<<<< HEAD
 from importlib import import_module
 from typing import TYPE_CHECKING
 
 from karva._fixtures.monkeypatch import MockEnv
+=======
+from karva._approx import approx
+from karva._builtins import MockEnv
+from karva._fixtures.mocker import MockerFixture
+from karva._fixtures.recwarn import deprecated_call, warns
+>>>>>>> 924935cf (Add a built-in mocker fixture)
 from karva._importorskip import importorskip
 from karva._karva import (
     Command,
@@ -31,6 +38,7 @@ __version__ = "0.0.1-alpha.14"
 if TYPE_CHECKING:
     from karva._approx import approx
     from karva._benchmark import Benchmark
+    from karva._fixtures.mocker import MockerFixture
     from karva._fixtures.recwarn import deprecated_call, warns
 
 
@@ -38,6 +46,8 @@ def __getattr__(name: str) -> object:
     match name:
         case "Benchmark":
             module = "karva._benchmark"
+        case "MockerFixture":
+            module = "karva._fixtures.mocker"
         case "approx":
             module = "karva._approx"
         case "deprecated_call" | "warns":
@@ -60,6 +70,8 @@ __all__: list[str] = [
     "ExceptionInfo",
     "FailError",
     "MockEnv",
+    "MockerFixture",
+    "MockerFixture",
     "RaisesContext",
     "SkipError",
     "SnapshotMismatchError",
