@@ -57,12 +57,12 @@ jobs:
     name: Build wheels
     needs: generate-release
     if: github.event_name == 'workflow_dispatch'
-    uses: ./.github/workflows/build-wheels.yml
+    uses: ./.github/workflows/build-wheels.yml # zizmor: ignore[self-repository] -- actionlint rejects the $/ syntax.
 
   build-language-server:
     name: Build language server
     needs: generate-release
-    uses: ./.github/workflows/build-language-server.yml
+    uses: ./.github/workflows/build-language-server.yml # zizmor: ignore[self-repository] -- actionlint rejects the $/ syntax.
 
   create-release:
     name: Create GitHub release

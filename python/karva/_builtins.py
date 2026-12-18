@@ -155,8 +155,8 @@ class _CapfdFixture:
         self._real_stderr = real_stderr
         self._saved_stdout_fd = os.dup(1)
         self._saved_stderr_fd = os.dup(2)
-        self._out_file: BinaryIO = tempfile.TemporaryFile(mode="w+b")  # ruff: ignore[open-file-with-context-handler]
-        self._err_file: BinaryIO = tempfile.TemporaryFile(mode="w+b")  # ruff: ignore[open-file-with-context-handler]
+        self._out_file: BinaryIO = tempfile.TemporaryFile(mode="w+b")  # ruff: ignore[open-file-without-context-manager]
+        self._err_file: BinaryIO = tempfile.TemporaryFile(mode="w+b")  # ruff: ignore[open-file-without-context-manager]
         os.dup2(self._out_file.fileno(), 1)
         os.dup2(self._err_file.fileno(), 2)
         self._stdout = io.TextIOWrapper(
