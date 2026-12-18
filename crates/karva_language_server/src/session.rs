@@ -13,6 +13,7 @@ mod workspace_symbols;
 pub(super) use workspace_symbols::PreparedWorkspaceSymbols;
 use workspace_symbols::WorkspaceSymbolCache;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -147,10 +148,17 @@ impl PreparedDiagnostics {
             if cancellation.is_cancelled() {
                 return None;
             }
-            let project_root = project.cwd().clone();
+            let project_root = project.cwd();
+            let entry = match projects.entry(project_root.clone()) {
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().1.push(document.path);
+                    continue;
+                }
+                Entry::Vacant(entry) => entry,
+            };
             let project_sources = open_sources
                 .iter()
-                .filter(|(path, _)| path.starts_with(&project_root))
+                .filter(|(path, _)| path.starts_with(project_root))
                 .map(|(path, source)| (path.clone(), source.clone()))
                 .collect();
             let cache = match source_index_cache(
@@ -182,11 +190,7 @@ impl PreparedDiagnostics {
                 cache,
             )
             .with_system(system);
-            projects
-                .entry(project_root)
-                .or_insert_with(|| (prepared_index, Vec::new()))
-                .1
-                .push(document.path);
+            entry.insert((prepared_index, vec![document.path]));
         }
 
         for (prepared_index, paths) in projects.into_values() {
@@ -831,6 +835,38 @@ mod tests {
             &first.current_source,
             &second.current_source
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostics_analyze_every_document_sharing_a_project() -> anyhow::Result<()> {
+        let temporary = tempfile::tempdir()?;
+        std::fs::create_dir(temporary.path().join(".git"))?;
+        let mut session = Session::new(
+            PositionEncoding::UTF16,
+            lsp_types::MarkupKind::PlainText,
+            false,
+            false,
+            None,
+            Workspaces::new(Vec::new(), PythonVersion::PY312, None)?,
+        );
+        for name in ["test_first.py", "test_second.py"] {
+            let uri = lsp_types::Uri::from_file_path(temporary.path().join(name))
+                .map_err(|()| anyhow::anyhow!("temporary file URI"))?;
+            session.open_document(TextDocument::new(
+                uri,
+                "def test_example(missing): pass\n".to_owned(),
+                1,
+                lsp_types::LanguageKind::Python,
+            ));
+        }
+
+        let analysis = session.prepare_diagnostics().analyze().expect("active job");
+        assert!(analysis.errors_by_path.is_empty());
+        assert_eq!(analysis.diagnostics_by_path.len(), 2);
+        for path in &analysis.open_python_paths {
+            assert_eq!(analysis.diagnostics_by_path[path].len(), 1);
+        }
         Ok(())
     }
 
