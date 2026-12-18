@@ -20,7 +20,7 @@ env:
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
   # renovate: datasource=github-releases depName=astral-sh/hawk
-  HAWK_VERSION: 0.1.17
+  HAWK_VERSION: 0.1.18
   # Build abi3 wheels against the oldest supported Python.
   MINIMUM_PYTHON_VERSION: "3.11"
   # Main test interpreter; keep this exact version preinstalled before nextest starts.
@@ -212,6 +212,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: "Select the Rust compiler Hawk was built with"
+        run: rustup override set 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
