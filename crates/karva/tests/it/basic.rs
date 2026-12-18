@@ -4023,9 +4023,13 @@ assert warns is recwarn.warns
             "test_imports.py",
             r#"
 import subprocess
+import sys
 
 def test_fresh_import():
-    subprocess.run(["uv", "run", "--no-project", "--active", "check_imports.py"], check=True)
+    subprocess.run(
+        ["uv", "run", "--no-project", "--python", sys.executable, "check_imports.py"],
+        check=True,
+    )
 "#,
         ),
     ]);
