@@ -3995,3 +3995,53 @@ fn rejects_unsupported_class_method_selector_with_case_index() {
       Cause: test selector `<temp_dir>/test.py::TestCheckout::test_total[0]` is unsupported: Karva only runs top-level test functions; use `path.py::test_function` instead of a class or nested selector
     ");
 }
+
+#[test]
+fn test_package_import_defers_fixture_and_assertion_helpers() {
+    let context = TestContext::with_files([
+        (
+            "check_imports.py",
+            r#"
+import sys
+import karva
+
+assert set(karva.__all__) <= set(dir(karva))
+for module in ("_builtins", "_approx", "_fixtures.recwarn", "_benchmark"):
+    assert f"karva.{module}" not in sys.modules
+
+from karva import MockEnv, approx, deprecated_call, warns
+from karva import _approx, _builtins
+from karva._fixtures import recwarn
+
+assert MockEnv is _builtins.MockEnv
+assert approx is _approx.approx
+assert deprecated_call is recwarn.deprecated_call
+assert warns is recwarn.warns
+"#,
+        ),
+        (
+            "test_imports.py",
+            r#"
+import subprocess
+import sys
+
+def test_fresh_import():
+    subprocess.run(
+        ["uv", "run", "--no-project", "--python", sys.executable, "check_imports.py"],
+        check=True,
+    )
+"#,
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_imports::test_fresh_import
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
