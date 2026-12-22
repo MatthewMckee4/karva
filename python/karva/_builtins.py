@@ -81,16 +81,6 @@ def mocker() -> Generator[MockerFixture, None, None]:
         mocks.stopall()
 
 
-@fixture
-def mocker() -> Generator[MockerFixture, None, None]:
-    """Provide call-aware mocks and restore patches after each test attempt."""
-    mocks = MockerFixture()
-    try:
-        yield mocks
-    finally:
-        mocks.stopall()
-
-
 class CaptureResult(NamedTuple):
     """Captured stdout and stderr from :fixture:`capsys` / :fixture:`capfd`."""
 

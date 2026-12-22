@@ -84,17 +84,3 @@ __all__: list[str] = [
     "tags",
     "warns",
 ]
-
-
-if TYPE_CHECKING:
-    from karva._fixtures.mocker import MockerFixture
-
-
-def __getattr__(name: str) -> object:
-    """Load mock helpers only when requested, keeping worker startup light."""
-    if name == "MockerFixture":
-        from karva._fixtures.mocker import MockerFixture
-
-        globals()[name] = MockerFixture
-        return MockerFixture
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
