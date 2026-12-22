@@ -162,6 +162,7 @@ pub fn test(args: TestCommand) -> Result<ExitStatus> {
         results: result,
         coverage_files,
         timed_out,
+        ..
     } = karva_runner::run_parallel_tests(&project, &config, &sub_command, printer)?;
 
     print_test_output(
