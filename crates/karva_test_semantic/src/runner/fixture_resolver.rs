@@ -323,7 +323,7 @@ impl<'a> FixturePlanCompiler<'a> {
                 });
         if parametrized
             && !uses_parameters
-            && let Some(&id) = self.fixture_ids.get(fixture.identity())
+            && let Some(&id) = self.fixture_ids.get(&cache_key)
         {
             self.request
                 .fixture_ids
