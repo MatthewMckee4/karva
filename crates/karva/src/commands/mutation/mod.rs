@@ -357,6 +357,7 @@ fn run_mutations(
                 start,
                 &baseline.output.results,
                 None,
+                false,
             )?;
         }
         bail!("mutation baseline failed; fix the unmodified test suite before running mutants");
