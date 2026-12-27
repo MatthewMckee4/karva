@@ -87,9 +87,10 @@ truncated names and parameter IDs that cannot be paired safely. Check the exit
 codes and diagnostics before interpreting an inconclusive run. The feature
 inventory records possible blockers, not confirmed causes.
 
-To expand the corpus, choose a pinned Git project from `BENCHMARK_PROJECTS`
-and add its name to the compatibility step in `pr-benchmarks.yml`. Record
-changes to the project list alongside the results in #1697.
+Every pinned Git project in `BENCHMARK_PROJECTS` runs automatically. If upstream
+tests need extra dependencies or data, add them in `install_compatibility_tools`.
+Generated workloads skip pytest. Record changes to the project list alongside
+the results in #1697.
 
 ## Integration Tests
 

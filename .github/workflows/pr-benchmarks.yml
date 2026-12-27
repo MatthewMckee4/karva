@@ -243,7 +243,7 @@ jobs:
 
       - name: Compare pytest cases with the head wheel
         id: compatibility
-        if: contains(fromJSON('["blinker", "h11", "itsdangerous", "markupsafe"]'), matrix.project)
+        if: matrix.compatibility
         env:
           PROJECT: ${{ matrix.project }}
         run: |

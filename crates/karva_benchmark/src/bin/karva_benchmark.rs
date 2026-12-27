@@ -126,6 +126,7 @@ struct Matrix {
 
 #[derive(Debug, Serialize)]
 struct MatrixProject {
+    compatibility: bool,
     project: &'static str,
     iterations: usize,
 }
@@ -273,7 +274,7 @@ fn compatibility(project: &str, wheel: &Path, output: &Path) -> Result<()> {
     let wheel = utf8_path(wheel.canonicalize()?)?;
     let prepared =
         karva_benchmark::prepare_benchmark_project_environment(config).and_then(|project| {
-            karva_benchmark::install_benchmark_tools(config, project.cwd(), &wheel)?;
+            karva_benchmark::install_compatibility_tools(config, project.cwd(), &wheel)?;
             Ok(project)
         });
     let project = match prepared {
@@ -321,6 +322,7 @@ fn list_projects() -> Result<()> {
         include: BENCHMARK_PROJECTS
             .iter()
             .map(|project| MatrixProject {
+                compatibility: project.revision().is_some(),
                 project: project.name,
                 iterations: matrix_iterations(project.name),
             })
