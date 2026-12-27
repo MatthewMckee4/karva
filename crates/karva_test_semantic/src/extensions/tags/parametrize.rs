@@ -541,6 +541,28 @@ impl Iterator for ParameterPlanIterator {
 }
 
 impl ParameterPlanIterator {
+    /// Map a traversal position to its stable case index in reflected mixed-radix order.
+    /// The caller supplies a valid position in a nonempty product that fits in usize.
+    /// Reversing each inner dimension on alternating passes keeps its last value
+    /// alive when an outer fixture changes. Only one dimension changes per step.
+    pub(crate) fn reflected_index(&self, mut position: usize) -> usize {
+        let mut index = 0;
+        let mut stride = 1;
+        for axis in self.dimensions.iter().rev() {
+            let radix = axis.len();
+            let digit = position % radix;
+            position /= radix;
+            let reflected = if position.is_multiple_of(2) {
+                digit
+            } else {
+                radix - 1 - digit
+            };
+            index += reflected * stride;
+            stride *= radix;
+        }
+        index
+    }
+
     /// Rewinds the mixed-radix cursor and returns one case by its stable index.
     ///
     /// Scheduling can request sparse cases in a different order than their
@@ -1143,6 +1165,20 @@ mod tests {
             combinations,
             ["a0-b0", "a0-b1", "a0-b2", "a1-b0", "a1-b1", "a1-b2"]
         );
+    }
+
+    #[test]
+    fn reflected_order_preserves_indices_across_odd_and_even_dimensions() {
+        let plan = ParameterPlan::new(vec![
+            vec![args("a0"), args("a1")],
+            vec![args("b0"), args("b1"), args("b2")],
+            vec![args("c0"), args("c1")],
+        ])
+        .into_iter();
+        let order = (0..12)
+            .map(|index| plan.reflected_index(index))
+            .collect::<Vec<_>>();
+        assert_eq!(order, [0, 1, 3, 2, 4, 5, 11, 10, 8, 9, 7, 6]);
     }
 
     #[test]

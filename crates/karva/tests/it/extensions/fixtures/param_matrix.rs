@@ -227,3 +227,56 @@ fn module_scoped_parametrized_fixture_is_shared_per_parameter() {
     ----- stderr -----
     ");
 }
+
+#[test]
+fn module_fixture_axes_reuse_the_active_value_across_rounds() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            events = []
+
+            @pytest.fixture(scope="module", params=["A", "B"])
+            def left(request):
+                events.append("+" + request.param)
+                yield request.param
+                events.append("-" + request.param)
+
+            @pytest.fixture(scope="module", params=["x", "y"])
+            def right(request):
+                events.append("+" + request.param)
+                yield request.param
+                events.append("-" + request.param)
+
+            def test_first(left, right):
+                events.append(left + right)
+
+            def test_second(left, right):
+                assert events[-1] == left + right
+
+            def test_sequence():
+                assert events == ["+A", "+x", "Ax", "-x", "+y", "Ay",
+                                  "-A", "+B", "By", "-y", "+x", "Bx"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::test_first('A'-'x')
+            PASS [TIME] test::test_second('A'-'x')
+            PASS [TIME] test::test_first('A'-'y')
+            PASS [TIME] test::test_second('A'-'y')
+            PASS [TIME] test::test_first('B'-'y')
+            PASS [TIME] test::test_second('B'-'y')
+            PASS [TIME] test::test_first('B'-'x')
+            PASS [TIME] test::test_second('B'-'x')
+            PASS [TIME] test::test_sequence
+    ────────────
+         Summary [TIME] 9 tests run: 9 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

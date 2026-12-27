@@ -545,10 +545,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     context.module.path().clone(),
                     context.test.name().to_string(),
                 );
-                if let Some((fixture, count)) =
-                    plans.get(&key).and_then(CompiledTestPlan::shared_axis)
+                if let Some((axes, count)) = plans.get(&key).and_then(CompiledTestPlan::shared_axes)
                 {
-                    context.order = *first.entry(fixture).or_insert(context.order);
+                    context.order = *first.entry(axes).or_insert(context.order);
                     context.rounds = count;
                 }
             }
@@ -570,7 +569,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         } else {
             let mut contexts = Vec::new();
             Self::collect_test_contexts(session, &[], &mut contexts);
-            if test_plans.values().any(|plan| plan.shared_axis().is_some()) {
+            if test_plans.values().any(|plan| plan.shared_axes().is_some()) {
                 Self::group_shared_fixtures(&mut contexts, test_plans);
             }
             contexts

@@ -91,6 +91,8 @@ pub(super) struct TestVariantIterator<'a> {
     fixture_case_count: usize,
     /// Index of the next item in the full parametrize expansion.
     next_case_index: usize,
+    /// Traverse shared dimensions without discarding the stable index used by reruns.
+    reflect_axes: bool,
     /// Whether emitted variants need a stable parametrize index.
     parametrized: bool,
     grouped_cases: bool,
@@ -117,7 +119,7 @@ pub(super) struct CompiledTestPlan {
     parameters: ParameterPlan,
     fixture_case_count: usize,
     has_fixture_params: bool,
-    shared_axis: Option<FixtureId>,
+    shared_axes: Box<[FixtureId]>,
     runtime_tags: RuntimeTags,
 }
 
@@ -132,14 +134,14 @@ pub(super) struct PendingTestPlan {
     parameters: ParameterPlan,
     fixture_case_count: usize,
     has_fixture_params: bool,
-    shared_axis: Option<FixtureId>,
+    shared_axes: Box<[FixtureId]>,
     runtime_tags: RuntimeTags,
 }
 
 impl CompiledTestPlan {
-    /// Module-local fixture index and number of invocations sharing its lifetime.
-    pub(super) fn shared_axis(&self) -> Option<(FixtureId, usize)> {
-        self.shared_axis.map(|id| (id, self.fixture_case_count))
+    /// Consumers can share a round only when the same scoped fixtures vary in the same order.
+    pub(super) fn shared_axes(&self) -> Option<(&[FixtureId], usize)> {
+        (!self.shared_axes.is_empty()).then_some((&self.shared_axes, self.fixture_case_count))
     }
 }
 
@@ -184,7 +186,8 @@ impl PendingTestPlan {
             };
         let mut fixture_case_count = 1usize;
         let mut has_fixture_params = false;
-        let mut shared_axis = None;
+        let mut shared_axes =
+            (!test.tags.has_parametrize() && test.case_filter.is_none()).then(Vec::new);
         let mut names = test
             .tags
             .parametrize_names()
@@ -216,15 +219,17 @@ impl PendingTestPlan {
             if let Some(cases) = &fixture.parameters
                 && names.insert(fixture.function_name().to_owned())
             {
-                // A single shared fixture axis can be scheduled lazily across tests.
-                shared_axis = (!has_fixture_params
-                    && fixture.scope() != FixtureScope::Function
-                    && !test.tags.has_parametrize()
-                    && test.case_filter.is_none())
-                .then_some(id);
+                if fixture.scope() == FixtureScope::Function {
+                    shared_axes = None;
+                } else if let Some(axes) = &mut shared_axes {
+                    axes.push(id);
+                }
                 has_fixture_params = true;
                 let radix = parameters.push_fixture(cases);
-                fixture_case_count = fixture_case_count.saturating_mul(radix);
+                fixture_case_count = fixture_case_count.checked_mul(radix).unwrap_or_else(|| {
+                    shared_axes = None;
+                    usize::MAX
+                });
             }
         }
 
@@ -236,7 +241,7 @@ impl PendingTestPlan {
             parameters,
             fixture_case_count,
             has_fixture_params,
-            shared_axis,
+            shared_axes: shared_axes.unwrap_or_default().into_boxed_slice(),
             runtime_tags,
         }
     }
@@ -252,7 +257,7 @@ impl PendingTestPlan {
             parameters: self.parameters,
             fixture_case_count: self.fixture_case_count,
             has_fixture_params: self.has_fixture_params,
-            shared_axis: self.shared_axis,
+            shared_axes: self.shared_axes,
             runtime_tags: self.runtime_tags,
         }
     }
@@ -269,6 +274,7 @@ impl<'a> TestVariantIterator<'a> {
             pending_cases: 0..0,
             fixture_case_count: plan.fixture_case_count,
             next_case_index: 0,
+            reflect_axes: plan.shared_axes.len() > 1,
             parametrized: test.tags.has_parametrize() || plan.has_fixture_params,
             grouped_cases: test.tags.has_parametrize() && plan.has_fixture_params,
             runtime_tags: plan.runtime_tags,
@@ -295,7 +301,13 @@ impl<'a> Iterator for TestVariantIterator<'a> {
             (None, self.param_args.next()?)
         } else {
             let case_index = self.next_case_index;
+            if self.reflect_axes && case_index >= self.fixture_case_count {
+                return None;
+            }
             self.next_case_index += 1;
+            if self.reflect_axes {
+                return self.next_case(self.param_args.reflected_index(case_index));
+            }
             (Some(case_index), self.param_args.next()?)
         };
 
