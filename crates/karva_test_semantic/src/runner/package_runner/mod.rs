@@ -45,6 +45,8 @@ struct TestContext<'a> {
     order: usize,
     /// Number of parameter values shared with the other consumers in this group.
     rounds: usize,
+    /// Local combinations consumed before switching to the next test.
+    batch: usize,
 }
 
 /// Tracks selected-test counts and start order for scope cleanup.
@@ -390,6 +392,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     case_index: None,
                     order: contexts.len(),
                     rounds: 1,
+                    batch: 1,
                 });
             }
         }
@@ -430,6 +433,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     case_index: *case_index,
                     order: ordered.len(),
                     rounds: 1,
+                    batch: 1,
                 });
             }
         }
@@ -478,10 +482,15 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut passed = self.execute_test_variant(py, variant);
         self.record_outcome(passed);
 
-        if context.rounds > 1 || self.max_fail_reached() {
+        if self.max_fail_reached() {
             return passed;
         }
-        for variant in iterator {
+        let remaining = if context.rounds > 1 {
+            context.batch - 1
+        } else {
+            usize::MAX
+        };
+        for variant in iterator.take(remaining) {
             let variant_passed = self.execute_test_variant(py, variant);
             self.record_outcome(variant_passed);
             passed &= variant_passed;
@@ -536,7 +545,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     }
 
     /// Bring consumers of a scoped parameter together at its first use, keeping
-    /// unrelated tests in order. Fixture IDs are local to each module's arena.
+    /// unrelated tests in order. Fixture names resolve within the current module.
     fn group_shared_fixtures(contexts: &mut [TestContext<'_>], plans: &CompiledTestPlans) {
         for module in contexts.chunk_by_mut(|a, b| a.module.path() == b.module.path()) {
             let mut first = HashMap::new();
@@ -545,10 +554,11 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     context.module.path().clone(),
                     context.test.name().to_string(),
                 );
-                if let Some((axes, count)) = plans.get(&key).and_then(CompiledTestPlan::shared_axes)
+                if let Some(schedule) = plans.get(&key).and_then(CompiledTestPlan::shared_schedule)
                 {
-                    context.order = *first.entry(axes).or_insert(context.order);
-                    context.rounds = count;
+                    context.order = *first.entry(&schedule.axes).or_insert(context.order);
+                    context.rounds = schedule.rounds();
+                    context.batch = schedule.batch;
                 }
             }
             if !first.is_empty() {
@@ -569,7 +579,10 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         } else {
             let mut contexts = Vec::new();
             Self::collect_test_contexts(session, &[], &mut contexts);
-            if test_plans.values().any(|plan| plan.shared_axes().is_some()) {
+            if test_plans
+                .values()
+                .any(|plan| plan.shared_schedule().is_some())
+            {
                 Self::group_shared_fixtures(&mut contexts, test_plans);
             }
             contexts

@@ -36,7 +36,7 @@ fn fixture_params_expand_cases(#[values("karva", "pytest")] framework: &str) {
 #[rstest]
 fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framework: &str) {
     let source = format!(
-        r#"
+        r"
             import {framework}
 
             @{framework}.fixture(params=[1, 2])
@@ -49,7 +49,7 @@ fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framewor
 
             def test_doubled(number, doubled):
                 assert doubled == number * 2
-        "#
+        "
     );
     let context = TestContext::with_file("test.py", source);
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -280,12 +280,12 @@ fn imported_fixture_parameters_keep_aliases_and_ids(#[values("karva", "pytest")]
         ("helpers.py", fixtures.as_str()),
         (
             "test_import.py",
-            r#"
+            r"
                 from helpers import original as renamed
 
                 def test_imported(renamed):
                     assert renamed in (10, 20)
-            "#,
+            ",
         ),
     ]);
     assert_cmd_snapshot!(context.command_no_parallel(), @"

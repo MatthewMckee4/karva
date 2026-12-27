@@ -280,3 +280,69 @@ fn module_fixture_axes_reuse_the_active_value_across_rounds() {
     ----- stderr -----
     ");
 }
+
+#[test]
+fn scoped_parameters_wrap_local_batches_and_honor_indirect_scope() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            setups = []
+
+            @pytest.fixture(scope="module", params=["A", "B"])
+            def left(request):
+                setups.append(request.param)
+                return request.param
+
+            @pytest.mark.parametrize("key", [1, 2])
+            def test_a(left, key):
+                assert setups.count(left) == 1
+
+            @pytest.mark.parametrize("key", [3, 4, 5])
+            def test_b(left, key):
+                assert setups.count(left) == 1
+
+            @pytest.fixture
+            def indirect(request):
+                setups.append(request.param)
+                return request.param
+
+            @pytest.mark.parametrize("indirect", ["X", "Y"], indirect=True, scope="module")
+            def test_c(indirect):
+                assert setups.count(indirect) == 1
+
+            @pytest.mark.parametrize("indirect", ["X", "Y"], indirect=True, scope="module")
+            def test_d(indirect):
+                assert setups.count(indirect) == 1
+
+            def test_lifetimes():
+                assert setups == ["A", "B", "X", "Y"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 5 tests across 1 worker
+            PASS [TIME] test::test_a(1-'A')
+            PASS [TIME] test::test_a(2-'A')
+            PASS [TIME] test::test_b(3-'A')
+            PASS [TIME] test::test_b(4-'A')
+            PASS [TIME] test::test_b(5-'A')
+            PASS [TIME] test::test_a(1-'B')
+            PASS [TIME] test::test_a(2-'B')
+            PASS [TIME] test::test_b(3-'B')
+            PASS [TIME] test::test_b(4-'B')
+            PASS [TIME] test::test_b(5-'B')
+            PASS [TIME] test::test_c('X')
+            PASS [TIME] test::test_d('X')
+            PASS [TIME] test::test_c('Y')
+            PASS [TIME] test::test_d('Y')
+            PASS [TIME] test::test_lifetimes
+    ────────────
+         Summary [TIME] 15 tests run: 15 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

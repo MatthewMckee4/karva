@@ -481,10 +481,113 @@ impl ParameterPlan {
         }
     }
 
-    /// Adds a worker-resolved fixture dimension and returns its radix.
-    pub(crate) fn push_fixture(&mut self, dimension: &[ParametrizationArgs]) -> usize {
-        self.dimensions.push(dimension.to_vec());
+    /// Adds a worker-resolved fixture dimension with its declared lifetime.
+    pub(crate) fn push_fixture(
+        &mut self,
+        dimension: &[ParametrizationArgs],
+        scope: FixtureScope,
+    ) -> usize {
+        let mut cases = dimension.to_vec();
+        for case in &mut cases {
+            for parameter in case.indirect.values_mut() {
+                parameter.scope = Some(scope);
+            }
+        }
+        self.dimensions.push(cases);
         dimension.len()
+    }
+
+    /// Schedule only tests that have a shared parameter. Ordinary tests retain
+    /// the original cursor without allocating any scheduling metadata.
+    pub(crate) fn shared_schedule(&self) -> Option<Box<SharedSchedule>> {
+        if !self
+            .dimensions
+            .iter()
+            .any(|axis| shared_parameter(axis).is_some())
+        {
+            return None;
+        }
+        let mut axes = Vec::new();
+        let mut dimensions = Vec::new();
+        let mut batch = 1usize;
+        let mut total = 1usize;
+        for axis in self.dimensions.iter().rev() {
+            let radix = axis.len();
+            let shared = shared_parameter(axis);
+            if let Some((name, scope)) = shared {
+                axes.push((name.to_owned(), scope, radix));
+            } else {
+                batch = batch.checked_mul(radix)?;
+            }
+            dimensions.push((total, radix, shared.is_some()));
+            total = total.checked_mul(radix)?;
+        }
+        if total == 0 {
+            return None;
+        }
+        Some(Box::new(SharedSchedule {
+            axes,
+            dimensions,
+            batch,
+            total,
+        }))
+    }
+}
+
+/// A multi-argument indirect mark varies several fixtures together. Leave it
+/// in the local batch until its joint lifetime can be represented.
+fn shared_parameter(axis: &[ParametrizationArgs]) -> Option<(&str, FixtureScope)> {
+    let first = axis.first()?;
+    if first.indirect.len() != 1 {
+        return None;
+    }
+    let (name, parameter) = first.indirect.iter().next()?;
+    let scope = parameter.scope?;
+    (scope != FixtureScope::Function).then_some((name.as_str(), scope))
+}
+
+/// Shared parameters form outer rounds. Each consumer runs its local cases
+/// inside a round, retaining the original case indices for filtering and retries.
+pub struct SharedSchedule {
+    /// Module-local grouping key in least-significant dimension order.
+    pub(crate) axes: Vec<(String, FixtureScope, usize)>,
+
+    /// Original stride, radix and whether this dimension advances per round.
+    dimensions: Vec<(usize, usize, bool)>,
+
+    /// Number of local cases for this consumer per shared combination.
+    pub(crate) batch: usize,
+
+    /// Full product including local parameters and runtime fixture dimensions.
+    pub(crate) total: usize,
+}
+
+impl SharedSchedule {
+    pub(crate) fn rounds(&self) -> usize {
+        self.total / self.batch
+    }
+
+    /// Alternate direction across shared dimensions to keep the last active
+    /// fixture when an outer value changes. Local cases retain declaration order.
+    pub(crate) fn case_index(&self, position: usize) -> Option<usize> {
+        if position >= self.total {
+            return None;
+        }
+        let mut round = position / self.batch;
+        let mut local = position % self.batch;
+        let mut index = 0;
+        for &(stride, radix, shared) in &self.dimensions {
+            let cursor = if shared { &mut round } else { &mut local };
+            let digit = *cursor % radix;
+            *cursor /= radix;
+            let digit = if shared && !cursor.is_multiple_of(2) {
+                radix - 1 - digit
+            } else {
+                digit
+            };
+            index += digit * stride;
+        }
+        Some(index)
     }
 }
 
@@ -541,28 +644,6 @@ impl Iterator for ParameterPlanIterator {
 }
 
 impl ParameterPlanIterator {
-    /// Map a traversal position to its stable case index in reflected mixed-radix order.
-    /// The caller supplies a valid position in a nonempty product that fits in usize.
-    /// Reversing each inner dimension on alternating passes keeps its last value
-    /// alive when an outer fixture changes. Only one dimension changes per step.
-    pub(crate) fn reflected_index(&self, mut position: usize) -> usize {
-        let mut index = 0;
-        let mut stride = 1;
-        for axis in self.dimensions.iter().rev() {
-            let radix = axis.len();
-            let digit = position % radix;
-            position /= radix;
-            let reflected = if position.is_multiple_of(2) {
-                digit
-            } else {
-                radix - 1 - digit
-            };
-            index += reflected * stride;
-            stride *= radix;
-        }
-        index
-    }
-
     /// Rewinds the mixed-radix cursor and returns one case by its stable index.
     ///
     /// Scheduling can request sparse cases in a different order than their
@@ -1169,14 +1250,14 @@ mod tests {
 
     #[test]
     fn reflected_order_preserves_indices_across_odd_and_even_dimensions() {
-        let plan = ParameterPlan::new(vec![
-            vec![args("a0"), args("a1")],
-            vec![args("b0"), args("b1"), args("b2")],
-            vec![args("c0"), args("c1")],
-        ])
-        .into_iter();
+        let schedule = super::SharedSchedule {
+            axes: Vec::new(),
+            dimensions: vec![(1, 2, true), (2, 3, true), (6, 2, true)],
+            batch: 1,
+            total: 12,
+        };
         let order = (0..12)
-            .map(|index| plan.reflected_index(index))
+            .filter_map(|index| schedule.case_index(index))
             .collect::<Vec<_>>();
         assert_eq!(order, [0, 1, 3, 2, 4, 5, 11, 10, 8, 9, 7, 6]);
     }
