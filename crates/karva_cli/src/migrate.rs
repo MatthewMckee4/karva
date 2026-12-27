@@ -7,7 +7,7 @@ use clap::Parser;
 pub struct MigrateCommand {
     /// Show a unified diff without changing files. This is the default mode.
     #[arg(long, conflicts_with = "fix")]
-    pub diff: bool,
+    diff: bool,
 
     /// Apply only transformations that are fully understood and safe.
     #[arg(long, conflicts_with = "diff")]
