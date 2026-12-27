@@ -214,6 +214,7 @@ pub use memory::MemorySystem;
 #[cfg(test)]
 mod memory {
     use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     use super::*;
 
@@ -227,6 +228,7 @@ mod memory {
         metadata_errors: BTreeMap<Utf8PathBuf, io::ErrorKind>,
         read_errors: BTreeMap<Utf8PathBuf, io::ErrorKind>,
         walk_errors: BTreeMap<Utf8PathBuf, io::ErrorKind>,
+        walked_roots: Mutex<Vec<Utf8PathBuf>>,
     }
 
     impl MemorySystem {
@@ -239,6 +241,7 @@ mod memory {
                 metadata_errors: BTreeMap::new(),
                 read_errors: BTreeMap::new(),
                 walk_errors: BTreeMap::new(),
+                walked_roots: Mutex::default(),
             }
         }
 
@@ -278,6 +281,11 @@ mod memory {
         pub(crate) fn fail_walk(&mut self, path: &Utf8Path, kind: io::ErrorKind) {
             let path = self.resolve(path);
             self.walk_errors.insert(path, kind);
+        }
+
+        /// Returns every root passed to `walk_python_files`, in call order.
+        pub(crate) fn walked_roots(&self) -> Vec<Utf8PathBuf> {
+            self.walked_roots.lock().expect("walked roots lock").clone()
         }
 
         fn add_parent_directories(&mut self, path: &Utf8Path) {
@@ -407,6 +415,10 @@ mod memory {
             options: WalkOptions,
         ) -> Box<dyn Iterator<Item = Result<DirectoryEntry, SystemError>> + Send> {
             let root = self.resolve(root);
+            self.walked_roots
+                .lock()
+                .expect("walked roots lock")
+                .push(root.clone());
             if let Some(kind) = self.walk_errors.get(&root) {
                 let error = Self::error(*kind, &root);
                 return Box::new(std::iter::once(Err(SystemError::Io(error))));

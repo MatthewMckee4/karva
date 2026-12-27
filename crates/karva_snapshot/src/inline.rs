@@ -1,7 +1,10 @@
+use std::hash::Hasher;
 use std::io;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
+use serde::{Deserialize, Serialize};
+use siphasher::sip::SipHasher13;
 
 /// Location of an inline snapshot string literal in source code.
 struct InlineLocation {
@@ -13,6 +16,93 @@ struct InlineLocation {
 
     /// Column indentation of the `assert_snapshot` call.
     indent: usize,
+}
+
+/// Replacement of one inline snapshot literal, tied to the source it was located in.
+///
+/// Byte offsets stay meaningful only while the file matches `source_fingerprint`,
+/// so updates located by separate processes can be applied in one pass without
+/// any of them shifting another.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InlineUpdate {
+    /// Absolute path of the Python file containing the assertion.
+    pub source_path: Utf8PathBuf,
+
+    /// Identity of the exact source text the offsets refer to.
+    source_fingerprint: u64,
+
+    /// One-based line of the assertion, for diagnostics.
+    pub line: u32,
+
+    /// Byte offset of the current literal, including its quotes.
+    start: usize,
+
+    /// Byte offset just past the current literal.
+    end: usize,
+
+    /// Python literal replacing the current one.
+    literal: String,
+}
+
+impl InlineUpdate {
+    /// Locates the literal to replace without changing the file.
+    ///
+    /// `function_name` is the function containing the call, when it has a name.
+    pub fn locate(
+        source_path: Utf8PathBuf,
+        line: u32,
+        new_value: &str,
+        function_name: Option<&str>,
+    ) -> io::Result<Self> {
+        let source = fs::read_to_string(&source_path)?;
+        let location = locate_inline_argument(&source, source_path.as_str(), line, function_name)?;
+        Ok(Self {
+            source_fingerprint: source_fingerprint(&source),
+            line,
+            start: location.start,
+            end: location.end,
+            literal: generate_inline_literal(new_value, location.indent),
+            source_path,
+        })
+    }
+
+    /// Whether this update was located in exactly `source`.
+    pub fn matches_source(&self, source: &str) -> bool {
+        self.source_fingerprint == source_fingerprint(source)
+    }
+
+    /// Position identifying the updated call site within its source.
+    pub fn position(&self) -> usize {
+        self.start
+    }
+
+    /// Whether both updates write the same literal.
+    pub fn same_value(&self, other: &Self) -> bool {
+        self.literal == other.literal
+    }
+}
+
+/// Detects changed source text; independent of the process computing it.
+fn source_fingerprint(source: &str) -> u64 {
+    let mut hasher = SipHasher13::new();
+    hasher.write(source.as_bytes());
+    hasher.finish()
+}
+
+/// Applies updates that all match `source`, ordered by distinct [`InlineUpdate::position`].
+pub fn apply_inline_updates<'a>(
+    source: &str,
+    updates: impl IntoIterator<Item = &'a InlineUpdate>,
+) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut copied = 0;
+    for update in updates {
+        result.push_str(&source[copied..update.start]);
+        result.push_str(&update.literal);
+        copied = update.end;
+    }
+    result.push_str(&source[copied..]);
+    result
 }
 
 /// Strip common leading whitespace from all non-empty lines and trim trailing whitespace.
@@ -392,7 +482,7 @@ fn apply_edit(source: &str, start: usize, end: usize, replacement: &str) -> Stri
 ///
 /// When `function_name` is provided, ensures the correct `assert_snapshot` call is
 /// found even if line numbers are stale from a previous multiline inline accept.
-pub fn rewrite_inline_snapshot(
+pub(super) fn rewrite_inline_snapshot(
     source_path: &str,
     line_number: u32,
     new_value: &str,
@@ -413,12 +503,7 @@ pub(super) fn apply_inline_snapshot_update(
     new_value: &str,
     function_name: Option<&str>,
 ) -> io::Result<String> {
-    let location = find_inline_argument(source, line_number, function_name).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Could not find inline= argument at {source_path}:{line_number}"),
-        )
-    })?;
+    let location = locate_inline_argument(source, source_path, line_number, function_name)?;
 
     let new_literal = generate_inline_literal(new_value, location.indent);
     Ok(apply_edit(
@@ -427,6 +512,20 @@ pub(super) fn apply_inline_snapshot_update(
         location.end,
         &new_literal,
     ))
+}
+
+fn locate_inline_argument(
+    source: &str,
+    source_path: &str,
+    line_number: u32,
+    function_name: Option<&str>,
+) -> io::Result<InlineLocation> {
+    find_inline_argument(source, line_number, function_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Could not find inline= argument at {source_path}:{line_number}"),
+        )
+    })
 }
 
 #[cfg(test)]

@@ -189,7 +189,12 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         function_arguments: &crate::runner::FixtureArguments,
         timeout_attempt: super::timeout::TimeoutAttempt<'_>,
     ) -> AttemptBody {
-        set_snapshot_context(settings.identity.snapshot_context.clone());
+        set_snapshot_context(
+            settings
+                .identity
+                .snapshot_context
+                .for_attempt(timeout_attempt.attempt_number),
+        );
         let prepared_call = attempt_env_result.and_then(|()| {
             if let Err(error) = test_name_env_result {
                 return Err(error.clone_ref(self.py));

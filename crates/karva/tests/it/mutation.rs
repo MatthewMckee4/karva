@@ -522,6 +522,217 @@ fn affected_selection_matches_full_suite_and_dependency_changes_invalidate_resul
     );
 }
 
+/// Reports one sorted line per test module import, including one each for the
+/// baseline and one for checking the affected file against the original source.
+fn imports_while_mutating(check: &str) -> String {
+    const LOG_IMPORT: &str = "from pathlib import Path\nwith Path('.karva/imports').open('a') as log:\n    log.write(Path(__file__).name + '\\n')\n";
+
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.karva.profile.default.mutation]\nsources = ['app.py']\noperators = ['literal']\n",
+        ),
+        ("app.py", "def enabled():\n    return True\n"),
+    ]);
+    context.write_file(
+        "tests/test_app.py",
+        format!("{LOG_IMPORT}from app import enabled\n\ndef test_enabled():\n    {check}\n"),
+    );
+    context.write_file(
+        "tests/test_unrelated.py",
+        format!("{LOG_IMPORT}\ndef test_unrelated():\n    pass\n"),
+    );
+
+    let output = context.mutate("run").output().expect("run");
+    let log = context.read_file(".karva/imports");
+    let mut imports: Vec<_> = log.lines().collect();
+    imports.sort_unstable();
+
+    format!(
+        "exit_code: {:?}\n----- stdout -----\n{}----- stderr -----\n{}----- imports -----\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+        imports.join("\n")
+    )
+}
+
+#[test]
+fn killed_mutants_import_only_affected_test_files() {
+    insta::assert_snapshot!(imports_while_mutating("assert enabled() is True"), @"
+    exit_code: Some(0)
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 killed app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 1
+    survived: 0
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+    ----- stderr -----
+    Completed mutation 1/1
+    ----- imports -----
+    test_app.py
+    test_app.py
+    test_app.py
+    test_unrelated.py
+    ");
+}
+
+#[test]
+fn surviving_mutants_import_every_test_file_for_the_full_suite_check() {
+    insta::assert_snapshot!(imports_while_mutating("enabled()"), @"
+    exit_code: Some(1)
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 survived app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 0
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+    ----- stderr -----
+    Completed mutation 1/1
+    ----- imports -----
+    test_app.py
+    test_app.py
+    test_app.py
+    test_app.py
+    test_unrelated.py
+    test_unrelated.py
+    ");
+}
+
+#[test]
+fn affected_tests_that_need_another_test_file_do_not_kill_mutants() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.karva.profile.default.mutation]\nsources = ['app.py']\noperators = ['literal']\n",
+        ),
+        (
+            "app.py",
+            "plugins = []\n\ndef enabled():\n    return True\n",
+        ),
+        (
+            "tests/test_a_plugin.py",
+            "import app\n\napp.plugins.append('a')\n\ndef test_plugin():\n    pass\n",
+        ),
+        (
+            "tests/test_app.py",
+            "import app\n\ndef test_enabled():\n    app.enabled()\n    assert app.plugins\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    8733f89a1fa7ffae433d8fd2a39c8236 survived app.py:4 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 0
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/1
+    ");
+}
+
+#[test]
+fn mutants_stop_at_the_first_failure_that_retries_do_not_recover() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            indoc! {r"
+            [tool.karva.profile.default.mutation]
+            sources = ['app.py']
+            operators = ['literal']
+
+            [tool.karva.profile.default.test]
+            max-fail = 5
+            retry = 1
+        "},
+        ),
+        (
+            "app.py",
+            "def enabled():\n    return True\n\ndef unstable():\n    return False\n",
+        ),
+        (
+            "tests/test_app.py",
+            indoc! {r"
+            from app import enabled, unstable
+
+            attempts = []
+
+            def test_recovers_on_retry():
+                attempts.append(None)
+                assert not unstable() or len(attempts) == 2
+
+            def test_enabled():
+                assert enabled() is True
+
+            def test_enabled_again():
+                assert enabled() is True
+        "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    13a8b7fa20cd7bd176d90f5ed43eb2c5 killed app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    3828d684289d6861753497c013e28749 survived app.py:5 unstable
+      affected tests first; full-suite safety check before survival
+    killed: 1
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/2
+    Completed mutation 2/2
+    ");
+
+    let results = results(&context);
+    let executed = results
+        .records
+        .values()
+        .map(|record| (record.outcome, &record.selected_tests))
+        .collect::<Vec<_>>();
+    insta::assert_debug_snapshot!(executed, @r#"
+    [
+        (
+            Killed,
+            [
+                "tests.test_app::test_enabled",
+            ],
+        ),
+        (
+            Survived,
+            [
+                "tests.test_app::test_enabled",
+                "tests.test_app::test_enabled_again",
+                "tests.test_app::test_recovers_on_retry",
+            ],
+        ),
+    ]
+    "#);
+}
+
 #[test]
 fn concurrent_mutants_use_independent_interpreters_and_original_source() {
     let context = project();
@@ -740,6 +951,9 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         def test_flags():
             assert first() is True
             if second():
+                # The interrupt leaves the marker behind. On resume kill
+                # this mutant immediately instead of waiting for a timeout.
+                assert not Path({marker:?}).exists()
                 Path({marker:?}).touch()
                 while True:
                     time.sleep(1)
@@ -749,7 +963,10 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
     );
 
     let mut run = context.mutate("run");
-    run.args(["--workers", "1", "--timeout", "1"]);
+    // A one-second timeout expired before cancellation under load. Give
+    // both runs the same budget as the interrupt helper's readiness check.
+    let args = ["--workers", "1", "--timeout", "20"];
+    run.args(args);
     let output = interrupt_when_started(&context, &mut run, &marker);
     insta::assert_snapshot!(format!("exit_code: {:?}\n----- stdout -----\n{}\n----- stderr -----\n{}", output.status.code(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), @"
     exit_code: Some(2)
@@ -789,20 +1006,19 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         1
     );
     let mut resumed = context.mutate("run");
-    resumed.args(["--workers", "1", "--timeout", "1"]);
+    resumed.args(args);
     assert_cmd_snapshot!(resumed, @"
-    success: false
-    exit_code: 1
+    success: true
+    exit_code: 0
     ----- stdout -----
-    1eb2d4c0d619cf1bd2aa1f35d025cfed timed-out app.py:5 second
+    1eb2d4c0d619cf1bd2aa1f35d025cfed killed app.py:5 second
       full suite: requested or source/test mapping incomplete
-      mutant 1eb2d4c0d619cf1bd2aa1f35d025cfed: mutation-timeout budget exceeded; limit [TIME], requested 1 tests (tests.test_app::test_flags), measured baseline [TIME]
     583db14762f166d5873b145460c0be3b killed app.py:2 first
       reused: matching source, tests, dependencies, runtime, environment, and configuration
-    killed: 1
+    killed: 2
     survived: 0
     uncovered: 0
-    timed-out: 1
+    timed-out: 0
     invalid: 0
     errored: 0
     pending: 0
@@ -817,7 +1033,7 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         resumed
             .records
             .values()
-            .any(|record| record.outcome == Outcome::TimedOut)
+            .all(|record| record.outcome == Outcome::Killed)
     );
 }
 

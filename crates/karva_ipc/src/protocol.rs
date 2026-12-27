@@ -9,6 +9,7 @@ use karva_diagnostic::{RenderedDiagnostic, TestCaseResult};
 use karva_logging::{TerminalColor, VerbosityLevel};
 use karva_metadata::{Options, RunIgnoredMode};
 use karva_python_semantic::{ParameterCase, TestCacheKey};
+use karva_snapshot::inline::InlineUpdate;
 use serde::{Deserialize, Serialize};
 
 /// One runtime state change sent from a worker to the controller.
@@ -42,6 +43,18 @@ pub enum WorkerEvent {
 
         /// Whether `JUnit` reports a later passing retry as a failure.
         junit_fail_on_flaky: bool,
+    },
+
+    /// Inline snapshot value for the controller to write once workers have stopped.
+    InlineSnapshotUpdate {
+        /// Case whose assertion produced the value.
+        cache_key: TestCacheKey,
+
+        /// One-based attempt; later attempts of a case supersede earlier ones.
+        attempt: u32,
+
+        /// Located source replacement.
+        update: Box<InlineUpdate>,
     },
 
     /// Diagnostic describing the run rather than one test.

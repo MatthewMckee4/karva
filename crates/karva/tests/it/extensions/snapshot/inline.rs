@@ -1828,7 +1828,7 @@ def test_empty():
 }
 
 /// Same as batch accept, but via `--snapshot-update` which rewrites inline
-/// snapshots during test execution rather than via a separate accept step.
+/// snapshots at the end of the run rather than via a separate accept step.
 #[test]
 fn test_inline_batch_update_many_multiline() {
     let context = TestContext::with_file(

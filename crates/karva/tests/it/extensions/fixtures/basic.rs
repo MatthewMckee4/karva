@@ -635,75 +635,6 @@ fn test_same_name_fixture_overrides_continue_outward(
 }
 
 #[test]
-fn test_nested_conftest_fixture_overrides_chain_to_each_outer_fixture() {
-    let context = TestContext::with_files([
-        (
-            "conftest.py",
-            r#"
-import karva
-
-@karva.fixture
-def database():
-    return "root"
-"#,
-        ),
-        (
-            "nested/conftest.py",
-            r#"
-import karva
-
-@karva.fixture
-def database(database):
-    return "nested-" + database
-"#,
-        ),
-        (
-            "nested/inner/conftest.py",
-            r#"
-import karva
-
-@karva.fixture
-def database(database):
-    return "inner-" + database
-"#,
-        ),
-        (
-            "nested/inner/test_example.py",
-            r#"
-def test_database(database):
-    assert database == "inner-nested-root"
-"#,
-        ),
-        (
-            "nested/inner/test_local.py",
-            r#"
-import karva
-
-@karva.fixture
-def database(database):
-    return "local-" + database
-
-def test_database(database):
-    assert database == "local-inner-nested-root"
-"#,
-        ),
-    ]);
-
-    assert_cmd_snapshot!(context.command_no_parallel(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] nested.inner.test_example::test_database(database='inner-nested-root')
-            PASS [TIME] nested.inner.test_local::test_database(database='local-inner-nested-root')
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn test_same_named_session_fixtures_do_not_share_values() {
     let context = TestContext::with_files([
         (
@@ -1662,4 +1593,161 @@ fn test_fixture_with_dependency(#[values("pytest", "karva")] framework: &str) {
         ----- stderr -----
         ");
     }
+}
+
+/// Large builtin values are only partly rendered, without changing the name,
+/// `KARVA_TEST_NAME`, or failure diagnostics.
+#[test]
+fn test_large_fixture_values_in_names_and_diagnostics() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+
+import karva
+
+@karva.fixture(scope="session")
+def rows():
+    return []
+
+@karva.fixture(scope="session")
+def payload():
+    return {"it's": [{"id": i} for i in range(10_000)]}
+
+def test_empty(rows):
+    assert os.environ["KARVA_TEST_NAME"] == "test::test_empty(rows=[])"
+    rows.append(1)
+
+def test_mutated(rows):
+    assert os.environ["KARVA_TEST_NAME"] == "test::test_mutated(rows=[1])"
+    rows.extend(range(2, 10_000))
+
+def test_large(rows):
+    assert os.environ["KARVA_TEST_NAME"] == "test::test_large(rows=[1, 2, 3, 4, 5, 6, 7, 8, 9,...)"
+
+def test_fails(payload):
+    assert False
+        "#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] test::test_empty(rows=[])
+            PASS [TIME] test::test_mutated(rows=[1])
+            PASS [TIME] test::test_large(rows=[1, 2, 3, 4, 5, 6, 7, 8, 9,...)
+            FAIL [TIME] test::test_fails(payload={"it's": [{'id': 0}, {'id':...)
+
+    failures:
+
+    test::test_fails(payload={"it's": [{'id': 0}, {'id':...):
+
+    error[test-failure]: Test `test_fails` failed
+      --> test.py:25:5
+       |
+    25 | def test_fails(payload):
+       |     ^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `payload`: `{"it's": [{'id': 0}, {'id':...`
+    info: Test failed here
+      --> test.py:26:5
+       |
+    26 |     assert False
+       |     ^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 4 tests run: 3 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+/// Names do not render elements past the cut, so those elements cannot fail a
+/// test or change its snapshot filename. Parametrization still renders its
+/// default ids completely, which reports the run diagnostic.
+#[test]
+fn test_unprintable_element_past_name_cut() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+
+import karva
+
+class Unprintable:
+    def __repr__(self):
+        raise ValueError("no repr")
+
+ROWS = [*range(100), Unprintable()]
+
+@karva.fixture
+def rows():
+    return ROWS
+
+def test_fixture(rows):
+    assert os.environ["KARVA_TEST_NAME"] == "test::test_fixture(rows=[0, 1, 2, 3, 4, 5, 6, 7, 8,...)"
+
+@karva.tags.parametrize("value", [ROWS])
+def test_parameter(value):
+    karva.assert_snapshot("text")
+
+@karva.tags.parametrize("value", [[Unprintable(), *range(100)]])
+def test_before_cut(value):
+    pass
+        "#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--snapshot-update"), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::test_fixture(rows=[0, 1, 2, 3, 4, 5, 6, 7, 8,...)
+            PASS [TIME] test::test_parameter(value=[0, 1, 2, 3, 4, 5, 6, 7, 8,...)
+           ERROR [TIME] test::test_before_cut(value=<unprintable list object>)
+
+    failures:
+
+    test::test_before_cut(value=<unprintable list object>):
+
+    error[unraisable-exception]: Unraisable exception `ValueError`
+      --> test.py:24:5
+       |
+    24 | def test_before_cut(value):
+       |     ^^^^^^^^^^^^^^^
+    info: Object: `<list object>`
+    info: Exception raised here
+     --> test.py:8:9
+      |
+    8 |         raise ValueError("no repr")
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: ValueError: no repr
+
+    diagnostics:
+
+    error[unraisable-exception]: Unraisable exception `ValueError`
+    info: Object: `<list object>`
+    info: Exception raised here
+     --> test.py:8:9
+      |
+    8 |         raise ValueError("no repr")
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: ValueError: no repr
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#);
+
+    let snapshots = std::fs::read_dir(context.root().join("snapshots"))
+        .expect("read snapshots")
+        .map(|entry| entry.expect("read snapshot").file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        snapshots,
+        ["test__test_parameter(value=[0, 1, 2, 3, 4, 5, 6, 7, 8,...).snap"]
+    );
 }

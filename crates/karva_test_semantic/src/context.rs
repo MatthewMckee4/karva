@@ -10,7 +10,7 @@ use karva_metadata::ProjectSettings;
 use karva_python_semantic::{ModulePath, QualifiedFunctionName, QualifiedTestName, TestCacheKey};
 use ruff_python_ast::PythonVersion;
 
-use crate::RunRequest;
+use crate::{InlineUpdateSink, RunRequest};
 
 /// Immutable configuration and reporting services shared by one test run.
 pub struct Context<'a> {
@@ -25,6 +25,9 @@ pub struct Context<'a> {
 
     /// Reporter for outputting test progress and results.
     reporter: &'a dyn Reporter,
+
+    /// Delivery for inline snapshot updates.
+    inline_update_sink: InlineUpdateSink,
 
     /// Cases already committed by an earlier worker generation.
     resume_skip: &'a BTreeSet<TestCacheKey>,
@@ -51,6 +54,7 @@ impl<'a> Context<'a> {
             settings: request.settings,
             python_version: request.python_version,
             reporter: request.reporter,
+            inline_update_sink: request.inline_update_sink.clone(),
             resume_skip: request.resume_skip,
             resume_attempts: request.resume_attempts,
             verbose: request.verbose,
@@ -88,6 +92,10 @@ impl<'a> Context<'a> {
     /// Reporting is independent of Python and can be used by a timeout watchdog.
     pub(super) fn reporter(&self) -> &dyn Reporter {
         self.reporter
+    }
+
+    pub(super) fn inline_update_sink(&self) -> InlineUpdateSink {
+        self.inline_update_sink.clone()
     }
 
     pub(super) fn collection_settings(&'a self) -> CollectionSettings<'a> {
@@ -167,7 +175,8 @@ impl Context<'_> {
         let duration = test_case.duration();
         let cache_key = test_case_name.cache_key();
         let result_kind = test_case.outcome().result_kind();
-        self.reporter.report_test_completed(&cache_key, test_case);
+        // Publishing a failure can immediately trigger fail-fast termination.
+        // Write the status line before the controller can stop this worker.
         if let Some(attempt) = self.resume_attempts.get(&cache_key) {
             self.reporter
                 .report_test_attempt(test_case_name, *attempt, result_kind, duration);
@@ -175,6 +184,7 @@ impl Context<'_> {
             self.reporter
                 .report_test_case_result(test_case_name, result_kind, duration);
         }
+        self.reporter.report_test_completed(&cache_key, test_case);
 
         passed
     }

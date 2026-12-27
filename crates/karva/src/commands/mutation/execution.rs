@@ -1,11 +1,13 @@
 //! Baseline validation, conservative coverage selection, and isolated parallel execution.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use camino::Utf8Path;
 use crossbeam_channel::{Receiver, unbounded};
 use karva_cli::{CovContext, SubTestCommand};
 use karva_coverage::native::NativeCoverage;
@@ -143,6 +145,25 @@ fn affected_tests(baseline: &Baseline, mutant: &Mutant) -> Option<BTreeSet<Strin
     (!tests.is_empty()).then_some(tests)
 }
 
+/// Locates the files defining `tests`, so workers import no other test modules.
+///
+/// Returns `None` when a dotted module name does not lead back to a file, so the
+/// caller can search the whole suite by test name instead.
+fn test_files(root: &Utf8Path, tests: &BTreeSet<String>) -> Option<Vec<String>> {
+    let modules: BTreeSet<_> = tests
+        .iter()
+        .filter_map(|test| test.split("::").next())
+        .collect();
+
+    modules
+        .into_iter()
+        .map(|module| {
+            let path = root.join(format!("{}.py", module.replace('.', "/")));
+            path.is_file().then(|| path.into_string())
+        })
+        .collect()
+}
+
 fn classify(output: &RunOutput) -> Outcome {
     let diagnostics = output.results.run_diagnostics.iter().chain(
         output
@@ -203,6 +224,9 @@ struct Execution<'a> {
     budget_seconds: f64,
     full_suite: bool,
     context: &'a str,
+
+    /// Whether each affected-test selection passes without other test modules imported.
+    standalone: Mutex<BTreeMap<BTreeSet<String>, Arc<OnceLock<bool>>>>,
 }
 
 impl Execution<'_> {
@@ -223,6 +247,56 @@ impl Execution<'_> {
         }
         record.duration_seconds = start.elapsed().as_secs_f64();
         record
+    }
+
+    /// Narrows `project` to the files defining `tests`, if the unmodified code passes there.
+    ///
+    /// A test may rely on another test module being imported. It would then fail
+    /// without its mutant being at fault, so each selection is checked once
+    /// against the original `source` before its failures count as kills.
+    /// Returns `None` when that check fails or no test file would be left out.
+    fn standalone_project(
+        &self,
+        project: &Project,
+        tests: &BTreeSet<String>,
+        args: &SubTestCommand,
+        mutation: &MutationSource,
+        source: &str,
+        shutdown: &Receiver<()>,
+    ) -> Option<Project> {
+        let files = test_files(project.cwd(), tests)?;
+        if test_files(project.cwd(), &self.baseline.tests).as_ref() == Some(&files) {
+            return None;
+        }
+
+        let mut metadata = project.metadata().clone();
+        metadata.options.src.get_or_insert_default().include = Some(files);
+        let narrowed = Project::from_metadata(metadata);
+
+        let checked = self
+            .standalone
+            .lock()
+            .ok()?
+            .entry(tests.clone())
+            .or_default()
+            .clone();
+        let passes = checked.get_or_init(|| {
+            let original = MutationSource {
+                source: source.to_owned(),
+                ..mutation.clone()
+            };
+            karva_runner::run_mutation_tests(
+                &narrowed,
+                &config(self.profile.clone()),
+                args,
+                quiet(),
+                original,
+                shutdown,
+            )
+            .is_ok_and(|output| classify(&output) == Outcome::Survived)
+        });
+
+        passes.then_some(narrowed)
     }
 
     fn run(&self, record: &mut MutationRecord, shutdown: &Receiver<()>) -> Result<()> {
@@ -251,6 +325,7 @@ impl Execution<'_> {
         let configuration = config(self.profile.clone());
         let mut args = SubTestCommand::default();
         let mut requested = self.baseline.tests.clone();
+        let mut affected_project = None;
         let affected = (!self.full_suite)
             .then(|| affected_tests(self.baseline, &record.mutant))
             .flatten();
@@ -259,6 +334,8 @@ impl Execution<'_> {
                 .iter()
                 .map(|test| super::filters::test_filter(test))
                 .collect();
+            affected_project =
+                self.standalone_project(&project, &tests, &args, &mutation, &source, shutdown);
             requested = tests;
             record.reason = "affected tests first; full-suite safety check before survival".into();
         } else {
@@ -266,7 +343,7 @@ impl Execution<'_> {
         }
         let start = Instant::now();
         let mut output = karva_runner::run_mutation_tests(
-            &project,
+            affected_project.as_ref().unwrap_or(&project),
             &configuration,
             &args,
             quiet(),
@@ -387,6 +464,7 @@ pub(super) fn run(
         budget_seconds,
         full_suite,
         context: &context,
+        standalone: Mutex::default(),
     };
     let (jobs_tx, jobs_rx) = unbounded();
     for mutant in pending {
@@ -428,7 +506,8 @@ pub(super) fn run(
             crossbeam_channel::select! {
                 recv(shutdown) -> _ => {
                     cancelled.store(true, Ordering::Relaxed);
-                    for sender in &cancellation { let _ = sender.send(()); }
+                    // Disconnecting, unlike one message, stops every later stage too.
+                    cancellation.clear();
                 }
                 recv(completed_rx) -> completed => {
                     let Ok(record) = completed else { break };

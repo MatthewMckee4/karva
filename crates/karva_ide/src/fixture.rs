@@ -21,10 +21,10 @@ use imports::{FixtureImport, provider_with_imports};
 
 use camino::Utf8PathBuf;
 use karva_collector::{CollectedModule, ModuleType};
-use karva_python_semantic::{DecoratorBindings, KnownBinding};
+use karva_python_semantic::{DecoratorBindings, KnownBinding, VisibleBindings};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{Expr, Stmt, StmtFunctionDef};
-use ruff_text_size::{Ranged, TextRange, TextSize};
+use ruff_text_size::{Ranged, TextRange};
 
 use crate::{DiagnosticCode, RelatedInformation, SourceDiagnostic, SourceLocation};
 
@@ -197,8 +197,7 @@ struct FixtureProvider {
     definitions: Vec<FixtureDefinition>,
     by_name: HashMap<String, FixtureId>,
     rejected: HashMap<String, Vec<FixtureId>>,
-    bindings: DecoratorBindings,
-    bindings_at: HashMap<TextSize, DecoratorBindings>,
+    bindings: Arc<DecoratorBindings>,
     imports: Vec<FixtureImport>,
     unknown: bool,
     diagnostics: Vec<SourceDiagnostic>,
@@ -214,8 +213,7 @@ pub(super) struct FixtureModel {
     shadowed: Vec<FixtureDefinition>,
 
     blocked_names: HashSet<String>,
-    bindings: DecoratorBindings,
-    bindings_at: HashMap<TextSize, DecoratorBindings>,
+    bindings: Arc<DecoratorBindings>,
     builtins_visible: bool,
 
     /// Built-in providers parsed from Karva's installed Python package.
@@ -298,10 +296,9 @@ impl FixtureModel {
         self.builtins_visible
     }
 
-    fn bindings_for(&self, function: &StmtFunctionDef) -> &DecoratorBindings {
-        self.bindings_at
-            .get(&function.range.start())
-            .unwrap_or(&self.bindings)
+    /// Returns the decorator bindings visible to a function of the current document.
+    pub(super) fn bindings_for(&self, function: &StmtFunctionDef) -> VisibleBindings<'_> {
+        self.bindings.before(function.range.start())
     }
 }
 
@@ -485,6 +482,7 @@ pub(super) fn analyze_modules_with_sources(
         .map(|module| parse(module))
         .collect::<Vec<_>>();
     let current_provider = parse(current);
+    let current_bindings = Arc::clone(&current_provider.bindings);
     providers.insert(0, current_provider);
     let builtin_provider = builtin_module.map(|module| parse_provider(module, false));
     if let Some(provider) = &builtin_provider {
@@ -534,7 +532,7 @@ pub(super) fn analyze_modules_with_sources(
     diagnostics.extend(reference_diagnostics(&all_definitions));
     diagnostics.extend(scope_diagnostics(&all_definitions));
     diagnostics.extend(cycle_diagnostics(&all_definitions));
-    diagnostics.extend(test_diagnostics(current, &providers));
+    diagnostics.extend(test_diagnostics(current, &current_bindings, &providers));
 
     diagnostics.sort_by(|left, right| {
         (
@@ -583,12 +581,8 @@ impl FixtureModel {
         });
         let bindings = providers
             .first()
-            .map_or_else(DecoratorBindings::default, |provider| {
-                provider.bindings.clone()
-            });
-        let bindings_at = providers
-            .first()
-            .map_or_else(HashMap::new, |provider| provider.bindings_at.clone());
+            .map(|provider| Arc::clone(&provider.bindings))
+            .unwrap_or_default();
         let mut visible = Vec::new();
         let mut shadowed = Vec::new();
         let mut names = HashSet::new();
@@ -621,7 +615,6 @@ impl FixtureModel {
             shadowed,
             blocked_names,
             bindings,
-            bindings_at,
             builtins_visible,
             builtins: builtin_provider
                 .map(|provider| provider.definitions.clone())
@@ -649,8 +642,7 @@ impl FixtureProvider {
     fn from_parsed(
         parsed: &[ParsedFixture],
         path: &Utf8PathBuf,
-        bindings: DecoratorBindings,
-        bindings_at: HashMap<TextSize, DecoratorBindings>,
+        bindings: Arc<DecoratorBindings>,
         imported_fixtures_unknown: bool,
     ) -> Self {
         let mut diagnostics = Vec::new();
@@ -693,7 +685,6 @@ impl FixtureProvider {
             by_name,
             rejected,
             bindings,
-            bindings_at,
             imports: Vec::new(),
             unknown: imported_fixtures_unknown
                 || parsed.iter().any(|fixture| !fixture.public_name_known),
@@ -709,40 +700,28 @@ fn parse_provider(module: &CollectedModule, try_import_fixtures: bool) -> Fixtur
         .fixture_function_defs
         .iter()
         .map(|function| {
-            let bindings = DecoratorBindings::before(&module.module_body, function.range.start());
-            parse_fixture(function, &path, &bindings, &module.source_text)
+            let visible = bindings.before(function.range.start());
+            parse_fixture(function, &path, visible, &module.source_text)
         })
         .collect::<Vec<_>>();
-    let bindings_at = module
-        .test_function_defs
-        .iter()
-        .chain(module.fixture_function_defs.iter())
-        .map(|function| {
-            (
-                function.range.start(),
-                DecoratorBindings::before(&module.module_body, function.range.start()),
-            )
-        })
-        .collect();
     let imported_fixtures_unknown = (try_import_fixtures
         || module.module_type == ModuleType::Configuration)
         && has_external_imports(&module.module_body);
-    let unknown_fixture_decorator = has_unknown_fixture_decorator(module);
+    let unknown_fixture_decorator = has_unknown_fixture_decorator(module, &bindings);
     FixtureProvider::from_parsed(
         &parsed,
         &path,
-        bindings,
-        bindings_at,
+        Arc::new(bindings),
         imported_fixtures_unknown || unknown_fixture_decorator,
     )
 }
 
-fn has_unknown_fixture_decorator(module: &CollectedModule) -> bool {
+fn has_unknown_fixture_decorator(module: &CollectedModule, bindings: &DecoratorBindings) -> bool {
     module.module_body.iter().any(|statement| {
         let Stmt::FunctionDef(function) = statement else {
             return false;
         };
-        let bindings = DecoratorBindings::before(&module.module_body, function.range.start());
+        let bindings = bindings.before(function.range.start());
         function.decorator_list.iter().any(|decorator| {
             let expression = match &decorator.expression {
                 Expr::Call(call) => call.func.as_ref(),
@@ -776,7 +755,7 @@ pub(super) fn single_string_content_range(
 fn parse_fixture(
     function: &StmtFunctionDef,
     path: &Utf8PathBuf,
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
     source: &str,
 ) -> ParsedFixture {
     let mut public_name = function.name.to_string();
@@ -907,7 +886,7 @@ fn fixture_definition(
     name: String,
     public_name_ranges: PublicNameRanges,
     metadata: FixtureMetadata,
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
     source: &str,
 ) -> FixtureDefinition {
     FixtureDefinition {
@@ -940,7 +919,7 @@ fn fixture_definition(
 
 fn fixture_value_type(
     function: &StmtFunctionDef,
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
     source: &str,
 ) -> Option<String> {
     let returns = function.returns.as_deref()?;
@@ -1040,7 +1019,7 @@ fn function_docstring(function: &StmtFunctionDef) -> Option<String> {
     Some(string.value.to_str().to_owned())
 }
 
-fn is_fixture_decorator(expression: &Expr, bindings: &DecoratorBindings) -> bool {
+fn is_fixture_decorator(expression: &Expr, bindings: VisibleBindings<'_>) -> bool {
     bindings.is_fixture(expression)
 }
 
@@ -1330,13 +1309,14 @@ fn visit_fixture<'a>(
 
 fn test_diagnostics(
     module: &CollectedModule,
+    bindings: &DecoratorBindings,
     providers: &[FixtureProvider],
 ) -> Vec<SourceDiagnostic> {
     let path = module.path.path();
     let mut diagnostics = Vec::new();
     for test in &module.test_function_defs {
-        let bindings = DecoratorBindings::before(&module.module_body, test.range.start());
-        let Some(parametrized) = parametrized_names(&bindings, test) else {
+        let visible = bindings.before(test.range.start());
+        let Some(parametrized) = parametrized_names(visible, test) else {
             continue;
         };
         diagnostics.extend(
@@ -1383,7 +1363,7 @@ fn test_diagnostics(
 }
 
 fn parameter_is_fixture(
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
     function: &StmtFunctionDef,
     name: &str,
 ) -> bool {
@@ -1418,7 +1398,7 @@ fn parameter_is_fixture(
     true
 }
 
-fn parametrization_is_dynamic(bindings: &DecoratorBindings, function: &StmtFunctionDef) -> bool {
+fn parametrization_is_dynamic(bindings: VisibleBindings<'_>, function: &StmtFunctionDef) -> bool {
     function.decorator_list.iter().any(|decorator| {
         let Expr::Call(call) = &decorator.expression else {
             return false;
@@ -1444,7 +1424,7 @@ fn parametrization_is_dynamic(bindings: &DecoratorBindings, function: &StmtFunct
 
 /// Returns `None` when a decorator may supply arguments dynamically.
 fn parametrized_names(
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
     function: &StmtFunctionDef,
 ) -> Option<HashSet<String>> {
     let mut names = HashSet::new();

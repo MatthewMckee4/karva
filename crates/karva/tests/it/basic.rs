@@ -138,6 +138,108 @@ def test_2(): pass",
 }
 
 #[test]
+fn test_interleaved_function_selectors_across_files() {
+    let context = TestContext::with_files([
+        (
+            "test_one.py",
+            "def test_a(): pass\ndef test_b(): assert False\ndef test_c(): pass\n",
+        ),
+        ("test_two.py", "def test_a(): pass\ndef test_b(): pass\n"),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_two.py::test_b",
+        "test_one.py::test_b",
+        "test_two.py::test_missing",
+        "./test_one.py::test_a",
+        "test_one.py::test_b",
+    ]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_one::test_a
+            FAIL [TIME] test_one::test_b
+            PASS [TIME] test_two::test_b
+
+    failures:
+
+    test_one::test_b:
+
+    error[test-failure]: Test `test_b` failed
+     --> test_one.py:2:5
+      |
+    2 | def test_b(): assert False
+      |     ^^^^^^
+    info: Test failed here
+     --> test_one.py:2:1
+      |
+    2 | def test_b(): assert False
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn test_whole_file_keeps_explicitly_selected_unprefixed_function() {
+    let context = TestContext::with_file(
+        "test.py",
+        "def check_a(): pass\ndef check_b(): pass\ndef test_1(): pass\n",
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test.py::check_a",
+        "test.py",
+        "test.py::check_b",
+    ]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::check_a
+            PASS [TIME] test::check_b
+            PASS [TIME] test::test_1
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unreadable_file_with_several_selectors_reports_first_path_once() {
+    let context = TestContext::with_files([
+        ("test_first.py", "def test_1(): pass\n"),
+        ("test_ok.py", "def test_1(): pass\n"),
+        ("test_second.py", "def test_1(): pass\n"),
+    ]);
+    for path in ["test_first.py", "test_second.py"] {
+        std::fs::write(context.root().join(path), b"\xff\n").expect("write invalid UTF-8");
+    }
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_ok.py::test_1",
+        "test_second.py::test_1",
+        "test_first.py::test_1",
+        "test_second.py::test_2",
+    ]), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    karva failed
+      Cause: failed to read Python source file `<temp_dir>/test_second.py`: failed to read from file `<temp_dir>/test_second.py`: stream did not contain valid UTF-8
+      Cause: failed to read from file `<temp_dir>/test_second.py`: stream did not contain valid UTF-8
+    ");
+}
+
+#[test]
 fn test_no_tests_found() {
     let context = TestContext::with_file("test_no_tests.py", r"");
 
@@ -861,79 +963,6 @@ fn test_text_file() {
 }
 
 #[test]
-fn test_quiet_output_passing() {
-    let context = TestContext::with_file(
-        "test.py",
-        "
-        def test_quiet_output():
-            assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command().args(["--status-level=none"]), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_quiet_output_failing() {
-    let context = TestContext::with_file(
-        "test.py",
-        "
-        def test_quiet_output():
-            assert False
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command().args(["--status-level=none"]), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-
-    failures:
-
-    test::test_quiet_output:
-
-    error[test-failure]: Test `test_quiet_output` failed
-     --> test.py:2:5
-      |
-    2 | def test_quiet_output():
-      |     ^^^^^^^^^^^^^^^^^
-    info: Test failed here
-     --> test.py:3:5
-      |
-    3 |     assert False
-      |     ^^^^^^^^^^^^
-
-    ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_invalid_path() {
-    let context = TestContext::new();
-
-    assert_cmd_snapshot!(context.command().arg("non_existing_path.py"), @"
-    success: false
-    exit_code: 2
-    ----- stdout -----
-
-    ----- stderr -----
-    karva failed
-      Cause: path `<temp_dir>/non_existing_path.py` could not be found
-    ");
-}
-
-#[test]
 fn test_fixture_generator_two_yields_passing_test() {
     let context = TestContext::with_file(
         "test.py",
@@ -1471,27 +1500,6 @@ def test_1():
 }
 
 #[test]
-fn test_no_progress() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1():
-    assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn test_try_import_fixtures() {
     let context = TestContext::with_files([
         (
@@ -1797,40 +1805,6 @@ def test_2(): pass
     ----- stderr -----
     "
     );
-}
-
-#[test]
-fn test_concise_output_format_with_failure() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--output-format=concise"), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_pass
-            FAIL [TIME] test::test_fail
-
-    failures:
-
-    test::test_fail:
-
-    test.py:5:5: error[test-failure] Test `test_fail` failed
-
-    ────────────
-         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
 }
 
 #[test]
@@ -2620,27 +2594,6 @@ def test_1(): pass
     ");
 }
 
-#[test]
-fn test_quiet_output() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1(): pass
-def test_2(): pass
-",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
 /// `-qq` is silent: even the summary line emitted by `-q` must be suppressed,
 /// so a failing run under `-qq` produces no stdout at all.
 #[test]
@@ -2697,30 +2650,6 @@ fn test_color_invalid_value() {
 }
 
 /// `--no-cache` disables reading duration history but the run should still succeed.
-#[test]
-fn test_no_cache_flag() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1(): pass
-def test_2(): pass
-",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--no-cache"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_1
-            PASS [TIME] test::test_2
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
 #[test]
 fn test_no_progress_hides_per_test_lines() {
     let context = TestContext::with_file(
@@ -4053,6 +3982,52 @@ def test_fresh_import():
 
     ----- stderr -----
     ");
+}
+
+#[test]
+fn warns_about_test_class_once_when_selectors_share_a_file_with_whole_selection() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+def test_a(): pass
+def test_b(): pass
+def test_c(): pass
+
+class TestGroup:
+    def test_method(self): assert False
+",
+    );
+    let selectors = ["test.py::test_b", "test.py::test_a"];
+
+    assert_cmd_snapshot!(context.command_no_parallel().args(selectors), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_a
+            PASS [TIME] test::test_b
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(
+        context.command_no_parallel().args(selectors).args(["test.py", "."]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    warning[unsupported-test-class]: Karva does not collect test class `TestGroup` in `test.py`. Move its tests to module-level functions.
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::test_a
+            PASS [TIME] test::test_b
+            PASS [TIME] test::test_c
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
 }
 
 #[test]

@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::time::Instant;
 
 use anyhow::Result;
@@ -11,6 +12,7 @@ use karva_cache::{CACHE_DIR, RunArtifacts, RunHash, write_durations};
 use karva_cli::SubTestCommand;
 use karva_ipc::{ControllerServer, MutationSource};
 use karva_logging::Printer;
+use karva_metadata::MaxFail;
 use karva_project::Project;
 
 use super::config::{ParallelTestConfig, RunOutput};
@@ -36,6 +38,7 @@ pub fn run_parallel_tests(
 
 /// Executes one candidate with an independent cancellation receiver.
 ///
+/// The candidate stops at its first final failure, whatever limit the project sets.
 /// Callers must disable historical caches and supply a measured run timeout.
 pub fn run_mutation_tests(
     project: &Project,
@@ -185,6 +188,19 @@ fn run_tests(
 
     let worker_binary = find_karva_worker_binary(project.cwd())?;
     let mut configuration = worker_configuration(project, args, failed_first_active);
+    let max_fail = if mutation.is_some() {
+        // One final failure kills a mutant. Only its worker enforces that limit:
+        // it then finishes cleanup and exits, while a controller limit would
+        // terminate it and, on Windows, wait out the whole grace period.
+        std::sync::Arc::make_mut(&mut configuration)
+            .options
+            .test
+            .get_or_insert_default()
+            .max_fail = Some(MaxFail::from(NonZeroU32::MIN));
+        MaxFail::unlimited()
+    } else {
+        project.settings().max_fail()
+    };
     std::sync::Arc::make_mut(&mut configuration).mutation = mutation;
     let mut spawn = WorkerSpawn {
         configuration,
@@ -210,7 +226,6 @@ fn run_tests(
         config.result_retention,
     )?;
 
-    let max_fail = project.settings().max_fail();
     let outcome = loop {
         match worker_manager.wait_for_completion(
             shutdown_rx,
@@ -288,6 +303,7 @@ fn run_tests(
     let timed_out = matches!(outcome, WaitOutcome::TimedOut);
 
     worker_manager.finish_events(&mut controller)?;
+    worker_manager.apply_inline_updates(project.cwd());
     let mut incomplete_tests: Vec<_> = interrupted_tests
         .iter()
         .map(|test| test.name.clone())

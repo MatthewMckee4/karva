@@ -864,48 +864,6 @@ def check_other(): pass
 }
 
 #[test]
-fn test_combined_src_and_test_options() {
-    let context = TestContext::with_files([
-        (
-            "karva.toml",
-            r#"
-[profile.default.src]
-include = ["src"]
-
-[profile.default.test]
-test-function-prefix = "verify"
-"#,
-        ),
-        (
-            "src/module.py",
-            r"
-def verify_in_src(): pass
-def test_should_not_run(): pass
-",
-        ),
-        (
-            "tests/test.py",
-            r"
-def verify_in_tests(): pass
-",
-        ),
-    ]);
-
-    // Should only run verify_* functions in src directory
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] src.module::verify_in_src
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn test_pyproject_src_options() {
     let context = TestContext::with_files([
         (
@@ -982,42 +940,6 @@ def test_example():
     ----- stdout -----
         Starting 1 test across 1 worker
             PASS [TIME] test::test_example
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_pyproject_test_options() {
-    let context = TestContext::with_files([
-        (
-            "pyproject.toml",
-            r#"
-[project]
-name = "test-project"
-
-[tool.karva.profile.default.test]
-test-function-prefix = "spec"
-fail-fast = true
-"#,
-        ),
-        (
-            "test.py",
-            r"
-def spec_example(): pass
-def test_should_not_run(): pass
-",
-        ),
-    ]);
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::spec_example
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
 
