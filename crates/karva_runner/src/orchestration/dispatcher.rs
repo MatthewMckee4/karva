@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use camino::Utf8Path;
-use karva_diagnostic::{AggregatedResults, TestCaseAttempt, TestCaseResult};
+use karva_diagnostic::{AggregatedResults, TestCaseAttempt, TestCaseOutcome, TestCaseResult};
 use karva_ipc::{ControllerServer, WorkerCheckpoint, WorkerEvent};
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{QualifiedTestName, TestCacheKey};
 
 use super::config::TestResultRetention;
 use super::inline_updates::InlineUpdates;
@@ -328,6 +328,20 @@ impl EventDispatcher {
             termination: termination.to_string(),
             stderr: stderr.to_string(),
         });
+    }
+
+    /// Commits the skipped result of a test whose module no worker loads.
+    pub(super) fn register_pruned_test(&mut self, name: &QualifiedTestName) {
+        self.results.register_rendered_test_case(
+            name.cache_key(),
+            TestCaseResult::new(
+                name,
+                TestCaseOutcome::Skipped { reason: None },
+                Duration::ZERO,
+                None,
+            ),
+            matches!(self.result_retention, TestResultRetention::All),
+        );
     }
 
     /// Counts received failures plus crash results not yet materialized.

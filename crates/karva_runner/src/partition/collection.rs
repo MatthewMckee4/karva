@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use karva_metadata::filter::{FiltersetSet, StaticTestName};
 use karva_python_semantic::TestCacheKey;
 
 /// Test metadata needed to filter, group, weight, and dispatch one test.
 #[derive(Debug, Clone)]
-pub(super) struct TestInfo {
+pub struct TestInfo {
     /// Function-level metadata shared by cases collected from one function.
     pub(super) identity: Arc<TestIdentity>,
 
@@ -36,6 +37,12 @@ pub(super) struct TestIdentity {
 
     /// Qualified name without a statically known `[idx]` suffix.
     pub(super) function_root: Arc<str>,
+
+    /// Whether the active filter rejects every case, judging by name alone.
+    pub(super) excluded: bool,
+
+    /// Whether source alone establishes the results of every test in the module.
+    pub(super) predictable: bool,
 }
 
 /// Recursively collect test metadata from package and subpackages.
@@ -43,8 +50,9 @@ pub(super) fn collect_test_paths_recursive(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
     previous_durations: &HashMap<TestCacheKey, Duration>,
+    filter: &FiltersetSet,
 ) {
-    collect_with_benchmark_policy(package, test_infos, previous_durations, false);
+    collect_with_benchmark_policy(package, test_infos, previous_durations, filter, false);
 }
 
 /// Inherits benchmark isolation from package configuration modules.
@@ -52,6 +60,7 @@ fn collect_with_benchmark_policy(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
     previous_durations: &HashMap<TestCacheKey, Duration>,
+    filter: &FiltersetSet,
     inherited_benchmark: bool,
 ) {
     let inherited_benchmark = inherited_benchmark
@@ -63,6 +72,7 @@ fn collect_with_benchmark_policy(
         let benchmark = inherited_benchmark || module.uses_benchmark();
         let module_name: Arc<str> = module.path.module_name().into();
         let module_path = module.path.path();
+        let predictable = module.has_predictable_results();
         for test_fn_def in &module.test_function_defs {
             let function_name = test_fn_def.name.as_str();
             let qualified_function: Arc<str> = format!("{module_name}::{function_name}").into();
@@ -70,7 +80,13 @@ fn collect_with_benchmark_policy(
                 benchmark,
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
+                excluded: filter.excludes(if module.has_exact_test_name(test_fn_def) {
+                    StaticTestName::Exact(&qualified_function)
+                } else {
+                    StaticTestName::MaybeParametrized(&qualified_function)
+                }),
                 function_root: qualified_function,
+                predictable,
             });
             let case_count = module.count_parametrize_cases(test_fn_def);
 
@@ -116,6 +132,8 @@ fn collect_with_benchmark_policy(
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
                 function_root: qualified_function,
+                excluded: false,
+                predictable,
             });
             test_infos.push(TestInfo {
                 duration: previous_durations
@@ -133,6 +151,7 @@ fn collect_with_benchmark_policy(
             subpackage,
             test_infos,
             previous_durations,
+            filter,
             inherited_benchmark,
         );
     }

@@ -69,6 +69,25 @@ uv run karva test -E 'tag(slow)' -E 'tag(integration)'
 
 Tests that do not match are skipped.
 
+## Files that cannot match
+
+Karva does not import a test file when the names of its tests show that none of
+them can match. Its tests are still reported as skipped, but problems that only
+appear when the file loads, such as import errors, are not reported for that run.
+Its `conftest.py` and fixtures do not run unless another selected file needs them.
+
+A file is always loaded when its result might depend on tags, parameter values,
+doctests, or anything else Karva cannot tell from the source. To make the most of
+this on a large suite, filter by exact name, or combine a name with a tag:
+
+```bash
+uv run karva test -E 'test(=tests.test_login::test_expired)'
+uv run karva test -E 'test(~login) & tag(slow)'
+```
+
+Every file is loaded when coverage or `strict-tags` is enabled. Run the suite
+without a filter to check that all files import.
+
 ## Predicates
 
 A filter expression is built from predicates combined with boolean

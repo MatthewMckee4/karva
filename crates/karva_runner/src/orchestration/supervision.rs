@@ -7,7 +7,7 @@ use anyhow::Result;
 use camino::Utf8Path;
 use karva_diagnostic::AggregatedResults;
 use karva_ipc::ControllerServer;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{QualifiedTestName, TestCacheKey};
 
 use super::config::TestResultRetention;
 use super::dispatcher::EventDispatcher;
@@ -89,6 +89,11 @@ impl WorkerSupervisor {
     ) {
         self.dispatcher
             .register_crashed_test(name, cache_key, duration, termination, stderr);
+    }
+
+    /// Commits the skipped result of a test whose module no worker loads.
+    pub(super) fn register_pruned_test(&mut self, name: &QualifiedTestName) {
+        self.dispatcher.register_pruned_test(name);
     }
 
     /// Counts committed failures and deferred crash results for fail-fast.
