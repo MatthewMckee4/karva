@@ -939,6 +939,10 @@ fn normalize_diagnostic_text(text: &str) -> String {
     static DURATION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\[\s*\d+\.\d{3}s\]").expect("duration regex should be valid")
     });
+    static BENCH_DURATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?m)^([ \t]*BENCH[ \t]+)\[[ \t]*\d+(?:\.\d+)?(?:ns|µs|ms|s)\]")
+            .expect("benchmark duration regex should be valid")
+    });
     static ADDRESS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+").expect("address regex should be valid"));
 
@@ -952,6 +956,7 @@ fn normalize_diagnostic_text(text: &str) -> String {
     });
 
     let text = DURATION.replace_all(text, "[TIME]");
+    let text = BENCH_DURATION.replace_all(&text, "${1}[TIME]");
     let text = ADDRESS.replace_all(&text, "0xADDR");
     SOCKET
         .replace_all(&text, |captures: &Captures<'_>| {
@@ -2015,6 +2020,18 @@ mod tests {
 
         </details>
         ");
+    }
+
+    #[test]
+    fn diagnostic_benchmark_times_ignore_unit_changes() {
+        let baseline = "  BENCH [    923ns] test_a\n  BENCH [  11.90ms] test_b\nlimit [10ms]";
+        let candidate = "  BENCH [   1.03µs] test_a\n  BENCH [    1.05s] test_b\nlimit [10ms]";
+        let normalized = normalize_diagnostic_text(baseline);
+        assert_eq!(normalized, normalize_diagnostic_text(candidate));
+        assert_eq!(
+            normalized,
+            "  BENCH [TIME] test_a\n  BENCH [TIME] test_b\nlimit [10ms]"
+        );
     }
 
     #[test]
