@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::Hasher;
-use std::io::Write;
+use std::io::{BufWriter, IntoInnerError, Write};
 
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -229,9 +229,14 @@ impl MutationResults {
             .parent()
             .context("mutation results require a parent directory")?;
         std::fs::create_dir_all(parent)?;
-        let mut temporary = NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(&mut temporary, self)?;
-        temporary.write_all(b"\n")?;
+
+        // The serializer writes every token separately, and runs rewrite this
+        // file after each mutant, so unbuffered writes dominate large runs.
+        let mut writer = BufWriter::new(NamedTempFile::new_in(parent)?);
+        serde_json::to_writer_pretty(&mut writer, self)?;
+        writer.write_all(b"\n")?;
+
+        let temporary = writer.into_inner().map_err(IntoInnerError::into_error)?;
         temporary.as_file().sync_all()?;
         temporary.persist(path).map_err(|error| error.error)?;
         Ok(())
@@ -284,5 +289,21 @@ mod tests {
             MutationResults::read(&path).expect("read").baseline_seconds,
             0.25
         );
+    }
+
+    #[test]
+    fn results_larger_than_the_write_buffer_are_complete() {
+        let temp = tempfile::tempdir().expect("directory");
+        let path = Utf8Path::from_path(temp.path())
+            .expect("UTF-8")
+            .join("results.json");
+        let configuration = serde_json::json!({"padding": "x".repeat(100_000)});
+        let results = MutationResults::new("context".into(), configuration);
+
+        results.write(&path).expect("write");
+
+        let mut expected = serde_json::to_vec_pretty(&results).expect("serialize");
+        expected.push(b'\n');
+        assert_eq!(std::fs::read(&path).expect("read"), expected);
     }
 }
