@@ -457,3 +457,114 @@ def test_lazy_errors():
     ----- stderr -----
     ");
 }
+
+#[test]
+fn test_snapshot_filters_sharing_a_pattern_stay_independent_across_tests() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import karva
+
+def test_first_replacement():
+    with karva.snapshot_settings(filters=[(r"\d+", "[first]")]):
+        karva.assert_snapshot("id=1", inline="id=[first]")
+
+@karva.tags.timeout(60)
+def test_second_replacement():
+    with karva.snapshot_settings(filters=[(r"\d+", "[second]")]):
+        karva.assert_snapshot("id=1", inline="id=[second]")
+
+@karva.tags.timeout(60)
+async def test_async_replacement():
+    with karva.snapshot_settings(filters=[(r"\d+", "[async]")]):
+        karva.assert_snapshot("id=1", inline="id=[async]")
+
+def test_unfiltered():
+    karva.assert_snapshot("id=1", inline="id=1")
+
+def test_mismatch():
+    with karva.snapshot_settings(filters=[(r"\d+", "[third]")]):
+        karva.assert_snapshot("id=1", inline="id=[first]")
+
+def test_first_invalid():
+    with karva.snapshot_settings(filters=[(r"\d+", "[id]"), ("(unclosed", "")]):
+        karva.assert_snapshot("id=1", inline="id=[id]")
+
+def test_second_invalid():
+    with karva.snapshot_settings(filters=[("(unclosed", "")]):
+        karva.assert_snapshot("id=1", inline="id=[id]")
+        "#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 7 tests across 1 worker
+            PASS [TIME] test::test_first_replacement
+            PASS [TIME] test::test_second_replacement
+            PASS [TIME] test::test_async_replacement
+            PASS [TIME] test::test_unfiltered
+            FAIL [TIME] test::test_mismatch
+            FAIL [TIME] test::test_first_invalid
+            FAIL [TIME] test::test_second_invalid
+
+    failures:
+
+    test::test_first_invalid:
+
+    error[test-failure]: Test `test_first_invalid` failed
+      --> test.py:25:5
+       |
+    25 | def test_first_invalid():
+       |     ^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:27:9
+       |
+    27 |         karva.assert_snapshot("id=1", inline="id=[id]")
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: Invalid regex pattern in snapshot filter `(unclosed`: regex parse error:
+              (unclosed
+              ^
+          error: unclosed group
+
+    test::test_mismatch:
+
+    error[test-failure]: Test `test_mismatch` failed
+      --> test.py:21:5
+       |
+    21 | def test_mismatch():
+       |     ^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:23:9
+       |
+    23 |         karva.assert_snapshot("id=1", inline="id=[first]")
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: Inline snapshot mismatch for 'test_mismatch'.
+    1 │ -id=[first]
+    1 │ +id=[third]
+    info: Re-run with `--snapshot-update` to accept.
+
+    test::test_second_invalid:
+
+    error[test-failure]: Test `test_second_invalid` failed
+      --> test.py:29:5
+       |
+    29 | def test_second_invalid():
+       |     ^^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:31:9
+       |
+    31 |         karva.assert_snapshot("id=1", inline="id=[id]")
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: Invalid regex pattern in snapshot filter `(unclosed`: regex parse error:
+              (unclosed
+              ^
+          error: unclosed group
+
+    ────────────
+         Summary [TIME] 7 tests run: 4 passed, 3 failed, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
