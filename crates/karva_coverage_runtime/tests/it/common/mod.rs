@@ -7,9 +7,12 @@ use std::fmt::Write;
 use std::sync::Mutex;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use karva_coverage::native::{CoverageMode, NativeCoverage};
+use karva_coverage::native::{CoverageMode, NativeCoverage, WorkerCoverage};
 use karva_coverage_report::{CoverageAnalysis, CoverageFilters};
-use karva_coverage_runtime::{CoverageConfig, CoveragePhase, CoverageSession};
+use karva_coverage_runtime::executable::CoverageExclusions;
+use karva_coverage_runtime::{
+    CoverageConfig, CoveragePartials, CoveragePhase, CoverageSession, SourceAnalysis,
+};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Value;
@@ -118,7 +121,7 @@ impl TestContext {
             execution
         })
         .expect("execute measured source");
-        NativeCoverage::from_worker_files(
+        let workers = WorkerCoverage::read(
             self.root(),
             if config.branches {
                 CoverageMode::Branch
@@ -127,7 +130,16 @@ impl TestContext {
             },
             &[&config.data_file],
         )
-        .expect("worker artifact")
+        .expect("worker artifact");
+        let unexecuted = SourceAnalysis {
+            branches: config.branches,
+            exclusions: &CoverageExclusions::new(&config.exclude_lines).expect("exclusions"),
+            partials: &CoveragePartials::new(&config.partial_branches).expect("partial branches"),
+            deferred_annotations: workers.deferred_annotations(),
+        }
+        .unexecuted_sources(&workers.source_roots(), |path| workers.contains(path))
+        .expect("analyze unexecuted sources");
+        workers.finish(unexecuted).expect("run artifact")
     }
 
     pub fn analysis(

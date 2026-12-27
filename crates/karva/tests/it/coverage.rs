@@ -1,3 +1,5 @@
+use std::fs;
+
 use indoc::indoc;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
@@ -2869,6 +2871,114 @@ def test_used():
     ----- stderr -----
     "
     );
+}
+
+/// Files run by several workers, by one worker, and by none share one report.
+#[rstest]
+fn test_cov_combines_executed_and_unexecuted_files(#[values(1, 2)] workers: usize) {
+    let context = TestContext::with_files([
+        (
+            "src/shared.py",
+            r"
+def pick(value):
+    if value:
+        return 1
+    return 2
+",
+        ),
+        ("src/single.py", "VALUE = 1\n"),
+        ("src/empty.py", ""),
+        (
+            "src/unexecuted.py",
+            r"
+def lonely(value):
+    if value:
+        return 1
+    return 2
+
+def ignored():  # pragma: no cover
+    return 3
+",
+        ),
+        (
+            "test_a.py",
+            r"
+from src.shared import pick
+
+def test_true():
+    assert pick(True) == 1
+",
+        ),
+        (
+            "test_b.py",
+            r"
+from src.shared import pick
+from src.single import VALUE
+
+def test_false():
+    assert pick(False) == 2 * VALUE
+",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context.command()
+            .arg(format!("--num-workers={workers}"))
+            .arg("--cov=src")
+            .arg("--cov-branch")
+            .arg("--cov-report=term-missing")
+            .arg("--status-level=none"),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    Name                Stmts   Miss   Branch   BrPart   Cover   Missing
+    [LONG-LINE]
+    src/shared.py           4      0        2        0    100%
+    src/single.py           1      0        0        0    100%
+    src/unexecuted.py       4      4        2        0      0%   2-5, 3->4, 3->5
+    [LONG-LINE]
+    TOTAL                   9      4        4        0     54%
+
+    ----- stderr -----
+    ");
+}
+
+/// A total that silently omitted the unreadable file would be overstated.
+#[test]
+fn test_cov_reports_unreadable_unexecuted_file() {
+    let context = TestContext::with_files([
+        ("src/used.py", "VALUE = 1\n"),
+        (
+            "test_a.py",
+            r"
+from src.used import VALUE
+
+def test_a():
+    assert VALUE == 1
+",
+        ),
+    ]);
+    fs::write(context.root().join("src/latin.py"), b"NAME = '\xe9'\n").expect("write source");
+
+    assert_cmd_snapshot!(
+        context.command_no_parallel()
+            .arg("--cov=src")
+            .arg("--status-level=none")
+            .arg("test_a.py"),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ERROR Failed to save coverage data: failed to read from file `<temp_dir>/src/latin.py`: stream did not contain valid UTF-8
+    ");
 }
 
 #[test]

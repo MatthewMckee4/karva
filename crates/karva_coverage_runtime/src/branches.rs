@@ -22,15 +22,11 @@ use karva_coverage::data::BranchArc;
 
 #[derive(Clone, Debug, Default)]
 /// Compiled expressions identifying intentionally partial branch lines.
-#[expect(
-    clippy::redundant_pub_crate,
-    reason = "tracer carries this type across private sibling modules"
-)]
-pub(super) struct CoveragePartials(Vec<Regex>);
+pub struct CoveragePartials(Vec<Regex>);
 
 impl CoveragePartials {
     /// Compiles configured partial-branch expressions before collection begins.
-    pub(super) fn new(patterns: &[String]) -> anyhow::Result<Self> {
+    pub fn new(patterns: &[String]) -> anyhow::Result<Self> {
         patterns
             .iter()
             .map(|pattern| {
@@ -45,7 +41,7 @@ impl CoveragePartials {
 
 #[expect(
     clippy::redundant_pub_crate,
-    reason = "tracer uses this helper across private sibling modules"
+    reason = "source analysis uses this helper across private sibling modules"
 )]
 pub(crate) fn branch_analysis_with_exclusions(
     path: &Path,

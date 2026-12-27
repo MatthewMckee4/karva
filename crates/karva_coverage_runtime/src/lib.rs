@@ -5,8 +5,11 @@
 
 #![warn(unreachable_pub)]
 
+mod analysis;
 mod branches;
 pub mod executable;
 mod tracer;
 
+pub use analysis::SourceAnalysis;
+pub use branches::CoveragePartials;
 pub use tracer::{CoverageConfig, CoveragePhase, CoverageSession, coverage_child_start};

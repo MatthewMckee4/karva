@@ -23,6 +23,7 @@ use karva_project::path::absolute;
 use karva_python_semantic::{TestCacheKey, current_python_version};
 
 use crate::ExitStatus;
+use crate::commands::coverage::combine_worker_coverage;
 use crate::utils::cwd;
 
 pub fn test(args: TestCommand) -> Result<ExitStatus> {
@@ -379,21 +380,10 @@ fn persist_coverage(
     project: &Project,
     worker_files: &[Utf8PathBuf],
 ) -> Result<Option<Utf8PathBuf>> {
-    if worker_files.is_empty() {
+    let Some(current) = combine_worker_coverage(project, worker_files)? else {
         return Ok(None);
-    }
-
-    let settings = project.settings().coverage();
-    let mode = if settings.branch {
-        karva_coverage::native::CoverageMode::Branch
-    } else {
-        karva_coverage::native::CoverageMode::Line
     };
-    let current = karva_coverage::native::NativeCoverage::from_worker_files(
-        project.cwd(),
-        mode,
-        worker_files,
-    )?;
+    let settings = project.settings().coverage();
     let data_file = absolute(&settings.data_file, project.cwd());
     let artifact = if settings.append {
         match std::fs::metadata(&data_file) {
