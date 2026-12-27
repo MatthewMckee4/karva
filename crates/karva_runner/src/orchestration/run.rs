@@ -288,6 +288,7 @@ fn run_tests(
     let timed_out = matches!(outcome, WaitOutcome::TimedOut);
 
     worker_manager.finish_events(&mut controller)?;
+    worker_manager.apply_inline_updates(project.cwd());
     let mut incomplete_tests: Vec<_> = interrupted_tests
         .iter()
         .map(|test| test.name.clone())

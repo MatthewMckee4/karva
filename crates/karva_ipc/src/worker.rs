@@ -77,11 +77,13 @@ impl WorkerClient {
 
     /// Queues one ordinary runtime state change.
     pub fn send_event(&self, event: WorkerEvent) -> Result<()> {
-        let flush = matches!(
-            &event,
-            WorkerEvent::TestFinished { result, .. }
-                if result.outcome().is_non_success() || result.is_flaky_failure()
-        );
+        let flush = match &event {
+            WorkerEvent::TestFinished { result, .. } => {
+                result.outcome().is_non_success() || result.is_flaky_failure()
+            }
+            WorkerEvent::InlineSnapshotUpdate { .. } => true,
+            _ => false,
+        };
         self.write(&WireMessage::Event(Box::new(event)), flush)
     }
 

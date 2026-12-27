@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use camino::Utf8Path;
@@ -31,8 +31,6 @@ def test_slow():
         .spawn()
         .expect("Failed to spawn karva");
 
-    let pid = child.id();
-
     if let Err(message) = wait_for_file(&started_file, Duration::from_secs(20)) {
         let _ = child.kill();
         let output = child
@@ -45,11 +43,7 @@ def test_slow():
         );
     }
 
-    let status = Command::new("kill")
-        .args(["-s", "INT", &pid.to_string()])
-        .status()
-        .expect("Failed to invoke kill");
-    assert!(status.success(), "kill -s INT {pid} failed");
+    interrupt(&child);
 
     let output = child
         .wait_with_output()
@@ -71,6 +65,16 @@ def test_slow():
     ────────────
          Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
     ");
+}
+
+/// Sends the signal a terminal sends on Ctrl+C.
+pub fn interrupt(child: &Child) {
+    let pid = child.id();
+    let status = Command::new("kill")
+        .args(["-s", "INT", &pid.to_string()])
+        .status()
+        .expect("Failed to invoke kill");
+    assert!(status.success(), "kill -s INT {pid} failed");
 }
 
 pub fn wait_for_file(path: &Utf8Path, timeout: Duration) -> Result<(), String> {

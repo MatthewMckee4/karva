@@ -1,7 +1,8 @@
 //! Worker startup from process bootstrap identity and authenticated IPC configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::{env, io};
+use std::sync::Arc;
+use std::{env, io, process};
 
 use anyhow::Context as _;
 use camino::Utf8PathBuf;
@@ -133,11 +134,31 @@ fn run() -> anyhow::Result<ExitStatus> {
         diagnostic_config,
     );
 
+    let inline_update_client = client.clone();
+    let worker_process = process::id();
+    let inline_update_sink: karva_test_semantic::InlineUpdateSink =
+        Arc::new(move |cache_key, attempt, update| {
+            // A forked child shares this connection and would corrupt its framing.
+            if process::id() != worker_process {
+                return Err(io::Error::other(
+                    "inline snapshots cannot be updated from a forked process",
+                ));
+            }
+            inline_update_client
+                .send_event(WorkerEvent::InlineSnapshotUpdate {
+                    cache_key,
+                    attempt,
+                    update: Box::new(update),
+                })
+                .map_err(|error| io::Error::other(format!("{error:#}")))
+        });
+
     let result = karva_test_semantic::run_tests(karva_test_semantic::RunRequest {
         cwd: &cwd,
         settings: &settings,
         python_version,
         reporter: &reporter,
+        inline_update_sink,
         test_paths,
         resume_skip: &resume_skip,
         resume_attempts: &resume_attempts,
