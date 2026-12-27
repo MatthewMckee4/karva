@@ -138,6 +138,108 @@ def test_2(): pass",
 }
 
 #[test]
+fn test_interleaved_function_selectors_across_files() {
+    let context = TestContext::with_files([
+        (
+            "test_one.py",
+            "def test_a(): pass\ndef test_b(): assert False\ndef test_c(): pass\n",
+        ),
+        ("test_two.py", "def test_a(): pass\ndef test_b(): pass\n"),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_two.py::test_b",
+        "test_one.py::test_b",
+        "test_two.py::test_missing",
+        "./test_one.py::test_a",
+        "test_one.py::test_b",
+    ]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_one::test_a
+            FAIL [TIME] test_one::test_b
+            PASS [TIME] test_two::test_b
+
+    failures:
+
+    test_one::test_b:
+
+    error[test-failure]: Test `test_b` failed
+     --> test_one.py:2:5
+      |
+    2 | def test_b(): assert False
+      |     ^^^^^^
+    info: Test failed here
+     --> test_one.py:2:1
+      |
+    2 | def test_b(): assert False
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn test_whole_file_keeps_explicitly_selected_unprefixed_function() {
+    let context = TestContext::with_file(
+        "test.py",
+        "def check_a(): pass\ndef check_b(): pass\ndef test_1(): pass\n",
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test.py::check_a",
+        "test.py",
+        "test.py::check_b",
+    ]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::check_a
+            PASS [TIME] test::check_b
+            PASS [TIME] test::test_1
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_unreadable_file_with_several_selectors_reports_first_path_once() {
+    let context = TestContext::with_files([
+        ("test_first.py", "def test_1(): pass\n"),
+        ("test_ok.py", "def test_1(): pass\n"),
+        ("test_second.py", "def test_1(): pass\n"),
+    ]);
+    for path in ["test_first.py", "test_second.py"] {
+        std::fs::write(context.root().join(path), b"\xff\n").expect("write invalid UTF-8");
+    }
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_ok.py::test_1",
+        "test_second.py::test_1",
+        "test_first.py::test_1",
+        "test_second.py::test_2",
+    ]), @"
+    success: false
+    exit_code: 2
+    ----- stdout -----
+
+    ----- stderr -----
+    karva failed
+      Cause: failed to read Python source file `<temp_dir>/test_second.py`: failed to read from file `<temp_dir>/test_second.py`: stream did not contain valid UTF-8
+      Cause: failed to read from file `<temp_dir>/test_second.py`: stream did not contain valid UTF-8
+    ");
+}
+
+#[test]
 fn test_no_tests_found() {
     let context = TestContext::with_file("test_no_tests.py", r"");
 
@@ -3880,6 +3982,52 @@ def test_fresh_import():
 
     ----- stderr -----
     ");
+}
+
+#[test]
+fn warns_about_test_class_once_when_selectors_share_a_file_with_whole_selection() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+def test_a(): pass
+def test_b(): pass
+def test_c(): pass
+
+class TestGroup:
+    def test_method(self): assert False
+",
+    );
+    let selectors = ["test.py::test_b", "test.py::test_a"];
+
+    assert_cmd_snapshot!(context.command_no_parallel().args(selectors), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_a
+            PASS [TIME] test::test_b
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(
+        context.command_no_parallel().args(selectors).args(["test.py", "."]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    warning[unsupported-test-class]: Karva does not collect test class `TestGroup` in `test.py`. Move its tests to module-level functions.
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::test_a
+            PASS [TIME] test::test_b
+            PASS [TIME] test::test_c
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@ use karva_collector::{
     CollectedModule, CollectedPackage, CollectionSettings, ModuleType, collect_file_for_scheduling,
 };
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::sync::Mutex;
 use std::thread;
@@ -168,12 +168,27 @@ impl<'a> ParallelCollector<'a> {
     }
 
     /// Collects explicit files, functions, and directories into one package tree.
+    ///
+    /// All function selectors for a file share one parse, performed where its
+    /// first selector appears so the first unreadable path is still the one
+    /// reported. A whole-file selection does not replace them: a selector may
+    /// name a function without the test prefix.
     pub fn collect_all(
         self,
         test_paths: Vec<TestPath>,
         printer: Printer,
     ) -> Result<CollectedPackage> {
         let mut session_package = CollectedPackage::new(self.cwd.to_path_buf());
+
+        let mut function_names: HashMap<Utf8PathBuf, Vec<String>> = HashMap::new();
+        for path in &test_paths {
+            if let TestPath::Function(function) = path {
+                function_names
+                    .entry(function.path.clone())
+                    .or_default()
+                    .push(function.function_name.clone());
+            }
+        }
 
         for path in test_paths {
             match path {
@@ -182,11 +197,11 @@ impl<'a> ParallelCollector<'a> {
                     session_package.add_package(package);
                 }
                 TestPath::Function(TestPathFunction {
-                    path: file_path,
-                    function_name,
-                    parametrize_index: _,
+                    path: file_path, ..
                 }) => {
-                    if let Some(module) = self.collect_file(&file_path, &[function_name])? {
+                    if let Some(names) = function_names.remove(&file_path)
+                        && let Some(module) = self.collect_file(&file_path, &names)?
+                    {
                         session_package.add_module(module);
                     }
                 }
@@ -314,6 +329,45 @@ mod tests {
         assert_eq!(module.doctests[0].name, "doctest:@module");
         assert_eq!(module.source_text, "");
         assert!(module.module_body.is_empty());
+    }
+
+    #[test]
+    fn selectors_for_one_file_are_collected_in_a_single_pass() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let root = temp_path(&temp_dir);
+        let test_path = root.join("test_sample.py");
+        std::fs::write(
+            &test_path,
+            "def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n",
+        )
+        .expect("write test file");
+        let select = |name: &str| {
+            TestPath::Function(TestPathFunction {
+                path: test_path.clone(),
+                function_name: name.to_string(),
+                parametrize_index: None,
+            })
+        };
+
+        let package = ParallelCollector::new(root, collection_settings(), 1)
+            .collect_all(
+                vec![
+                    select("test_c"),
+                    select("test_missing"),
+                    select("test_a"),
+                    select("test_c"),
+                ],
+                Printer::default(),
+            )
+            .expect("collect selectors");
+
+        // One pass yields source order; a pass per selector would yield selector order.
+        let names = package.modules[&test_path]
+            .test_function_defs
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["test_a", "test_c"]);
     }
 
     #[cfg(unix)]
