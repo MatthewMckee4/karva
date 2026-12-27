@@ -6,7 +6,7 @@ use crate::common::TestContext;
 
 #[rstest]
 fn test_cov_child_processes(
-    #[values("subprocess", "spawn", "exit", "exec", "failure", "term")] method: &str,
+    #[values("subprocess", "spawn", "exit", "exec", "failure")] method: &str,
     #[values(false, true)] branch: bool,
 ) {
     check_child_coverage(method, branch);
@@ -14,8 +14,8 @@ fn test_cov_child_processes(
 
 #[cfg(unix)]
 #[rstest]
-fn test_cov_fork_children(
-    #[values("fork", "fork-setup")] method: &str,
+fn test_cov_unix_children(
+    #[values("fork", "fork-setup", "term")] method: &str,
     #[values(false, true)] branch: bool,
 ) {
     check_child_coverage(method, branch);
@@ -86,26 +86,23 @@ def run_children(method):
         first.join()
         second.join()
         assert first.exitcode == second.exitcode == 0
+        if method == "spawn" and sys.platform != "win32":
+            # CPython's resource tracker inherits stderr and can outlive
+            # both children. Join it before the worker drains its pipes.
+            from multiprocessing import resource_tracker
+            resource_tracker._resource_tracker._stop()
     else:
         first = subprocess.Popen([sys.executable, "child.py", "True", method], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         second = subprocess.Popen([sys.executable, "child.py", "True" if method == "exec" else "False", method], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # On Windows exec starts a replacement process; pipe EOF waits for it too.
         assert first.communicate() == (b"", b"")
         assert second.communicate() == (b"", b"")
-        expected = 7 if method == "failure" else (-15 if method == "term" and sys.platform != "win32" else 0)
-        # Windows TerminateProcess cannot run Python cleanup.
-        if method == "term" and sys.platform == "win32":
-            assert first.returncode != 0 and second.returncode != 0
-        else:
-            assert first.returncode == second.returncode == expected
+        expected = 7 if method == "failure" else (-15 if method == "term" else 0)
+        assert first.returncode == second.returncode == expected
 "#
             ),
         ),
     ]);
-    // TerminateProcess on Windows is a hard termination, covered by the docs.
-    if method == "term" && cfg!(windows) {
-        return;
-    }
     let mut command = context.command_no_parallel();
     command.args([
         "--cov=target.py",
