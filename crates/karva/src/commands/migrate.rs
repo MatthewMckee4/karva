@@ -94,6 +94,7 @@ fn migrate_source_with_diagnostics(source: &str) -> (String, Vec<MigrationDiagno
         );
     };
     let statements = module.suite();
+    let module_bindings = DecoratorBindings::from_statements(statements);
     let mut replacements = Vec::new();
     let mut diagnostics = Vec::new();
     let mut needs_karva_import = false;
@@ -101,7 +102,7 @@ fn migrate_source_with_diagnostics(source: &str) -> (String, Vec<MigrationDiagno
         let Stmt::FunctionDef(function) = statement else {
             continue;
         };
-        let bindings = DecoratorBindings::before(statements, statement.range().start());
+        let bindings = module_bindings.before(statement.range().start());
         for decorator in &function.decorator_list {
             let Expr::Call(call) = &decorator.expression else {
                 continue;
