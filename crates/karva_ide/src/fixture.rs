@@ -353,6 +353,12 @@ const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
         docstring: "Provide call-aware mocks and restore patches after each test attempt.",
     },
     BuiltinFixture {
+        name: "request",
+        scope: FixtureScope::Function,
+        signature: "request() -> FixtureRequest",
+        docstring: "Provides the current fixture parameter, scope and active fixture names.",
+    },
+    BuiltinFixture {
         name: "monkeypatch",
         scope: FixtureScope::Function,
         signature: "monkeypatch() -> Generator[MockEnv, None, None]",
@@ -1102,6 +1108,9 @@ fn resolve_reference(
     active: Option<&FixtureDefinition>,
     name: &str,
 ) -> FixtureResolution {
+    if name == "request" {
+        return FixtureResolution::Builtin;
+    }
     let mut skip_override = active.filter(|fixture| fixture.name == name);
     for provider in providers {
         if let Some(fixture) = skip_override {
@@ -1183,6 +1192,9 @@ fn scope_diagnostics(fixtures: &[&FixtureDefinition]) -> Vec<SourceDiagnostic> {
             continue;
         };
         for reference in &fixture.dependencies {
+            if reference.name == "request" {
+                continue;
+            }
             let dependency = match &reference.resolution {
                 FixtureResolution::Resolved(id) => by_id.get(id).and_then(|fixture| {
                     fixture
@@ -1572,7 +1584,7 @@ mod tests {
                 @fixture
                 def database(): pass
 
-                def test_example(database, tmp_path, mocker, module_mocker, package_mocker, session_mocker): pass
+                def test_example(database, tmp_path, mocker, module_mocker, package_mocker, session_mocker, request): pass
             "})
             .diagnostics
             .as_slice(),

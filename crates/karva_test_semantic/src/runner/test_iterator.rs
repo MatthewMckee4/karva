@@ -5,12 +5,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use karva_diagnostic::Diagnostic;
+use karva_python_semantic::ParameterCase;
 use pyo3::prelude::*;
 
 use crate::diagnostic::fixture_resolution_diagnostic;
 use crate::discovery::DiscoveredTestFunction;
-use crate::extensions::fixtures::{FixtureId, FixturePlan};
-use crate::extensions::tags::parametrize::{ParameterPlan, ParameterPlanIterator};
+use crate::extensions::fixtures::{FixtureDependency, FixtureId, FixturePlan, FixtureScope};
+use crate::extensions::tags::parametrize::{
+    FixtureParameter, ParameterPlan, ParameterPlanIterator,
+};
 use crate::extensions::tags::{CompiledTags, RuntimeTags};
 use crate::runner::fixture_resolver::FixturePlanCompiler;
 
@@ -36,6 +39,7 @@ pub(super) struct TestVariant<'a> {
     /// the owning `ParametrizationArgs` so that `Arc::try_unwrap` in the
     /// caller can unwrap without a Python refcount bump.
     pub(super) params: HashMap<String, Arc<Py<PyAny>>>,
+    pub(super) indirect: HashMap<String, FixtureParameter>,
 
     pub id: Option<String>,
 
@@ -57,7 +61,7 @@ pub(super) struct TestVariant<'a> {
     /// Original parametrize index in the test's full case list (`None` for
     /// non-parametrized tests). Used to form a stable per-case cache key
     /// even when the worker only ran a filtered subset of cases.
-    pub(super) case_index: Option<usize>,
+    pub(super) case: Option<ParameterCase>,
 }
 
 impl TestVariant<'_> {
@@ -83,10 +87,13 @@ pub(super) struct TestVariantIterator<'a> {
     param_args: ParameterPlanIterator,
     /// Selected parameter indices in controller scheduling order.
     case_filter: Option<std::vec::IntoIter<usize>>,
+    pending_cases: std::ops::Range<usize>,
+    fixture_case_count: usize,
     /// Index of the next item in the full parametrize expansion.
     next_case_index: usize,
     /// Whether emitted variants need a stable parametrize index.
     parametrized: bool,
+    grouped_cases: bool,
     /// Runtime policy shared by every parameter variant.
     runtime_tags: RuntimeTags,
     /// Resolved fixtures passed as test arguments.
@@ -108,6 +115,9 @@ pub(super) struct CompiledTestPlan {
     use_fixture_dependencies: Rc<[FixtureId]>,
     auto_use_fixtures: Rc<[FixtureId]>,
     parameters: ParameterPlan,
+    fixture_case_count: usize,
+    has_fixture_params: bool,
+    shared_axis: Option<FixtureId>,
     runtime_tags: RuntimeTags,
 }
 
@@ -120,7 +130,17 @@ pub(super) struct PendingTestPlan {
     use_fixture_dependencies: Rc<[FixtureId]>,
     auto_use_fixtures: Rc<[FixtureId]>,
     parameters: ParameterPlan,
+    fixture_case_count: usize,
+    has_fixture_params: bool,
+    shared_axis: Option<FixtureId>,
     runtime_tags: RuntimeTags,
+}
+
+impl CompiledTestPlan {
+    /// Module-local fixture index and number of invocations sharing its lifetime.
+    pub(super) fn shared_axis(&self) -> Option<(FixtureId, usize)> {
+        self.shared_axis.map(|id| (id, self.fixture_case_count))
+    }
 }
 
 impl PendingTestPlan {
@@ -133,15 +153,23 @@ impl PendingTestPlan {
         let mut tags = CompiledTags::new(&test.tags);
         let parameter_names = tags.take_parameter_names();
 
-        let fixtures = compiler.with_parameters(parameter_names, |compiler| {
-            let auto_use = compiler.get_normalized_auto_use_fixtures(
-                py,
-                crate::extensions::fixtures::FixtureScope::Function,
-            )?;
-            let dependencies = compiler.resolve_test_fixtures(py, test)?;
-            let use_dependencies = compiler.resolve_root_fixtures(py, tags.required_fixtures())?;
-            Ok((dependencies, use_dependencies, auto_use))
-        });
+        let indirect_names = tags.indirect_names().clone();
+        let fixtures =
+            compiler.with_parameters(parameter_names, indirect_names.clone(), |compiler| {
+                let auto_use = compiler.get_normalized_auto_use_fixtures(
+                    py,
+                    crate::extensions::fixtures::FixtureScope::Function,
+                )?;
+                let dependencies = compiler.resolve_test_fixtures(py, test)?;
+                let mut use_dependencies =
+                    compiler.resolve_root_fixtures(py, tags.required_fixtures())?;
+                for id in compiler.resolve_indirect_fixtures(py, test, &indirect_names)? {
+                    if !dependencies.contains(&id) && !use_dependencies.contains(&id) {
+                        use_dependencies.push(id);
+                    }
+                }
+                Ok((dependencies, use_dependencies, auto_use))
+            });
         let (fixture_dependencies, use_fixture_dependencies, auto_use_fixtures, fixture_error) =
             match fixtures {
                 Ok((dependencies, use_dependencies, auto_use)) => {
@@ -154,7 +182,51 @@ impl PendingTestPlan {
                     Some(Box::new(fixture_resolution_diagnostic(error))),
                 ),
             };
-        let (parameters, runtime_tags) = tags.into_runtime();
+        let mut fixture_case_count = 1usize;
+        let mut has_fixture_params = false;
+        let mut shared_axis = None;
+        let mut names = test
+            .tags
+            .parametrize_names()
+            .map(str::to_owned)
+            .chain(indirect_names)
+            .collect::<std::collections::HashSet<_>>();
+        let (mut parameters, runtime_tags) = tags.into_runtime();
+        parameters.set_indirect_scopes(|name| compiler.root_fixture_scope(name));
+        let mut pending = auto_use_fixtures
+            .iter()
+            .chain(&use_fixture_dependencies)
+            .chain(&fixture_dependencies)
+            .copied()
+            .collect::<Vec<_>>();
+        pending.reverse();
+        let mut visited = std::collections::HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            let fixture = compiler.fixture(id);
+            pending.extend(
+                fixture
+                    .dependencies()
+                    .iter()
+                    .rev()
+                    .filter_map(FixtureDependency::fixture_id),
+            );
+            if let Some(cases) = &fixture.parameters
+                && names.insert(fixture.function_name().to_owned())
+            {
+                // A single shared fixture axis can be scheduled lazily across tests.
+                shared_axis = (!has_fixture_params
+                    && fixture.scope() != FixtureScope::Function
+                    && !test.tags.has_parametrize()
+                    && test.case_filter.is_none())
+                .then_some(id);
+                has_fixture_params = true;
+                let radix = parameters.push_fixture(cases);
+                fixture_case_count = fixture_case_count.saturating_mul(radix);
+            }
+        }
 
         Self {
             fixture_error,
@@ -162,6 +234,9 @@ impl PendingTestPlan {
             use_fixture_dependencies: Rc::from(use_fixture_dependencies),
             auto_use_fixtures: Rc::from(auto_use_fixtures),
             parameters,
+            fixture_case_count,
+            has_fixture_params,
+            shared_axis,
             runtime_tags,
         }
     }
@@ -175,6 +250,9 @@ impl PendingTestPlan {
             use_fixture_dependencies: self.use_fixture_dependencies,
             auto_use_fixtures: self.auto_use_fixtures,
             parameters: self.parameters,
+            fixture_case_count: self.fixture_case_count,
+            has_fixture_params: self.has_fixture_params,
+            shared_axis: self.shared_axis,
             runtime_tags: self.runtime_tags,
         }
     }
@@ -188,8 +266,11 @@ impl<'a> TestVariantIterator<'a> {
             test,
             param_args: plan.parameters.into_iter(),
             case_filter: test.case_filter.clone().map(Vec::into_iter),
+            pending_cases: 0..0,
+            fixture_case_count: plan.fixture_case_count,
             next_case_index: 0,
-            parametrized: test.tags.has_parametrize(),
+            parametrized: test.tags.has_parametrize() || plan.has_fixture_params,
+            grouped_cases: test.tags.has_parametrize() && plan.has_fixture_params,
             runtime_tags: plan.runtime_tags,
             fixture_plan: plan.fixture_plan,
             fixture_dependencies: plan.fixture_dependencies,
@@ -203,8 +284,12 @@ impl<'a> Iterator for TestVariantIterator<'a> {
     type Item = TestVariant<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (case_index, param_args) = if let Some(indices) = &mut self.case_filter {
-            let index = indices.next()?;
+        let (case_index, param_args) = if self.case_filter.is_some() {
+            if self.pending_cases.is_empty() {
+                let index = self.case_filter.as_mut()?.next()?;
+                self.pending_cases = self.case_range(index);
+            }
+            let index = self.pending_cases.next()?;
             (Some(index), self.param_args.seek(index)?)
         } else if !self.parametrized {
             (None, self.param_args.next()?)
@@ -223,6 +308,11 @@ impl<'a> Iterator for TestVariantIterator<'a> {
 }
 
 impl<'a> TestVariantIterator<'a> {
+    pub(super) fn case_range(&self, index: usize) -> std::ops::Range<usize> {
+        let start = index.saturating_mul(self.fixture_case_count);
+        start..start.saturating_add(self.fixture_case_count)
+    }
+
     pub(super) fn next_case(&mut self, index: usize) -> Option<TestVariant<'a>> {
         let param_args = self.param_args.seek(index)?;
         Some(self.make_variant(Some(index), param_args))
@@ -241,12 +331,22 @@ impl<'a> TestVariantIterator<'a> {
             test: self.test,
             id: param_args.id().map(str::to_string),
             params: param_args.values,
+            indirect: param_args.indirect,
             fixture_plan: Rc::clone(&self.fixture_plan),
             fixture_dependencies: Rc::clone(&self.fixture_dependencies),
             use_fixture_dependencies: Rc::clone(&self.use_fixture_dependencies),
             auto_use_fixtures: Rc::clone(&self.auto_use_fixtures),
             tags,
-            case_index,
+            case: case_index.map(|index| {
+                if self.grouped_cases {
+                    ParameterCase::Fixture([
+                        index / self.fixture_case_count,
+                        index % self.fixture_case_count,
+                    ])
+                } else {
+                    ParameterCase::Index(index)
+                }
+            }),
         }
     }
 }

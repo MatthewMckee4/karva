@@ -122,6 +122,45 @@ def adaptive_fixture():
 
 The callable receives `fixture_name` as a string and `config` (currently `None`).
 
+## The request fixture
+
+Add a `request` argument to a test or fixture to receive a
+`karva.FixtureRequest`. It provides the
+fixture identity, scope, active fixture names, and the value supplied by
+fixture or indirect parametrization.
+
+| Property | Value |
+| --- | --- |
+| `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
+| `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
+| `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+
+Dynamic fixture lookup, finalizer registration through `request`, marker
+mutation, node and configuration emulation, and other pytest request internals
+remain unsupported. Use explicit fixture dependencies and generator fixtures.
+
+### Parametrized fixtures
+
+Pass `params` to the fixture decorator and read each value through
+`request.param`. Karva runs every test that uses the fixture for each value.
+Use `ids` to give the cases readable names.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture(params=["utf-8", "ascii"])
+def encoding(request: karva.FixtureRequest):
+    return request.param
+
+
+def test_encode(encoding):
+    assert "hello".encode(encoding) == b"hello"
+```
+
+Use [indirect parametrization](../tags/parametrize.md#indirect-parametrization)
+to choose the fixture's values for one test.
+
 ## Dependent Fixtures
 
 Fixtures request other fixtures by argument name:
@@ -274,4 +313,4 @@ def test_admin_user(username):
 
 ## Limitations
 
-Karva does not support pytest's [`request` fixture](../non-goals.md#pytest-request-internals).
+See [the request fixture](#the-request-fixture) for contextual properties and methods.
