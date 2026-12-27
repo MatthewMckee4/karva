@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 
 use crate::diagnostic::invalid_parametrize_diagnostic;
 use crate::discovery::{DiscoveredModule, DiscoveredPackage, DiscoveredTestFunction};
-use crate::extensions::fixtures::{FixtureId, FixtureScope};
+use crate::extensions::fixtures::FixtureScope;
 use crate::output_capture::{PythonStdinCapture, StdinCapture};
 use crate::runner::fixture_resolver::{FixturePlanCompiler, indirect_fixture_definition};
 use crate::runner::scoped_storage::ScopeKey;
@@ -41,7 +41,10 @@ struct TestContext<'a> {
     module: &'a DiscoveredModule,
     test: &'a DiscoveredTestFunction,
     case_index: Option<usize>,
-    shared_axis: Option<(FixtureId, usize)>,
+    /// First consumer of a shared fixture, or this test's original position.
+    order: usize,
+    /// Number of parameter values shared with the other consumers in this group.
+    rounds: usize,
 }
 
 /// Tracks selected-test counts and start order for scope cleanup.
@@ -385,7 +388,8 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     module,
                     test,
                     case_index: None,
-                    shared_axis: None,
+                    order: contexts.len(),
+                    rounds: 1,
                 });
             }
         }
@@ -424,7 +428,8 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     module: context.module,
                     test: context.test,
                     case_index: *case_index,
-                    shared_axis: None,
+                    order: ordered.len(),
+                    rounds: 1,
                 });
             }
         }
@@ -473,7 +478,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut passed = self.execute_test_variant(py, variant);
         self.record_outcome(passed);
 
-        if context.shared_axis.is_some() || self.max_fail_reached() {
+        if context.rounds > 1 || self.max_fail_reached() {
             return passed;
         }
         for variant in iterator {
@@ -530,6 +535,29 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         self.active_module = None;
     }
 
+    /// Bring consumers of a scoped parameter together at its first use, keeping
+    /// unrelated tests in order. Fixture IDs are local to each module's arena.
+    fn group_shared_fixtures(contexts: &mut [TestContext<'_>], plans: &CompiledTestPlans) {
+        for module in contexts.chunk_by_mut(|a, b| a.module.path() == b.module.path()) {
+            let mut first = HashMap::new();
+            for context in module.iter_mut() {
+                let key = (
+                    context.module.path().clone(),
+                    context.test.name().to_string(),
+                );
+                if let Some((fixture, count)) =
+                    plans.get(&key).and_then(CompiledTestPlan::shared_axis)
+                {
+                    context.order = *first.entry(fixture).or_insert(context.order);
+                    context.rounds = count;
+                }
+            }
+            if !first.is_empty() {
+                module.sort_by_key(|context| context.order);
+            }
+        }
+    }
+
     /// Executes the selected tests in scheduler order, preserving each fixture scope.
     fn execute_ordered(
         &mut self,
@@ -543,14 +571,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             let mut contexts = Vec::new();
             Self::collect_test_contexts(session, &[], &mut contexts);
             if test_plans.values().any(|plan| plan.shared_axis().is_some()) {
-                for context in &mut contexts {
-                    let key = (
-                        context.module.path().clone(),
-                        context.test.name().to_string(),
-                    );
-                    context.shared_axis =
-                        test_plans.get(&key).and_then(CompiledTestPlan::shared_axis);
-                }
+                Self::group_shared_fixtures(&mut contexts, test_plans);
             }
             contexts
         };
@@ -560,15 +581,12 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut variant_iterators = VariantIterators::new();
         let mut passed = true;
 
-        // Keep the active scoped value alive across adjacent consumers. Advance each
+        // Keep the active scoped value alive across consumers. Advance each
         // iterator once per parameter without materializing the Cartesian product.
         let schedule = contexts
-            .chunk_by(|a, b| a.shared_axis == b.shared_axis && a.module.path() == b.module.path())
+            .chunk_by(|a, b| a.order == b.order)
             .flat_map(|group| {
-                let rounds = group
-                    .first()
-                    .and_then(|item| item.shared_axis)
-                    .map_or(1, |(_, count)| count);
+                let rounds = group.first().map_or(1, |item| item.rounds);
                 (0..rounds).flat_map(move |round| {
                     group
                         .iter()

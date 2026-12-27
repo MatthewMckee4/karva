@@ -202,6 +202,9 @@ fn module_scoped_parametrized_fixture_is_shared_per_parameter() {
                 def test_first(shared):
                     assert shared in ("a", "b")
 
+                def test_independent():
+                    assert calls == ["a", "b"]
+
                 def test_second(shared):
                     assert calls.count(shared) == 1
             "#},
@@ -212,13 +215,14 @@ fn module_scoped_parametrized_fixture_is_shared_per_parameter() {
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 2 tests across 1 worker
+        Starting 3 tests across 1 worker
             PASS [TIME] test::test_first('a')
             PASS [TIME] test::test_second('a')
             PASS [TIME] test::test_first('b')
             PASS [TIME] test::test_second('b')
+            PASS [TIME] test::test_independent
     ────────────
-         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+         Summary [TIME] 5 tests run: 5 passed, 0 skipped
 
     ----- stderr -----
     ");

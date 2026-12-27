@@ -128,13 +128,6 @@ impl FixtureRequestState {
     }
 }
 
-pub(super) fn lookup_error(py: Python<'_>, message: &str) -> PyErr {
-    request_module(py)
-        .and_then(|module| module.getattr("_lookup_error"))
-        .and_then(|class| class.call1((message,)))
-        .map_or_else(|error| error, PyErr::from_value)
-}
-
 fn request_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("karva._fixtures.request")
 }

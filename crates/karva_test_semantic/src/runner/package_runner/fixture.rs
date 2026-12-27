@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_diagnostic::{Diagnostic, FixtureFailure, FixtureUsage, Severity, TestExecutionOutcome};
+use pyo3::exceptions::PyLookupError;
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
 
@@ -26,7 +27,7 @@ use crate::utils::run_coroutine;
 
 use super::PackageRunner;
 use super::failure::TestError;
-use super::request::{RequestContext, lookup_error};
+use super::request::RequestContext;
 
 impl PackageRunner<'_, '_> {
     /// Resolves and runs auto-use fixtures at the start of one scope.
@@ -415,7 +416,7 @@ impl FixtureRuntime {
 
     /// Runs one fixture. Cache borrows end before entering user Python.
     #[expect(clippy::result_large_err)]
-    pub(super) fn run_fixture(
+    fn run_fixture(
         &self,
         py: Python<'_>,
         fixture_plan: &FixturePlan,
@@ -435,7 +436,7 @@ impl FixtureRuntime {
             );
             return Err(FixtureCallError::new(
                 fixture,
-                lookup_error(py, &message),
+                PyLookupError::new_err(message),
                 FixtureArguments::default(),
             ));
         }
@@ -464,7 +465,7 @@ impl FixtureRuntime {
             );
             return Err(FixtureCallError::new(
                 fixture,
-                lookup_error(py, &message),
+                PyLookupError::new_err(message),
                 FixtureArguments::default(),
             ));
         }
@@ -546,7 +547,7 @@ impl FixtureRuntime {
                 );
                 return Err(FixtureCallError::new(
                     fixture,
-                    lookup_error(py, &message),
+                    PyLookupError::new_err(message),
                     FixtureArguments::from_fixture_values(arguments),
                 ));
             }
@@ -558,7 +559,7 @@ impl FixtureRuntime {
                     let Some(value) = inputs.direct.and_then(|direct| direct.get(name)) else {
                         return Err(FixtureCallError::new(
                             fixture,
-                            lookup_error(py, &format!("parameter '{name}' is unavailable")),
+                            PyLookupError::new_err(format!("parameter '{name}' is unavailable")),
                             FixtureArguments::from_fixture_values(arguments),
                         ));
                     };
@@ -633,10 +634,10 @@ impl FixtureRuntime {
 
 /// Case values and lifetime context shared by one fixture setup traversal.
 #[derive(Clone, Copy, Default)]
-pub(super) struct FixtureInputs<'a> {
-    pub(super) module_owner: Option<&'a Utf8Path>,
-    pub(super) request: Option<&'a Rc<RequestContext>>,
-    pub(super) direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+struct FixtureInputs<'a> {
+    module_owner: Option<&'a Utf8Path>,
+    request: Option<&'a Rc<RequestContext>>,
+    direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
 }
 
 fn request_setup_error(error: &PyErr) -> TestError {
@@ -705,7 +706,7 @@ fn fixture_scope(
     request.map_or_else(|| fixture.scope(), |request| request.fixture_scope(fixture))
 }
 
-pub(super) fn scope_key<'a>(
+fn scope_key<'a>(
     scope: FixtureScope,
     package_owner: &'a Utf8Path,
     module_owner: Option<&'a Utf8Path>,

@@ -1,34 +1,8 @@
 """Python-facing objects for the test and fixture request lifecycle."""
 
-import sys
-from functools import cache
 from typing import Any
 
 from karva._karva import _FixtureRequestState
-
-
-class FixtureLookupError(LookupError):
-    """A fixture could not be resolved in its request context."""
-
-
-@cache
-def _compatible_lookup_error(pytest_error: type[Exception]) -> type[FixtureLookupError]:
-    return type(
-        "FixtureLookupError",
-        (FixtureLookupError, pytest_error),
-        {
-            "__module__": "karva",
-            "__init__": LookupError.__init__,
-            "__str__": LookupError.__str__,
-        },
-    )
-
-
-def _lookup_error(message: str | None) -> FixtureLookupError:
-    pytest = sys.modules.get("pytest")
-    if pytest is None:
-        return FixtureLookupError(message)
-    return _compatible_lookup_error(pytest.FixtureLookupError)(message)
 
 
 class FixtureRequest:
