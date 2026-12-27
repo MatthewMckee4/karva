@@ -740,6 +740,9 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         def test_flags():
             assert first() is True
             if second():
+                # The interrupt leaves the marker behind. On resume kill
+                # this mutant immediately instead of waiting for a timeout.
+                assert not Path({marker:?}).exists()
                 Path({marker:?}).touch()
                 while True:
                     time.sleep(1)
@@ -749,7 +752,10 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
     );
 
     let mut run = context.mutate("run");
-    run.args(["--workers", "1", "--timeout", "1"]);
+    // A one-second timeout expired before cancellation under load. Give
+    // both runs the same budget as the interrupt helper's readiness check.
+    let args = ["--workers", "1", "--timeout", "20"];
+    run.args(args);
     let output = interrupt_when_started(&context, &mut run, &marker);
     insta::assert_snapshot!(format!("exit_code: {:?}\n----- stdout -----\n{}\n----- stderr -----\n{}", output.status.code(), String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)), @"
     exit_code: Some(2)
@@ -789,20 +795,19 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         1
     );
     let mut resumed = context.mutate("run");
-    resumed.args(["--workers", "1", "--timeout", "1"]);
+    resumed.args(args);
     assert_cmd_snapshot!(resumed, @"
-    success: false
-    exit_code: 1
+    success: true
+    exit_code: 0
     ----- stdout -----
-    1eb2d4c0d619cf1bd2aa1f35d025cfed timed-out app.py:5 second
+    1eb2d4c0d619cf1bd2aa1f35d025cfed killed app.py:5 second
       full suite: requested or source/test mapping incomplete
-      mutant 1eb2d4c0d619cf1bd2aa1f35d025cfed: mutation-timeout budget exceeded; limit [TIME], requested 1 tests (tests.test_app::test_flags), measured baseline [TIME]
     583db14762f166d5873b145460c0be3b killed app.py:2 first
       reused: matching source, tests, dependencies, runtime, environment, and configuration
-    killed: 1
+    killed: 2
     survived: 0
     uncovered: 0
-    timed-out: 1
+    timed-out: 0
     invalid: 0
     errored: 0
     pending: 0
@@ -817,7 +822,7 @@ fn cancellation_preserves_completed_results_and_resumes_pending_mutants() {
         resumed
             .records
             .values()
-            .any(|record| record.outcome == Outcome::TimedOut)
+            .all(|record| record.outcome == Outcome::Killed)
     );
 }
 
