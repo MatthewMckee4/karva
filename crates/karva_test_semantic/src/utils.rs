@@ -461,31 +461,27 @@ impl BuiltinReprPrefix {
             self.visit_quoted(value, quotes)?;
         } else if let Ok(dict) = value.cast_exact::<PyDict>() {
             self.visit_items(value, "{", dict.iter(), "}", |prefix, (key, item)| {
-                prefix.visit(&key)?;
+                prefix.visit(key)?;
                 prefix.text.push_str(": ");
-                prefix.visit(&item)
+                prefix.visit(item)
             })?;
         } else if let Ok(list) = value.cast_exact::<PyList>() {
-            self.visit_items(value, "[", list.iter(), "]", Self::visit_item)?;
+            self.visit_items(value, "[", list.iter(), "]", Self::visit)?;
         } else if let Ok(tuple) = value.cast_exact::<PyTuple>() {
             let close = if tuple.len() == 1 { ",)" } else { ")" };
-            self.visit_items(value, "(", tuple.iter(), close, Self::visit_item)?;
+            self.visit_items(value, "(", tuple.iter(), close, Self::visit)?;
         } else if let Ok(set) = value.cast_exact::<PySet>()
             && !set.is_empty()
         {
-            self.visit_items(value, "{", set.iter(), "}", Self::visit_item)?;
+            self.visit_items(value, "{", set.iter(), "}", Self::visit)?;
         } else if let Ok(set) = value.cast_exact::<PyFrozenSet>()
             && !set.is_empty()
         {
-            self.visit_items(value, "frozenset({", set.iter(), "})", Self::visit_item)?;
+            self.visit_items(value, "frozenset({", set.iter(), "})", Self::visit)?;
         } else {
             return Some(false);
         }
         Some(true)
-    }
-
-    fn visit_item(&mut self, item: Bound<'_, PyAny>) -> Option<()> {
-        self.visit(&item)
     }
 
     fn visit_items<T>(
@@ -494,7 +490,7 @@ impl BuiltinReprPrefix {
         open: &str,
         items: impl Iterator<Item = T>,
         close: &str,
-        mut visit_item: impl FnMut(&mut Self, T) -> Option<()>,
+        mut visit_item: impl FnMut(&mut Self, &T) -> Option<()>,
     ) -> Option<()> {
         if self.ancestors.contains(&container.as_ptr()) {
             return None;
@@ -505,7 +501,7 @@ impl BuiltinReprPrefix {
         // Every item adds at least one character. Collecting first keeps an
         // element's `__repr__` from mutating the container during iteration.
         let items = items.take(TRUNCATE_LENGTH + 1).collect::<Vec<_>>();
-        for (index, item) in items.into_iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
             if self.is_settled() {
                 break;
             }
