@@ -6,7 +6,7 @@ use crate::common::TestContext;
 
 #[rstest]
 fn test_cov_child_processes(
-    #[values("subprocess", "spawn", "exit", "exec", "failure", "term")] method: &str,
+    #[values("subprocess", "spawn", "exit", "exec", "failure")] method: &str,
     #[values(false, true)] branch: bool,
 ) {
     check_child_coverage(method, branch);
@@ -14,8 +14,8 @@ fn test_cov_child_processes(
 
 #[cfg(unix)]
 #[rstest]
-fn test_cov_fork_children(
-    #[values("fork", "fork-setup")] method: &str,
+fn test_cov_unix_children(
+    #[values("fork", "fork-setup", "term")] method: &str,
     #[values(false, true)] branch: bool,
 ) {
     check_child_coverage(method, branch);
@@ -86,26 +86,23 @@ def run_children(method):
         first.join()
         second.join()
         assert first.exitcode == second.exitcode == 0
+        if method == "spawn" and sys.platform != "win32":
+            # CPython's resource tracker inherits stderr and can outlive
+            # both children. Join it before the worker drains its pipes.
+            from multiprocessing import resource_tracker
+            resource_tracker._resource_tracker._stop()
     else:
         first = subprocess.Popen([sys.executable, "child.py", "True", method], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         second = subprocess.Popen([sys.executable, "child.py", "True" if method == "exec" else "False", method], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # On Windows exec starts a replacement process; pipe EOF waits for it too.
         assert first.communicate() == (b"", b"")
         assert second.communicate() == (b"", b"")
-        expected = 7 if method == "failure" else (-15 if method == "term" and sys.platform != "win32" else 0)
-        # Windows TerminateProcess cannot run Python cleanup.
-        if method == "term" and sys.platform == "win32":
-            assert first.returncode != 0 and second.returncode != 0
-        else:
-            assert first.returncode == second.returncode == expected
+        expected = 7 if method == "failure" else (-15 if method == "term" else 0)
+        assert first.returncode == second.returncode == expected
 "#
             ),
         ),
     ]);
-    // TerminateProcess on Windows is a hard termination, covered by the docs.
-    if method == "term" && cfg!(windows) {
-        return;
-    }
     let mut command = context.command_no_parallel();
     command.args([
         "--cov=target.py",
@@ -3301,5 +3298,80 @@ fn test_cov_decorated_implicit_returns_and_loop_else(#[values(false, true)] comp
           "percent_covered": 84.0
         }
         "#);
+    }
+}
+
+#[rstest]
+fn test_cov_branch_records_new_arcs_after_repeated_ones(
+    #[values(false, true)] rare_taken: bool,
+    #[values(false, true)] contexts: bool,
+) {
+    let count = if rare_taken { 100 } else { 99 };
+    let test = format!(
+        r"
+from example import scan
+
+def test_first():
+    assert scan(3) == 3
+
+def test_second():
+    assert scan({count}) == 99
+"
+    );
+    let context = TestContext::with_files([
+        (
+            "example.py",
+            indoc! {r"
+                def scan(count):
+                    total = 0
+                    for value in range(count):
+                        if value == 99:
+                            continue
+                        total += 1
+                    return total
+            "},
+        ),
+        ("test_example.py", test.as_str()),
+    ]);
+    let mut command = context.command_no_parallel();
+    command.args([
+        "--cov=example.py",
+        "--cov-branch",
+        "--cov-report=json",
+        "--status-level=none",
+        "test_example.py",
+    ]);
+    if contexts {
+        command.arg("--cov-context=test");
+    }
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&context.read_file("coverage.json")).expect("coverage JSON");
+    let file = &report["files"]["example.py"];
+    let (executed, missing) = if rare_taken {
+        (vec![[3, 4], [3, 7], [4, 5], [4, 6]], vec![])
+    } else {
+        (vec![[3, 4], [3, 7], [4, 6]], vec![[4, 5]])
+    };
+    assert_eq!(file["executed_branches"], serde_json::json!(executed));
+    assert_eq!(file["missing_branches"], serde_json::json!(missing));
+
+    if contexts {
+        assert_eq!(
+            file["contexts"]["6"],
+            serde_json::json!([
+                "test_example::test_first|run",
+                "test_example::test_second|run"
+            ])
+        );
     }
 }

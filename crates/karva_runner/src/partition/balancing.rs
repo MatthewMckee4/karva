@@ -20,7 +20,7 @@ struct ModuleGroup {
     /// Tests collected from this module.
     tests: Vec<TestInfo>,
 
-    /// Sum of measured or estimated test durations in microseconds.
+    /// Sum of measured or estimated test weights in microseconds.
     total_weight: u128,
 }
 
@@ -51,8 +51,8 @@ impl ModuleGroup {
 /// order and worker assignment from stable test identities, independent of
 /// duration history and sibling tests.
 ///
-/// Unmeasured tests use the mean duration of measured tests in the selected
-/// workload, with a one-microsecond minimum to balance runs with no history.
+/// Measured tests weigh their duration in microseconds and unmeasured tests the
+/// mean of the selected measured tests, both at least one so every test counts.
 ///
 /// With `defer_benchmarks`, the second partition contains selected benchmark
 /// modules for serial execution; their durations do not affect ordinary balancing.
@@ -105,7 +105,7 @@ pub fn partition_collected_tests(
         .then(|| {
             let mut partition = Partition::new();
             for test in test_infos.extract_if(.., |test| test.identity.benchmark) {
-                let weight = test.duration.map_or(1, |duration| duration.as_micros());
+                let weight = test.duration.map_or(1, duration_weight);
                 partition.add_test(test, weight);
             }
             partition
@@ -126,10 +126,7 @@ pub fn partition_collected_tests(
     }
 
     let unmeasured_weight = estimate_unmeasured_weight(&test_infos);
-    let test_weight = |test: &TestInfo| {
-        test.duration
-            .map_or(unmeasured_weight, |duration| duration.as_micros())
-    };
+    let test_weight = |test: &TestInfo| test.duration.map_or(unmeasured_weight, duration_weight);
     let mut module_groups: Vec<ModuleGroup> = Vec::new();
     let mut module_indices: HashMap<Arc<str>, usize> = HashMap::new();
     for test_info in test_infos {
@@ -202,14 +199,23 @@ pub(super) fn partition_shuffled_tests(
     partitions
 }
 
+/// Converts a recorded duration to a scheduling weight in microseconds.
+///
+/// The one-microsecond minimum keeps sub-microsecond tests from weighing
+/// nothing, which would pile them all onto the first worker. Recorded durations
+/// omit module imports, failure diagnostics, and reporting, so no test is free.
+fn duration_weight(duration: Duration) -> u128 {
+    duration.as_micros().max(1)
+}
+
 fn estimate_unmeasured_weight(tests: &[TestInfo]) -> u128 {
     let (total, count) = tests
         .iter()
         .filter_map(|test| test.duration)
         .fold((0u128, 0u128), |(total, count), duration| {
-            (total + duration.as_micros(), count + 1)
+            (total + duration_weight(duration), count + 1)
         });
-    total.checked_div(count).unwrap_or(1).max(1)
+    total.checked_div(count).unwrap_or(1)
 }
 
 #[expect(

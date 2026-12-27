@@ -9,7 +9,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyTraceback;
 use ruff_source_file::{OneIndexed, SourceFile, SourceFileBuilder};
-use ruff_text_size::{TextRange, TextSize};
+use ruff_text_size::{TextLen, TextRange};
 
 /// Frames extracted directly from a Python exception traceback.
 #[derive(Debug, Clone)]
@@ -116,8 +116,7 @@ fn get_source_file_and_range(
     if let Some(source_file) = fallback_source_file
         && source_file_matches_path(source_file, &traceback_location.file_path)
     {
-        let text_range =
-            calculate_line_range(source_file.source_text(), traceback_location.line_number)?;
+        let text_range = calculate_line_range(source_file, traceback_location.line_number)?;
         return Some((source_file.clone(), text_range));
     }
 
@@ -130,8 +129,7 @@ fn get_source_file_and_range(
             )
         })
         .as_ref()?;
-    let text_range =
-        calculate_line_range(source_file.source_text(), traceback_location.line_number)?;
+    let text_range = calculate_line_range(source_file, traceback_location.line_number)?;
 
     Some((source_file.clone(), text_range))
 }
@@ -162,40 +160,29 @@ fn get_traceback_locations(traceback: &Bound<'_, PyTraceback>) -> PyResult<Vec<T
     Ok(locations)
 }
 
-/// Calculate the `TextRange` for a specific line in the source text
-#[expect(clippy::cast_possible_truncation)]
-fn calculate_line_range(source_text: &str, line_number: OneIndexed) -> Option<TextRange> {
-    let target_line = line_number.to_zero_indexed();
-    let mut current_line = 0;
-    let mut line_start = TextSize::default();
-
-    for (idx, ch) in source_text.char_indices() {
-        if current_line == target_line {
-            // Find the end of this line
-            let remaining = &source_text[idx..];
-            let line_end = remaining.find('\n').map_or_else(
-                || TextSize::new(source_text.len() as u32),
-                |newline_pos| TextSize::new((idx + newline_pos) as u32),
-            );
-
-            // Trim the line to remove leading/trailing whitespace for the range
-            let line_text = &source_text[line_start.to_usize()..line_end.to_usize()];
-            let leading_whitespace = line_text.len() - line_text.trim_start().len();
-            let content_length = line_text.trim().len();
-
-            let range_start = line_start + TextSize::new(leading_whitespace as u32);
-            let range_end = range_start + TextSize::new(content_length as u32);
-
-            return Some(TextRange::new(range_start, range_end));
-        }
-
-        if ch == '\n' {
-            current_line += 1;
-            line_start = TextSize::new((idx + 1) as u32);
-        }
+/// Returns the reported line's range without surrounding whitespace, or `None` when the source
+/// has no text at that line, as when the file changed after Python loaded it.
+///
+/// Uses the line index cached by `source_file`, so deep tracebacks scan each source only once.
+fn calculate_line_range(source_file: &SourceFile, line_number: OneIndexed) -> Option<TextRange> {
+    let source = source_file.to_source_code();
+    if line_number.get() > source.line_count() {
+        return None;
     }
 
-    None
+    let line_start = source.line_start(line_number);
+    if line_start == source.text().text_len() {
+        return None;
+    }
+
+    let line = source.slice(TextRange::new(
+        line_start,
+        source.line_end_exclusive(line_number),
+    ));
+    let content = line.trim_start();
+    let content_start = line_start + (line.text_len() - content.text_len());
+
+    Some(TextRange::at(content_start, content.trim_end().text_len()))
 }
 
 #[cfg(test)]
@@ -343,79 +330,37 @@ mod tests {
         });
     }
 
-    mod calculate_line_range_tests {
-        use super::*;
+    #[rstest]
+    #[case::first_line("one\ntwo\nthree", 1, Some((0, 3)))]
+    #[case::middle_line("one\ntwo\nthree", 2, Some((4, 7)))]
+    #[case::last_line_without_newline("one\ntwo\nthree", 3, Some((8, 13)))]
+    #[case::last_line_with_newline("one\ntwo\n", 2, Some((4, 7)))]
+    #[case::after_trailing_newline("one\ntwo\n", 3, None)]
+    #[case::past_end("one\ntwo", 10, None)]
+    #[case::empty_source("", 1, None)]
+    #[case::surrounding_whitespace("one\n \ttwo \t\nthree", 2, Some((6, 9)))]
+    #[case::empty_line("one\n\nthree", 2, Some((4, 4)))]
+    #[case::whitespace_only_line("one\n  \nthree", 2, Some((6, 6)))]
+    #[case::whitespace_only_last_line("one\n  ", 2, Some((6, 6)))]
+    #[case::crlf("one\r\n  two\r\nthree\r\n", 2, Some((7, 10)))]
+    #[case::crlf_whitespace_only("one\r\n  \r\nthree", 2, Some((8, 8)))]
+    #[case::crlf_after_trailing_newline("one\r\n", 2, None)]
+    #[case::multibyte("é = 1\n  ß = 'λ'\n", 2, Some((9, 18)))]
+    #[case::form_feed("one\n\u{c}two\n", 2, Some((5, 8)))]
+    #[case::form_feed_does_not_end_line("one\u{c}\ntwo\n", 2, Some((5, 8)))]
+    #[case::byte_order_mark("\u{feff}one\ntwo\n", 1, Some((0, 6)))]
+    #[case::after_byte_order_mark("\u{feff}one\ntwo\n", 2, Some((7, 10)))]
+    #[case::carriage_return_ends_line("one\rtwo\n", 2, Some((4, 7)))]
+    fn calculates_trimmed_line_range(
+        #[case] source: &str,
+        #[case] line: usize,
+        #[case] expected: Option<(u32, u32)>,
+    ) {
+        let source_file = SourceFileBuilder::new("test.py", source).finish();
+        let line = OneIndexed::new(line).expect("line numbers start at one");
+        let expected = expected.map(|(start, end)| TextRange::new(start.into(), end.into()));
 
-        #[test]
-        fn test_calculate_line_range_first_line() {
-            let source = indoc! {r"
-                line 1
-                line 2
-                line 3"};
-            insta::assert_debug_snapshot!(calculate_line_range(source, OneIndexed::new(1).unwrap()), @"
-            Some(
-                0..6,
-            )
-            ");
-        }
-
-        #[test]
-        fn test_calculate_line_range_middle_line() {
-            let source = indoc! {r"
-                line 1
-                line 2
-                line 3"};
-            insta::assert_debug_snapshot!(calculate_line_range(source, OneIndexed::new(2).unwrap()), @"
-            Some(
-                7..13,
-            )
-            ");
-        }
-
-        #[test]
-        fn test_calculate_line_range_last_line() {
-            let source = indoc! {r"
-                line 1
-                line 2
-                line 3"};
-            insta::assert_debug_snapshot!(calculate_line_range(source, OneIndexed::new(3).unwrap()), @"
-            Some(
-                14..20,
-            )
-            ");
-        }
-
-        /// "indented line" is 13 characters, starting at position 11 (after 4 spaces),
-        /// and leading/trailing whitespace should be trimmed from the range.
-        #[test]
-        fn test_calculate_line_range_with_whitespace() {
-            let source = indoc! {r"
-                line 1
-                    indented line
-                line 3"};
-            insta::assert_debug_snapshot!(calculate_line_range(source, OneIndexed::new(2).unwrap()), @"
-            Some(
-                11..24,
-            )
-            ");
-        }
-
-        #[test]
-        fn test_calculate_line_range_out_of_bounds() {
-            let source = indoc! {r"
-                line 1
-                line 2"};
-            insta::assert_debug_snapshot!(calculate_line_range(source, OneIndexed::new(10).unwrap()), @"None");
-        }
-
-        #[test]
-        fn test_calculate_line_range_single_line() {
-            insta::assert_debug_snapshot!(calculate_line_range("single line", OneIndexed::new(1).unwrap()), @"
-            Some(
-                0..11,
-            )
-            ");
-        }
+        assert_eq!(calculate_line_range(&source_file, line), expected);
     }
 
     mod source_file_range_tests {

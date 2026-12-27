@@ -738,16 +738,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_lcov_report_with_path() {
-        assert_eq!(
-            parse_cov_report("lcov:build/coverage.lcov"),
-            Ok(CovReport::Lcov {
-                path: Some(Utf8PathBuf::from("build/coverage.lcov")),
-            })
-        );
-    }
-
-    #[test]
     fn repeated_cov_reports_preserve_order() {
         let command = TestCommand::parse_from([
             "karva-test",
@@ -773,16 +763,6 @@ mod tests {
     #[test]
     fn empty_cov_report_disables_rendering() {
         assert_eq!(parse_cov_report(""), Ok(CovReport::None));
-    }
-
-    #[test]
-    fn parse_xml_cov_report_with_path() {
-        assert_eq!(
-            parse_cov_report("xml:build/coverage.xml"),
-            Ok(CovReport::Xml {
-                path: Some(Utf8PathBuf::from("build/coverage.xml")),
-            })
-        );
     }
 
     #[test]

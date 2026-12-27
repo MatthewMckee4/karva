@@ -1,5 +1,4 @@
 use karva_collector::count_parametrize_cases_with_bindings;
-use karva_python_semantic::DecoratorBindings;
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::SourceAnalysis;
@@ -46,7 +45,7 @@ pub fn source_symbols(analysis: &SourceAnalysis) -> Vec<SourceSymbol> {
             selection_range: function.name.range,
             detail: count_parametrize_cases_with_bindings(
                 function,
-                &DecoratorBindings::before(&analysis.module.module_body, function.range.start()),
+                analysis.fixture_model.bindings_for(function),
             )
             .map(|count| {
                 if count == 1 {

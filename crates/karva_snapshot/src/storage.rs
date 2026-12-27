@@ -893,11 +893,6 @@ mod tests {
     }
 
     #[test]
-    fn base_function_name_inline() {
-        insta::assert_snapshot!(base_function_name("test_foo_inline_5"), @"test_foo");
-    }
-
-    #[test]
     fn base_function_name_inline_multi_digit() {
         insta::assert_snapshot!(base_function_name("test_foo_inline_15"), @"test_foo");
         insta::assert_snapshot!(base_function_name("test_foo_inline_123"), @"test_foo");

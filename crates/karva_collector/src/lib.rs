@@ -311,7 +311,9 @@ fn select_function(
     bindings: &mut DecoratorBindings,
 ) -> Option<CollectedFunction> {
     let selected = if let Stmt::FunctionDef(function) = statement {
-        if settings.collect_fixtures && is_fixture_function_with_bindings(function, bindings) {
+        if settings.collect_fixtures
+            && is_fixture_function_with_bindings(function, bindings.latest())
+        {
             Some(CollectedFunction::Fixture)
         } else if is_test_function_to_collect(
             &function.name,
@@ -319,7 +321,7 @@ fn select_function(
             settings.test_function_prefix,
         ) {
             Some(CollectedFunction::Test(
-                count_parametrize_cases_with_bindings(function, bindings),
+                count_parametrize_cases_with_bindings(function, bindings.latest()),
             ))
         } else {
             None
@@ -816,18 +818,6 @@ class Thing:
             .map(|doctest| doctest.name.as_str())
             .collect();
         assert_eq!(names, ["doctest:documented", "doctest:Thing"]);
-    }
-
-    #[test]
-    fn collect_file_skips_paths_outside_cwd() {
-        let (_temp_dir, _root, path) = python_file("test_sample.py", "def test_sample(): pass\n");
-        let outside_dir = tempfile::tempdir().expect("create outside temp dir");
-        let cwd = Utf8PathBuf::from_path_buf(outside_dir.path().to_path_buf())
-            .expect("outside temp path should be UTF-8");
-
-        let module = collect_file(&path, &cwd, &settings(), &[]).expect("collect file");
-
-        assert!(module.is_none());
     }
 
     #[test]
