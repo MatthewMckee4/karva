@@ -6,7 +6,9 @@ not mean support is planned.
 
 ## Class-Based Tests
 
-Karva will not collect or run class-based tests.
+Karva does not collect or run class-based tests. When collecting a file, Karva
+warns about top-level `Test*` classes that directly define test methods.
+Inherited methods and dynamically generated classes can go undetected.
 
 Unsupported patterns include:
 

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
-use ruff_python_ast::{Expr, Parameter, PythonVersion, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, Parameter, PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_text_size::{Ranged, TextRange, TextSize};
 use thiserror::Error;
@@ -120,6 +120,7 @@ pub fn collect_file_for_scheduling(
     cwd: &Utf8Path,
     settings: &CollectionSettings,
     function_names: &[String],
+    on_test_class: impl Fn(&str),
 ) -> Result<Option<CollectedModule>, CollectionError> {
     if ModulePath::new(path, cwd).is_none() {
         return Ok(None);
@@ -136,6 +137,7 @@ pub fn collect_file_for_scheduling(
         &source_text,
         settings,
         function_names,
+        on_test_class,
     ))
 }
 
@@ -145,6 +147,7 @@ fn collect_source_for_scheduling(
     source_text: &str,
     settings: &CollectionSettings,
     function_names: &[String],
+    on_test_class: impl Fn(&str),
 ) -> Option<CollectedModule> {
     let module_path = ModulePath::new(path, cwd)?;
     let module_type: ModuleType = path.into();
@@ -169,6 +172,13 @@ fn collect_source_for_scheduling(
 
     let mut bindings = DecoratorBindings::default();
     for statement in module_body {
+        if let Stmt::ClassDef(class) = &statement
+            && function_names.is_empty()
+            && module_type == ModuleType::Test
+            && is_test_class(class, settings.test_function_prefix)
+        {
+            on_test_class(class.name.as_str());
+        }
         let selection = select_function(&statement, settings, &function_names, &mut bindings);
         if let (Some(selection), Stmt::FunctionDef(mut function)) = (selection, statement) {
             if matches!(selection, CollectedFunction::Test(_)) {
@@ -179,6 +189,29 @@ fn collect_source_for_scheduling(
     }
 
     Some(collected_module)
+}
+
+/// Recognize directly declared tests without importing the class or its bases.
+fn is_test_class(class: &StmtClassDef, prefix: &str) -> bool {
+    if !class.name.starts_with("Test") {
+        return false;
+    }
+    let mut has_test = false;
+    for member in &class.body {
+        match member {
+            Stmt::FunctionDef(method) => has_test |= method.name.starts_with(prefix),
+            Stmt::Assign(assign)
+                if matches!(assign.value.as_ref(), Expr::BooleanLiteral(value) if !value.value)
+                    && assign.targets.iter().any(
+                        |target| matches!(target, Expr::Name(name) if name.id == "__test__"),
+                    ) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    has_test
 }
 
 /// Collects tests and fixtures from supplied Python source.
@@ -514,7 +547,7 @@ mod tests {
         let module = collect_file(&path, &root, &settings(), &names)
             .expect("collect file")
             .expect("module should collect");
-        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &names)
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &names, |_| {})
             .expect("collect scheduling metadata")
             .expect("module should collect");
 
@@ -557,7 +590,7 @@ async def test_metadata(a: int, b: int) -> None:
         let full = collect_file(&path, &root, &settings, &[])
             .expect("collect full source")
             .expect("module should collect");
-        let scheduled = collect_file_for_scheduling(&path, &root, &settings, &[])
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings, &[], |_| {})
             .expect("collect scheduling metadata")
             .expect("module should collect");
         let full_test = &full.test_function_defs[0];

@@ -91,6 +91,14 @@ pub struct BenchmarkProject {
 }
 
 impl BenchmarkProject {
+    /// Pinned Git revision for comparisons with an external test runner.
+    pub const fn revision(&self) -> Option<&'static str> {
+        match self.source {
+            BenchmarkSource::Git { commit, .. } => Some(commit),
+            BenchmarkSource::Generated(_) => None,
+        }
+    }
+
     /// Selects full diagnostics for workloads measuring rendering and captured failure output.
     pub const fn output_format(&self) -> OutputFormat {
         match self.source {
