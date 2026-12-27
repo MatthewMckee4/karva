@@ -43,6 +43,8 @@ jobs:
     outputs:
       # Flag that is raised when any code is changed
       code: ${{ steps.check_code.outputs.changed }}
+      # Flag that is raised when documentation inputs are changed
+      docs: ${{ steps.check_docs.outputs.changed }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -88,6 +90,21 @@ jobs:
             ':!STYLE.md' \
             ':!seal.toml' \
             ':!zensical.toml' \
+          ; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check if there was any documentation related change
+        id: check_docs
+        env:
+          MERGE_BASE: ${{ steps.merge_base.outputs.sha }}
+        run: |
+          if git diff --quiet "${MERGE_BASE}...HEAD" -- \
+            docs/ \
+            zensical.toml \
+            .github/workflows/ci.yml \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -571,6 +588,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    needs: determine_changes
+    if: ${{ needs.determine_changes.outputs.docs == 'true' || github.ref == 'refs/heads/main' }}
+
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -622,6 +642,7 @@ jobs:
           CARGO_TEST_RESULT: ${{ needs.cargo-test.result }}
           CARGO_TEST_WINDOWS_RESULT: ${{ needs.cargo-test-windows.result }}
           CODE_CHANGED: ${{ needs.determine_changes.outputs.code }}
+          DOCS_CHANGED: ${{ needs.determine_changes.outputs.docs }}
           DETERMINE_CHANGES_RESULT: ${{ needs.determine_changes.result }}
           PRE_COMMIT_RESULT: ${{ needs.pre-commit.result }}
           WHEEL_SMOKE_RESULT: ${{ needs.wheel-smoke.result }}
@@ -652,7 +673,26 @@ jobs:
 
           require_success "determine changes" "$DETERMINE_CHANGES_RESULT"
           require_success "pre commit" "$PRE_COMMIT_RESULT"
-          require_success "Build docs" "$BUILD_DOCS_RESULT"
+
+          if [ "$DOCS_CHANGED" != "true" ] && [ "$DOCS_CHANGED" != "false" ]; then
+            echo "::error::determine changes produced unexpected docs output '$DOCS_CHANGED'"
+            exit 1
+          fi
+
+          case "$BUILD_DOCS_RESULT" in
+            success)
+              ;;
+            skipped)
+              if [ "$DOCS_CHANGED" != "false" ] || [ "$GITHUB_REF" = "refs/heads/main" ]; then
+                echo "::error::Build docs was unexpectedly skipped"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Build docs finished with result '$BUILD_DOCS_RESULT'"
+              exit 1
+              ;;
+          esac
 
           if [ "$CODE_CHANGED" != "true" ] && [ "$CODE_CHANGED" != "false" ]; then
             echo "::error::determine changes produced unexpected code output '$CODE_CHANGED'"
