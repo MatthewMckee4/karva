@@ -466,7 +466,7 @@ class TestOverride(Base):
 
     diagnostics:
 
-    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestAffected` uses unsupported autouse fixture `reset`. Move it to module scope.
+    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestAffected` uses unsupported autouse fixture `reset`. Karva cannot run this class without its setup and teardown.
 
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped

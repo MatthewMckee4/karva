@@ -843,7 +843,7 @@ fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), Strin
         .map_err(|err| format!("could not inspect test class `{name}`: {err}"))?
     {
         return Err(format!(
-            "test class `{name}` uses unsupported autouse fixture `{fixture}`. Move it to module scope."
+            "test class `{name}` uses unsupported autouse fixture `{fixture}`. Karva cannot run this class without its setup and teardown."
         ));
     }
     Ok(())
