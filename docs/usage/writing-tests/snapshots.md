@@ -17,7 +17,7 @@ def test_greeting():
 The first time you run this test, it will fail and create a pending snapshot file at `snapshots/test__test_greeting.snap.new`. Accept it to create the baseline:
 
 ```bash
-karva snapshot accept
+uv run karva snapshot accept
 ```
 
 On subsequent runs, the test passes as long as the output matches the stored snapshot.
@@ -151,7 +151,7 @@ This keeps the command environment intact while making the stored output indepen
 
 ## Named Snapshots
 
-By default, each snapshot is named after the test function. If a test contains more than one unnamed `assert_snapshot()` call, karva raises an error:
+By default, each snapshot is named after the test function. If a test contains more than one unnamed `assert_snapshot()` call, Karva raises an error:
 
 ```text
 Multiple unnamed snapshots in one test. Use 'name=' for each,
@@ -255,7 +255,7 @@ def test_lines():
 
 ### Accept Workflow
 
-When a pending inline snapshot is accepted with `karva snapshot accept`, Karva rewrites the `inline=` argument in your source file in place. No separate `.snap` file is created.
+When a pending inline snapshot is accepted with `uv run karva snapshot accept`, Karva rewrites the `inline=` argument in your source file in place. No separate `.snap` file is created.
 
 All three assertion functions support `inline=`:
 
@@ -282,7 +282,7 @@ The `karva snapshot` subcommand manages pending snapshots.
 Accept all pending snapshots, promoting `.snap.new` files to `.snap`:
 
 ```bash
-karva snapshot accept
+uv run karva snapshot accept
 ```
 
 ### reject
@@ -290,7 +290,7 @@ karva snapshot accept
 Reject all pending snapshots, deleting the `.snap.new` files:
 
 ```bash
-karva snapshot reject
+uv run karva snapshot reject
 ```
 
 ### pending
@@ -298,7 +298,7 @@ karva snapshot reject
 List all pending snapshots:
 
 ```bash
-karva snapshot pending
+uv run karva snapshot pending
 ```
 
 ### review
@@ -306,7 +306,7 @@ karva snapshot pending
 Interactively review each pending snapshot one at a time:
 
 ```bash
-karva snapshot review
+uv run karva snapshot review
 ```
 
 For each snapshot, you can:
@@ -322,8 +322,8 @@ Use uppercase **A**, **R**, or **S** to apply the action to all remaining snapsh
 All commands accept optional path arguments to filter which snapshots are affected:
 
 ```bash
-karva snapshot accept tests/api/
-karva snapshot review tests/test_output.py
+uv run karva snapshot accept tests/api/
+uv run karva snapshot review tests/test_output.py
 ```
 
 ### prune
@@ -331,13 +331,13 @@ karva snapshot review tests/test_output.py
 Remove snapshot files whose source test no longer exists. This uses static analysis to detect deleted or renamed test functions and files.
 
 ```bash
-karva snapshot prune
+uv run karva snapshot prune
 ```
 
 Use `--dry-run` to preview what would be removed:
 
 ```bash
-karva snapshot prune --dry-run
+uv run karva snapshot prune --dry-run
 ```
 
 ### delete
@@ -345,20 +345,20 @@ karva snapshot prune --dry-run
 Delete all snapshot files (both `.snap` and `.snap.new`):
 
 ```bash
-karva snapshot delete
+uv run karva snapshot delete
 ```
 
 Use `--dry-run` to preview what would be deleted:
 
 ```bash
-karva snapshot delete --dry-run
+uv run karva snapshot delete --dry-run
 ```
 
 Both `prune` and `delete` accept optional path arguments to limit their scope:
 
 ```bash
-karva snapshot prune tests/api/
-karva snapshot delete tests/old_module/
+uv run karva snapshot prune tests/api/
+uv run karva snapshot delete tests/old_module/
 ```
 
 ## Parametrized Tests
