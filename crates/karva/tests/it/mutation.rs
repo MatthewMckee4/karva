@@ -522,6 +522,131 @@ fn affected_selection_matches_full_suite_and_dependency_changes_invalidate_resul
     );
 }
 
+/// Reports one sorted line per test module import, including one each for the
+/// baseline and one for checking the affected file against the original source.
+fn imports_while_mutating(check: &str) -> String {
+    const LOG_IMPORT: &str = "from pathlib import Path\nwith Path('.karva/imports').open('a') as log:\n    log.write(Path(__file__).name + '\\n')\n";
+
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.karva.profile.default.mutation]\nsources = ['app.py']\noperators = ['literal']\n",
+        ),
+        ("app.py", "def enabled():\n    return True\n"),
+    ]);
+    context.write_file(
+        "tests/test_app.py",
+        format!("{LOG_IMPORT}from app import enabled\n\ndef test_enabled():\n    {check}\n"),
+    );
+    context.write_file(
+        "tests/test_unrelated.py",
+        format!("{LOG_IMPORT}\ndef test_unrelated():\n    pass\n"),
+    );
+
+    let output = context.mutate("run").output().expect("run");
+    let log = context.read_file(".karva/imports");
+    let mut imports: Vec<_> = log.lines().collect();
+    imports.sort_unstable();
+
+    format!(
+        "exit_code: {:?}\n----- stdout -----\n{}----- stderr -----\n{}----- imports -----\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+        imports.join("\n")
+    )
+}
+
+#[test]
+fn killed_mutants_import_only_affected_test_files() {
+    insta::assert_snapshot!(imports_while_mutating("assert enabled() is True"), @"
+    exit_code: Some(0)
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 killed app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 1
+    survived: 0
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+    ----- stderr -----
+    Completed mutation 1/1
+    ----- imports -----
+    test_app.py
+    test_app.py
+    test_app.py
+    test_unrelated.py
+    ");
+}
+
+#[test]
+fn surviving_mutants_import_every_test_file_for_the_full_suite_check() {
+    insta::assert_snapshot!(imports_while_mutating("enabled()"), @"
+    exit_code: Some(1)
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 survived app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 0
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+    ----- stderr -----
+    Completed mutation 1/1
+    ----- imports -----
+    test_app.py
+    test_app.py
+    test_app.py
+    test_app.py
+    test_unrelated.py
+    test_unrelated.py
+    ");
+}
+
+#[test]
+fn affected_tests_that_need_another_test_file_do_not_kill_mutants() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.karva.profile.default.mutation]\nsources = ['app.py']\noperators = ['literal']\n",
+        ),
+        (
+            "app.py",
+            "plugins = []\n\ndef enabled():\n    return True\n",
+        ),
+        (
+            "tests/test_a_plugin.py",
+            "import app\n\napp.plugins.append('a')\n\ndef test_plugin():\n    pass\n",
+        ),
+        (
+            "tests/test_app.py",
+            "import app\n\ndef test_enabled():\n    app.enabled()\n    assert app.plugins\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    8733f89a1fa7ffae433d8fd2a39c8236 survived app.py:4 enabled
+      affected tests first; full-suite safety check before survival
+    killed: 0
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/1
+    ");
+}
+
 #[test]
 fn mutants_stop_at_the_first_failure_that_retries_do_not_recover() {
     let context = TestContext::with_files([
