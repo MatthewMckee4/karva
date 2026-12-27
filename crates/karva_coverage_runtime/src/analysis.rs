@@ -53,7 +53,7 @@ impl SourceAnalysis<'_> {
 
     /// Returns the unobserved coverage of `path` and its continuation lines, each
     /// mapped to the first line of its statement, or `None` without executable lines.
-    pub(crate) fn analyze(
+    pub(super) fn analyze(
         &self,
         path: &Path,
     ) -> io::Result<Option<(FileEntry, HashMap<u32, u32>)>> {
