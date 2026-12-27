@@ -157,7 +157,11 @@ def test_square(input, expected):
 
 ## Pytest
 
-`@pytest.mark.parametrize` is also supported:
+Karva supports direct parameters with `@pytest.mark.parametrize`. It rejects
+`indirect=True` and non-empty lists of indirect parameter names because these
+require fixture-based parameter resolution.
+
+For example:
 
 ```python title="test.py"
 import pytest

@@ -2924,3 +2924,65 @@ def test_autouse():
     ----- stderr -----
     ");
 }
+
+#[rstest]
+fn rejects_indirect_pytest_parameters(
+    #[values("True", "indirect=True", "indirect=['client']")] option: &str,
+) {
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import pytest
+
+@pytest.fixture
+def client():
+    return "built"
+
+@pytest.mark.parametrize("client", ["raw"], {option})
+def test_client(client):
+    assert client == "raw"
+"#
+        ),
+    );
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test`: Karva does not support indirect pytest parametrization. Use direct parameters or run this test with pytest.
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn accepts_direct_pytest_parameters() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("x", [1], indirect=False)
+@pytest.mark.parametrize("y", [2], indirect=[])
+def test_direct(x, y):
+    assert x + y == 3
+"#,
+    );
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_direct(x=1, y=2)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

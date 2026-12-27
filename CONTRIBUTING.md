@@ -66,6 +66,32 @@ gh run download "$RUN_ID" \
 Open `benchmark-reports/diagnostic-report.html` in a browser. The wall-time and
 memory reports are beside it.
 
+### Pytest compatibility
+
+The PR benchmark jobs also publish `pytest-compatibility-<project>` JSON
+artifacts. To reproduce one locally, run from the repository root:
+
+```sh
+uvx maturin build --out target/wheels
+cargo run -p karva_benchmark --bin karva-benchmark -- compatibility \
+  --project h11 --wheel target/wheels/karva-*.whl --output target/h11.json
+```
+
+Use a single wheel path if the directory contains multiple builds. The runner
+resets the benchmark checkout to its pinned commit and runs Karva and pytest
+in separate processes in the same environment. It clears pytest's configured
+`addopts` to avoid unrelated reporting options. Run only trusted projects.
+
+Compare case identities and outcomes in `differences`. Ambiguous cases include
+truncated names and parameter IDs that cannot be paired safely. Check the exit
+codes and diagnostics before interpreting an inconclusive run. The feature
+inventory records possible blockers, not confirmed causes.
+
+Every pinned Git project in `BENCHMARK_PROJECTS` runs automatically. If upstream
+tests need extra dependencies or data, add them in `install_compatibility_tools`.
+Generated workloads skip pytest. Record changes to the project list alongside
+the results in #1697.
+
 ## Integration Tests
 
 Put tests that cross Python, worker, or CLI boundaries in

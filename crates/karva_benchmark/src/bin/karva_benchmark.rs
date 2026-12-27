@@ -8,7 +8,7 @@
 
 use std::io::Write as _;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::LazyLock;
 #[cfg(target_os = "linux")]
@@ -51,6 +51,15 @@ struct Cli {
 #[derive(Debug, clap::Subcommand)]
 enum Commands {
     Compare(CompareArgs),
+    /// Compare pytest and Karva against a pinned external project.
+    Compatibility {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        wheel: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     ListProjects,
     MergeReports(MergeReportsArgs),
 }
@@ -117,6 +126,7 @@ struct Matrix {
 
 #[derive(Debug, Serialize)]
 struct MatrixProject {
+    compatibility: bool,
     project: &'static str,
     iterations: usize,
 }
@@ -242,9 +252,69 @@ fn main() -> Result<()> {
 
     match cli.command {
         Commands::Compare(args) => compare(args),
+        Commands::Compatibility {
+            project,
+            wheel,
+            output,
+        } => compatibility(&project, &wheel, &output),
         Commands::ListProjects => list_projects(),
         Commands::MergeReports(args) => merge_reports(args),
     }
+}
+
+/// Run the embedded pytest plugin with the same checkout and wheel as CI.
+fn compatibility(project: &str, wheel: &Path, output: &Path) -> Result<()> {
+    let config = karva_benchmark::find_benchmark_project(project)
+        .context("Unknown compatibility project")?;
+    let revision = config
+        .revision()
+        .context("Compatibility requires a pinned Git project")?;
+    let output = utf8_path(std::path::absolute(output)?)?;
+    create_parent_dir(&output)?;
+    let wheel = utf8_path(wheel.canonicalize()?)?;
+    let prepared =
+        karva_benchmark::prepare_benchmark_project_environment(config).and_then(|project| {
+            karva_benchmark::install_compatibility_tools(config, project.cwd(), &wheel)?;
+            Ok(project)
+        });
+    let project = match prepared {
+        Ok(project) => project,
+        Err(error) => {
+            eprintln!("Compatibility setup failed for {}: {error:#}", config.name);
+            return write_json(
+                &output,
+                &serde_json::json!({
+                    "project": config.name,
+                    "revision": revision,
+                    "verdict": "environment_error",
+                    "diagnostics": format!("{error:#}"),
+                }),
+            );
+        }
+    };
+    let root = project.cwd();
+    let mut command = Command::new("uv");
+    command
+        .current_dir(root)
+        .args(["run", "--no-sync", "-"])
+        .arg(config.name)
+        .arg(revision)
+        .arg(output)
+        .arg(if config.try_import_fixtures {
+            "import"
+        } else {
+            "default"
+        })
+        .args(config.paths)
+        .stdin(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    child
+        .stdin
+        .take()
+        .context("Missing script input")?
+        .write_all(include_bytes!("../../scripts/compatibility.py"))?;
+    anyhow::ensure!(child.wait()?.success(), "Compatibility comparison failed");
+    Ok(())
 }
 
 fn list_projects() -> Result<()> {
@@ -252,6 +322,7 @@ fn list_projects() -> Result<()> {
         include: BENCHMARK_PROJECTS
             .iter()
             .map(|project| MatrixProject {
+                compatibility: project.revision().is_some(),
                 project: project.name,
                 iterations: matrix_iterations(project.name),
             })
@@ -997,7 +1068,7 @@ fn read_peak_rss_kib(path: &Utf8Path) -> Result<f64> {
         .with_context(|| format!("Failed to parse peak RSS from `{path}`: {raw:?}"))
 }
 
-fn write_json(path: &Utf8Path, report: &ComparisonReport) -> Result<()> {
+fn write_json(path: &Utf8Path, report: &impl Serialize) -> Result<()> {
     create_parent_dir(path)?;
     let mut file = File::create(path).with_context(|| format!("Failed to create `{path}`"))?;
     serde_json::to_writer_pretty(&mut file, report)

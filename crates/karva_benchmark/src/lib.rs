@@ -91,6 +91,14 @@ pub struct BenchmarkProject {
 }
 
 impl BenchmarkProject {
+    /// Pinned Git revision for comparisons with an external test runner.
+    pub const fn revision(&self) -> Option<&'static str> {
+        match self.source {
+            BenchmarkSource::Git { commit, .. } => Some(commit),
+            BenchmarkSource::Generated(_) => None,
+        }
+    }
+
     /// Selects full diagnostics for workloads measuring rendering and captured failure output.
     pub const fn output_format(&self) -> OutputFormat {
         match self.source {
@@ -598,6 +606,17 @@ fn fetch_and_checkout(config: &BenchmarkProject, project_root: &Utf8PathBuf) -> 
         "Git reset failed",
     )?;
 
+    // Git clean leaves tracked submodules populated. Restore the original
+    // performance workload after a compatibility run in the same cache.
+    if config.name == "tomlkit" && project_root.join("tests/toml-test/.git").exists() {
+        run_command(
+            Command::new("git")
+                .args(["submodule", "deinit", "--", "tests/toml-test"])
+                .current_dir(project_root),
+            "Failed to reset the TOML conformance suite",
+        )?;
+    }
+
     run_command(
         Command::new("git")
             .args(["clean", "-ffdx", "-e", ".venv"])
@@ -695,6 +714,43 @@ pub fn install_benchmark_tools(
     run_command(&mut command, "Benchmark tool installation failed")?;
 
     Ok(())
+}
+
+/// Add upstream test dependencies omitted by uv sync without changing the
+/// environment used for timed base and head comparisons.
+pub fn install_compatibility_tools(
+    config: &BenchmarkProject,
+    root: &Utf8Path,
+    wheel: &Utf8Path,
+) -> Result<()> {
+    install_benchmark_tools(config, root, wheel)?;
+    let requirements = match config.name {
+        "httpx" => "requirements.txt",
+        "fastapi" => "requirements-tests.txt",
+        "outcome" => "test-requirements.txt",
+        "tomlkit" => {
+            return run_command(
+                Command::new("git").current_dir(root).args([
+                    "submodule",
+                    "update",
+                    "--init",
+                    "--checkout",
+                    "--",
+                    "tests/toml-test",
+                ]),
+                "Failed to fetch the pinned TOML conformance suite",
+            );
+        }
+        _ => return Ok(()),
+    };
+    let mut command = Command::new("uv");
+    command
+        .current_dir(root)
+        .args(["pip", "install", "--python", ".venv", "-r", requirements]);
+    if let DependencySetup::DateCappedUvSync { exclude_newer, .. } = config.dependency_setup {
+        command.args(["--exclude-newer", exclude_newer]);
+    }
+    run_command(&mut command, "Failed to install upstream test requirements")
 }
 
 fn run_command(command: &mut Command, failure: &str) -> Result<()> {

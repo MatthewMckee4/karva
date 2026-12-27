@@ -4054,3 +4054,46 @@ def test_fresh_import():
     ----- stderr -----
     ");
 }
+
+#[test]
+fn warns_about_uncollected_test_classes() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+def test_function(): pass
+
+class TestGroup:
+    def test_method(self): assert False
+
+class TestHelper:
+    def helper(self): pass
+
+class TestDisabled:
+    __test__ = False
+    def test_method(self): pass
+",
+    );
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    warning[unsupported-test-class]: Karva does not collect test class `TestGroup` in `test.py`. Move its tests to module-level functions.
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_function
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command().arg("test.py::test_function"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_function
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

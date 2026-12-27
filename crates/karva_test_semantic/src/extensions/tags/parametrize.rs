@@ -721,37 +721,30 @@ struct ExtractedParametrizeArgs<'py> {
 fn extract_parametrize_args<'py>(
     py_mark: &Bound<'py, PyAny>,
 ) -> PyResult<ExtractedParametrizeArgs<'py>> {
-    // Try to get argnames from positional args first, then kwargs
-    let arg_names = py_mark
-        .getattr("args")
-        .and_then(|args| args.get_item(0))
-        .or_else(|_| {
-            py_mark
-                .getattr("kwargs")
-                .and_then(|kwargs| kwargs.get_item("argnames"))
-        })
-        .map_err(|_| PyValueError::new_err("pytest parametrize mark requires argnames"))?;
-
-    // Try to get argvalues from positional args second position, then kwargs
-    let arg_values = py_mark
-        .getattr("args")
-        .and_then(|args| args.get_item(1))
-        .or_else(|_| {
-            py_mark
-                .getattr("kwargs")
-                .and_then(|kwargs| kwargs.get_item("argvalues"))
-        })
-        .map_err(|_| PyValueError::new_err("pytest parametrize mark requires argvalues"))?;
-
-    let ids = py_mark
-        .getattr("args")
-        .and_then(|args| args.get_item(3))
-        .or_else(|_| {
-            py_mark
-                .getattr("kwargs")
-                .and_then(|kwargs| kwargs.get_item("ids"))
-        })
-        .ok();
+    let args = py_mark.getattr("args")?;
+    let kwargs = py_mark.getattr("kwargs")?;
+    let positional = args.len()?;
+    let argument = |index: usize, name: &str| {
+        if index < positional {
+            args.get_item(index).map(Some)
+        } else if kwargs.contains(name)? {
+            kwargs.get_item(name).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+    if let Some(indirect) = argument(2, "indirect")?
+        && indirect.is_truthy()?
+    {
+        return Err(PyValueError::new_err(
+            "Karva does not support indirect pytest parametrization. Use direct parameters or run this test with pytest.",
+        ));
+    }
+    let arg_names = argument(0, "argnames")?
+        .ok_or_else(|| PyValueError::new_err("pytest parametrize mark requires argnames"))?;
+    let arg_values = argument(1, "argvalues")?
+        .ok_or_else(|| PyValueError::new_err("pytest parametrize mark requires argvalues"))?;
+    let ids = argument(3, "ids")?;
 
     Ok(ExtractedParametrizeArgs {
         names: arg_names,

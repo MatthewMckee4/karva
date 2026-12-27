@@ -83,7 +83,7 @@ fn run_tests(
         .run_timeout
         .map(|timeout| Instant::now() + timeout);
 
-    let collected = collect_tests(project, config.num_workers)?;
+    let collected = collect_tests(project, printer, config.num_workers)?;
 
     let total_tests = scheduled_test_count(&collected);
     let max_useful_workers = total_tests.max(1);

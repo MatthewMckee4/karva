@@ -64,6 +64,13 @@ jobs:
           matrix=$(target/release/karva-benchmark list-projects)
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
 
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Test pytest case matching
+        run: uv run --no-project --with pytest==9.0.2 crates/karva_benchmark/scripts/test_compatibility.py
+
       - name: Upload benchmark runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -234,6 +241,31 @@ jobs:
         with:
           name: benchmark-memory-report-${{ matrix.project }}
           path: ${{ runner.temp }}/benchmark-memory-reports/${{ matrix.project }}.json
+
+      - name: Compare pytest cases with the head wheel
+        id: compatibility
+        if: matrix.compatibility
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          head_wheel=$(find "${RUNNER_TEMP}/benchmark-wheels/head" -name "karva-*.whl" -print -quit)
+          report="${RUNNER_TEMP}/compatibility.json"
+          "${RUNNER_TEMP}/benchmark-tools/karva-benchmark" compatibility \
+            --project "${PROJECT}" --wheel "${head_wheel}" --output "${report}"
+          jq -r '
+            "### Pytest compatibility for \(.project)\n",
+            if .verdict == "environment_error" then "Environment setup failed."
+            else "\(.verdict) — pytest collected \(.pytest_cases) cases, Karva reported \(.karva_cases).\n\n`\(.counts)`"
+            end
+          ' "${report}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload compatibility report
+        if: steps.compatibility.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-compatibility-${{ matrix.project }}
+          path: ${{ runner.temp }}/compatibility.json
+          if-no-files-found: error
 
   comment:
     name: "comment benchmark report"
