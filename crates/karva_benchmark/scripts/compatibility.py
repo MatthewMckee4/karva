@@ -48,6 +48,12 @@ class PytestCases:
                 status = "xfailed" if report.skipped else "xpassed"
             elif report.failed and report.when != "call":
                 status = "error"
+            # A skipped teardown must not erase a setup error or a failing body.
+            if report.skipped and self.results.get(report.nodeid) in {
+                "error",
+                "failed",
+            }:
+                return
             self.results[report.nodeid] = status
 
 

@@ -7,6 +7,7 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "crates/**"
+      - "!crates/*/tests/**"
       - "pyproject.toml"
       - "python/**"
       - "scripts/lsp_benchmark.py"

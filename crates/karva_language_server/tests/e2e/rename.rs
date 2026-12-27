@@ -1,13 +1,12 @@
 use indoc::{formatdoc, indoc};
 use insta::assert_json_snapshot;
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentNotification, DidOpenTextDocumentParams, LanguageKind,
-    Position, PrepareRenameParams, PrepareRenameRequest, PublishDiagnosticsNotification, Range,
-    RenameParams, RenameRequest, TextDocumentIdentifier, TextDocumentItem,
+    ClientCapabilities, Position, PrepareRenameParams, PrepareRenameRequest,
+    PublishDiagnosticsNotification, Range, RenameParams, RenameRequest, TextDocumentIdentifier,
     TextDocumentPositionParams, Uri, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn prepares_and_renames_fixture_occurrences_across_files() {
@@ -304,18 +303,6 @@ fn renames_parameter_body_references(
         3,
         "provider, parameter, and body reference should all be edited"
     );
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn prepare_params(uri: Uri, position: Position) -> PrepareRenameParams {

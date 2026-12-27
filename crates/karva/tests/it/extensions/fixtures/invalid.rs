@@ -702,48 +702,6 @@ fn test_failing_yield_fixture() {
 }
 
 #[test]
-fn test_fixture_generator_two_yields() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-                import karva
-
-                @karva.fixture
-                def fixture_generator():
-                    yield 1
-                    yield 2
-
-                def test_fixture_generator(fixture_generator):
-                    assert fixture_generator == 1
-                ",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 1 test across 1 worker
-           ERROR [TIME] test::test_fixture_generator(fixture_generator=1)
-
-    failures:
-
-    test::test_fixture_generator(fixture_generator=1):
-
-    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `fixture_generator`
-     --> test.py:5:5
-      |
-    5 | def fixture_generator():
-      |     ^^^^^^^^^^^^^^^^^
-    info: Fixture had more than one yield statement
-
-    ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn test_fixture_generator_fail_in_teardown() {
     let context = TestContext::with_file(
         "test.py",

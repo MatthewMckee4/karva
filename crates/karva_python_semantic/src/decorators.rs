@@ -189,7 +189,10 @@ impl DecoratorBindings {
                 }
                 self.invalidate_statements(&statement.body);
             }
-            Stmt::While(statement) => self.invalidate_statements(&statement.body),
+            Stmt::While(statement) => {
+                self.invalidate_statements(&statement.body);
+                self.invalidate_statements(&statement.orelse);
+            }
             Stmt::If(statement) => {
                 self.invalidate_statements(&statement.body);
                 for clause in &statement.elif_else_clauses {
@@ -646,6 +649,24 @@ mod tests {
             relative_fixture,
             &bindings
         ));
+    }
+
+    #[test]
+    fn while_else_rebinding_shadows_known_fixture() {
+        let statements = module(indoc! {r"
+            from karva import fixture
+
+            while condition:
+                pass
+            else:
+                fixture = custom
+
+            @fixture
+            def after_while(): pass
+        "});
+        let after_while = function(&statements, 2);
+        let bindings = DecoratorBindings::before(&statements, after_while.range.start());
+        assert!(!is_fixture_function_with_bindings(after_while, &bindings));
     }
 
     #[test]

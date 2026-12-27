@@ -16,6 +16,7 @@ use crate::collection::ParallelCollector;
 pub(super) fn collect_tests(
     project: &Project,
     printer: karva_logging::Printer,
+    num_workers: usize,
 ) -> Result<CollectedPackage> {
     let mut test_paths = Vec::new();
     for path in project.test_paths() {
@@ -30,7 +31,7 @@ pub(super) fn collect_tests(
         collect_fixtures: false,
         collect_doctests: project.settings().test().doctest_modules,
     };
-    let collector = ParallelCollector::new(project.cwd(), collection_settings);
+    let collector = ParallelCollector::new(project.cwd(), collection_settings, num_workers);
     let collection_start_time = std::time::Instant::now();
     let collected = collector.collect_all(test_paths, printer)?;
     tracing::info!(target: "karva_runner::orchestration",

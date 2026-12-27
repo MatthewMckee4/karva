@@ -53,5 +53,39 @@ def test_id(x):
     assert duplicate["kind"] == "ambiguous"
 
 
+def test_phase_outcomes():
+    """Keep setup errors and failed calls visible when finalizers skip."""
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "test_phases.py"
+        path.write_text("""
+import pytest
+
+@pytest.fixture(autouse=True)
+def cleanup():
+    yield
+    pytest.skip("teardown")
+
+@pytest.fixture
+def broken():
+    raise ValueError("setup")
+
+def test_setup(broken):
+    pass
+
+def test_body():
+    assert False
+""")
+        cases = PytestCases()
+        status = pytest.main(
+            ["-p", "no:terminal", f"--rootdir={tmp}", str(path)], plugins=[cases]
+        )
+    assert status == 1
+    assert cases.results == {
+        "test_phases.py::test_setup": "error",
+        "test_phases.py::test_body": "failed",
+    }
+
+
 if __name__ == "__main__":
     test_collection()
+    test_phase_outcomes()

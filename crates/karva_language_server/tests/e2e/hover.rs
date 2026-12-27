@@ -1,13 +1,12 @@
 use indoc::indoc;
 use insta::assert_json_snapshot;
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentNotification, DidOpenTextDocumentParams,
-    HoverClientCapabilities, HoverParams, HoverRequest, LanguageKind, MarkupKind, Position,
-    PublishDiagnosticsNotification, TextDocumentClientCapabilities, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Uri, WorkDoneProgressParams,
+    ClientCapabilities, HoverClientCapabilities, HoverParams, HoverRequest, MarkupKind, Position,
+    TextDocumentClientCapabilities, TextDocumentIdentifier, TextDocumentPositionParams, Uri,
+    WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn hovers_unsaved_fixture_with_metadata_and_dependencies() {
@@ -248,18 +247,6 @@ fn returns_no_hover_for_dynamic_fixture_provider() {
     let response = server.request::<HoverRequest>(hover_params(uri, Position::new(6, 19)));
 
     assert_eq!(response, None);
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn hover_params(uri: Uri, position: Position) -> HoverParams {
