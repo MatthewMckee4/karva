@@ -6,7 +6,9 @@ mod decorators;
 mod function_kind;
 mod name;
 
-pub use decorators::{DecoratorBindings, KnownBinding, is_fixture_function_with_bindings};
+pub use decorators::{
+    DecoratorBindings, KnownBinding, VisibleBindings, is_fixture_function_with_bindings,
+};
 pub use function_kind::FunctionKind;
 pub use name::{ModulePath, QualifiedFunctionName, QualifiedTestName, TestCacheKey};
 #[cfg(feature = "python-runtime")]
