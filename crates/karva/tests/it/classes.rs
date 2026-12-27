@@ -1,0 +1,344 @@
+//! Integration coverage for pytest-style test classes.
+
+use insta_cmd::assert_cmd_snapshot;
+
+use crate::common::TestContext;
+
+#[test]
+fn class_instances_are_fresh_for_each_parameter() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestCounter:
+    @pytest.mark.parametrize("value", [1, 2, 3])
+    def test_fresh_instance(self, value):
+        assert not hasattr(self, "seen")
+        self.seen = value
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestCounter::test_fresh_instance(value=1)
+            PASS [TIME] test_classes::TestCounter::test_fresh_instance(value=2)
+            PASS [TIME] test_classes::TestCounter::test_fresh_instance(value=3)
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_marks_skip_and_xfail_are_inherited() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.mark.skip(reason="class is disabled")
+class TestSkipped:
+    def test_never_runs(self):
+        assert False
+
+@pytest.mark.xfail(reason="known class failure")
+class TestExpected:
+    def test_known_failure(self):
+        assert False
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestExpected::test_known_failure
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn static_and_class_methods_are_collected() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestDescriptors:
+    @staticmethod
+    def test_static():
+        assert True
+
+    @classmethod
+    def test_class(cls):
+        assert cls.__name__ == "TestDescriptors"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestDescriptors::test_static
+            PASS [TIME] test_classes::TestDescriptors::test_class
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn duplicate_method_names_keep_class_qualified_ids() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestAlpha:
+    def test_same(self):
+        assert True
+
+class TestBeta:
+    def test_same(self):
+        assert True
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestAlpha::test_same
+            PASS [TIME] test_classes::TestBeta::test_same
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn async_class_methods_run() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import asyncio
+
+class TestAsync:
+    async def test_wait(self):
+        await asyncio.sleep(0)
+        assert True
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestAsync::test_wait
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn disabled_classes_are_not_collected() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestDisabled:
+    __test__ = False
+
+    def test_never_runs(self):
+        assert False
+
+def test_module_function():
+    assert True
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::test_module_function
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_failure_reports_qualified_selector() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestFailure:
+    def test_assertion(self):
+        assert 1 == 2
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_classes::TestFailure::test_assertion
+
+    failures:
+
+    test_classes::TestFailure::test_assertion:
+
+    error[test-failure]: Test `TestFailure::test_assertion` failed
+     --> test_classes.py:3:9
+      |
+    3 |     def test_assertion(self):
+      |         ^^^^^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         assert 1 == 2
+      |         ^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn classes_run_across_multiple_workers() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestParallel:
+    def test_one(self):
+        assert True
+
+    def test_two(self):
+        assert True
+
+    def test_three(self):
+        assert True
+
+    def test_four(self):
+        assert True
+"#,
+    );
+
+    assert_cmd_snapshot!(
+        context.command().args(["--num-workers=2", "--status-level=none"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn inherited_methods_and_overrides_use_the_subclass() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class Base:
+    def test_inherited(this, tmp_path):
+        assert this.value == 42
+        assert tmp_path.is_dir()
+    def test_override(self):
+        assert False
+
+class TestChild(Base):
+    value = 42
+    def test_override(self):
+        assert self.value == 42
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestChild::test_inherited(tmp_path)
+            PASS [TIME] test_classes::TestChild::test_override
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn unsupported_lifecycle_is_reported() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestSetup:
+    def setup_method(self):
+        self.flag = True
+    def test_flag(self):
+        assert self.flag
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestSetup` uses unsupported xUnit lifecycle method `setup_method`
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn custom_constructor_is_never_invoked() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestConstructor:
+    def __init__(self):
+        raise RuntimeError("should not run")
+    def test_example(self):
+        assert False
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestConstructor` defines a custom constructor. Move setup into fixtures.
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

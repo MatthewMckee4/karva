@@ -175,6 +175,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             source_text,
             module_body,
             test_function_defs,
+            test_function_selectors,
             doctests,
             fixture_function_defs,
             ..
@@ -205,15 +206,29 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         let test_function_defs: Vec<_> = if case_filter.is_empty() {
             test_function_defs
                 .into_iter()
-                .map(|def| (def, None))
+                .enumerate()
+                .map(|(index, def)| {
+                    let selector = test_function_selectors
+                        .as_ref()
+                        .and_then(|names| names.get(index))
+                        .cloned()
+                        .unwrap_or_else(|| def.name.to_string());
+                    (def, None, selector)
+                })
                 .collect()
         } else {
             test_function_defs
                 .into_iter()
-                .map(|def| {
-                    let key = (module_file_path.clone(), def.name.to_string());
+                .enumerate()
+                .map(|(index, def)| {
+                    let selector = test_function_selectors
+                        .as_ref()
+                        .and_then(|names| names.get(index))
+                        .cloned()
+                        .unwrap_or_else(|| def.name.to_string());
+                    let key = (module_file_path.clone(), selector.clone());
                     let filter = case_filter.get(&key).cloned().unwrap_or(None);
-                    (def, filter)
+                    (def, filter, selector)
                 })
                 .collect()
         };

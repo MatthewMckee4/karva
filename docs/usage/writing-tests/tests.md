@@ -19,8 +19,27 @@ uv run karva test tests/check_calculator.py::test_addition
 ```
 
 Use `--test-prefix` or `test-function-prefix` in configuration when your suite
-uses another naming convention. Karva does not collect class methods; see
-[Project Non-Goals](../non-goals.md#class-based-tests).
+uses another naming convention.
+
+## Test classes
+
+Group tests in a top-level class whose name starts with `Test`. Each case
+gets a fresh instance, including each parametrized case and retry.
+
+```python title="tests/test_checkout.py"
+class TestCheckout:
+    def test_receipt(self, tmp_path):
+        assert tmp_path.is_dir()
+```
+
+Run a method with `uv run karva test tests/test_checkout.py::TestCheckout::test_receipt`.
+Use `__test__ = False` to exclude a class.
+
+Karva can discover inherited methods from base classes in the same file.
+Use module-level fixtures. Imported base classes, fixtures defined on classes
+and class-scoped lifetimes are not supported. Compare the collected cases
+before switching suites that use these patterns. Custom constructors and
+xUnit lifecycle methods produce diagnostics.
 
 ## Project and path discovery
 

@@ -2,9 +2,6 @@ use karva_collector::{
     CollectedModule, CollectedPackage, CollectionSettings, ModuleType, collect_file_for_scheduling,
 };
 
-use std::collections::BTreeSet;
-use std::io::Write;
-use std::sync::Mutex;
 use std::thread;
 
 use anyhow::{Context as _, Result};
@@ -12,7 +9,6 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crossbeam_channel::unbounded;
 use ignore::types::Types;
 use ignore::{WalkBuilder, WalkState};
-use karva_logging::Printer;
 use karva_project::path::{TestPath, TestPathFunction};
 
 /// Discovers test modules concurrently in the controller process.
@@ -25,9 +21,6 @@ pub struct ParallelCollector<'a> {
 
     /// Syntax and discovery rules shared with single-file collection.
     settings: CollectionSettings<'a>,
-
-    /// Report each skipped class once, in source path order across parallel walks.
-    skipped_classes: Mutex<BTreeSet<(Utf8PathBuf, String)>>,
 
     /// Keep discovery within the requested execution parallelism.
     num_workers: usize,
@@ -44,29 +37,8 @@ impl<'a> ParallelCollector<'a> {
         Self {
             cwd,
             settings,
-            skipped_classes: Mutex::default(),
             num_workers,
         }
-    }
-
-    fn collect_file(
-        &self,
-        path: &Utf8PathBuf,
-        names: &[String],
-    ) -> Result<Option<CollectedModule>> {
-        Ok(collect_file_for_scheduling(
-            path,
-            self.cwd,
-            &self.settings,
-            names,
-            |name| {
-                let path = path.strip_prefix(self.cwd).unwrap_or(path);
-                self.skipped_classes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert((path.to_owned(), name.to_owned()));
-            },
-        )?)
     }
 
     /// Walks a directory concurrently while serializing package mutation on a receiver thread.
@@ -133,7 +105,7 @@ impl<'a> ParallelCollector<'a> {
                     return WalkState::Continue;
                 };
 
-                match self.collect_file(&file_path, &[]) {
+                match collect_file_for_scheduling(&file_path, self.cwd, &self.settings, &[]) {
                     Ok(Some(module)) => {
                         if let Err(err) = tx.send(CollectionMessage::Module(module)) {
                             tracing::warn!(
@@ -144,7 +116,7 @@ impl<'a> ParallelCollector<'a> {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        if let Err(err) = tx.send(CollectionMessage::Error(error)) {
+                        if let Err(err) = tx.send(CollectionMessage::Error(error.into())) {
                             tracing::warn!(
                                 "failed to send collection error from worker thread: {err}"
                             );
@@ -168,11 +140,7 @@ impl<'a> ParallelCollector<'a> {
     }
 
     /// Collects explicit files, functions, and directories into one package tree.
-    pub fn collect_all(
-        self,
-        test_paths: Vec<TestPath>,
-        printer: Printer,
-    ) -> Result<CollectedPackage> {
+    pub fn collect_all(&self, test_paths: Vec<TestPath>) -> Result<CollectedPackage> {
         let mut session_package = CollectedPackage::new(self.cwd.to_path_buf());
 
         for path in test_paths {
@@ -184,30 +152,30 @@ impl<'a> ParallelCollector<'a> {
                 TestPath::Function(TestPathFunction {
                     path: file_path,
                     function_name,
-                    parametrize_index: _,
+                    parametrize_index,
                 }) => {
-                    if let Some(module) = self.collect_file(&file_path, &[function_name])? {
+                    if let Some(mut module) = collect_file_for_scheduling(
+                        &file_path,
+                        self.cwd,
+                        &self.settings,
+                        &[function_name],
+                    )? {
+                        if let Some(case) = parametrize_index {
+                            module.select_case(case);
+                        }
                         session_package.add_module(module);
                     }
                 }
                 TestPath::File(file_path) => {
-                    if let Some(module) = self.collect_file(&file_path, &[])? {
+                    if let Some(module) =
+                        collect_file_for_scheduling(&file_path, self.cwd, &self.settings, &[])?
+                    {
                         session_package.add_module(module);
                     }
                 }
             }
         }
 
-        for (path, name) in self
-            .skipped_classes
-            .into_inner()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            writeln!(
-                printer.stream_for_message(),
-                "warning[unsupported-test-class]: Karva does not collect test class `{name}` in `{path}`. Move its tests to module-level functions."
-            )?;
-        }
         session_package.shrink();
 
         Ok(session_package)
@@ -306,7 +274,7 @@ mod tests {
         let mut settings = collection_settings();
         settings.collect_doctests = true;
 
-        let module = collect_file_for_scheduling(&test_path, root, &settings, &[], |_| {})
+        let module = collect_file_for_scheduling(&test_path, root, &settings, &[])
             .expect("collect file")
             .expect("module should collect");
 

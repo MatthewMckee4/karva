@@ -15,6 +15,7 @@ use ruff_source_file::{LineIndex, SourceFileBuilder};
 use ruff_text_size::TextRange;
 
 use crate::Context;
+use crate::discovery::models::function::{Binding, Method};
 use crate::discovery::{DiscoveredModule, DiscoveredTestFunction, DiscoveryError, DiscoveryIssue};
 use crate::extensions::fixtures::python::FixtureFunctionDefinition;
 use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
@@ -220,6 +221,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         &mut self,
         stmt_function_def: StmtFunctionDef,
         case_filter: Option<Vec<usize>>,
+        selector: String,
     ) {
         self.try_import_module();
 
@@ -227,48 +229,138 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             return;
         };
 
-        if let Ok(py_function) = py_module.getattr(stmt_function_def.name.to_string()) {
-            match DiscoveredTestFunction::new_function(
-                self.py,
-                self.module,
-                py_module,
-                &self.module_tags,
-                Rc::new(stmt_function_def),
-                py_function.unbind(),
-                case_filter,
-            ) {
-                Ok(test_function) => {
-                    if self.context.settings().test().strict_tags {
-                        let unknown = unknown_runtime_tags(
-                            test_function.function_statement(),
-                            test_function.diagnostic_range(),
-                            &self.module_body,
-                            &test_function.tags,
-                            self.context.settings().tags(),
-                        );
-                        if !unknown.is_empty() {
-                            for unknown in unknown {
-                                self.issues.push(DiscoveryIssue::Error(
-                                    DiscoveryError::UnknownTag {
-                                        source_file: self.module.source_file(),
-                                        name: unknown.name,
-                                        range: unknown.range,
-                                        suggestion: unknown.suggestion,
-                                    },
-                                ));
-                            }
-                            return;
-                        }
-                    }
-                    self.module.add_test_function(test_function);
+        let (py_function, method) = if let Some((class_name, method_name)) =
+            selector.split_once("::")
+        {
+            let Ok(class) = py_module.getattr(class_name) else {
+                self.issues
+                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: self.module.name().to_string(),
+                        reason: format!(
+                            "test class `{class_name}` was not found while discovering `{selector}`"
+                        ),
+                    }));
+                return;
+            };
+            for lifecycle in [
+                "setup_method",
+                "teardown_method",
+                "setup_class",
+                "teardown_class",
+            ] {
+                if class.getattr(lifecycle).is_ok() {
+                    self.issues.push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: self.module.name().to_string(),
+                        reason: format!(
+                            "test class `{class_name}` uses unsupported xUnit lifecycle method `{lifecycle}`"
+                        ),
+                    }));
+                    return;
                 }
+            }
+            if let Ok(object) = self
+                .py
+                .import("builtins")
+                .and_then(|module| module.getattr("object"))
+                && ["__init__", "__new__"].iter().any(|name| {
+                    class
+                        .getattr(*name)
+                        .and_then(|value| Ok(!value.is(&object.getattr(*name)?)))
+                        .unwrap_or(true)
+                })
+            {
+                self.issues.push(DiscoveryIssue::Error(DiscoveryError::Import {
+                    module_name: self.module.name().to_string(),
+                    reason: format!("test class `{class_name}` defines a custom constructor. Move setup into fixtures."),
+                }));
+                return;
+            }
+            let py_function = match class.getattr(method_name) {
+                Ok(function) => function,
                 Err(error) => {
                     self.issues
                         .push(DiscoveryIssue::Error(DiscoveryError::Import {
                             module_name: self.module.name().to_string(),
-                            reason: error.value(self.py).to_string(),
+                            reason: format!(
+                                "test method `{selector}` could not be resolved: {error}"
+                            ),
                         }));
+                    return;
                 }
+            };
+            let has_receiver = !stmt_function_def.decorator_list.iter().any(|decorator| {
+                matches!(&decorator.expression, Expr::Name(name) if name.id == "staticmethod")
+            });
+            (
+                py_function,
+                Some(Method {
+                    class: class.unbind(),
+                    name: method_name.to_owned(),
+                    has_receiver,
+                }),
+            )
+        } else {
+            (
+                match py_module.getattr(stmt_function_def.name.to_string()) {
+                    Ok(function) => function,
+                    Err(error) => {
+                        self.issues
+                            .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                module_name: self.module.name().to_string(),
+                                reason: format!(
+                                    "test function `{}` could not be resolved: {error}",
+                                    stmt_function_def.name
+                                ),
+                            }));
+                        return;
+                    }
+                },
+                None,
+            )
+        };
+        match DiscoveredTestFunction::new_function(
+            self.py,
+            self.module,
+            py_module,
+            &self.module_tags,
+            Rc::new(stmt_function_def),
+            Binding {
+                selector,
+                function: py_function.unbind(),
+                method,
+            },
+            case_filter,
+        ) {
+            Ok(test_function) => {
+                if self.context.settings().test().strict_tags {
+                    let unknown = unknown_runtime_tags(
+                        test_function.function_statement(),
+                        test_function.diagnostic_range(),
+                        &self.module_body,
+                        &test_function.tags,
+                        self.context.settings().tags(),
+                    );
+                    if !unknown.is_empty() {
+                        for unknown in unknown {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::UnknownTag {
+                                    source_file: self.module.source_file(),
+                                    name: unknown.name,
+                                    range: unknown.range,
+                                    suggestion: unknown.suggestion,
+                                }));
+                        }
+                        return;
+                    }
+                }
+                self.module.add_test_function(test_function);
+            }
+            Err(error) => {
+                self.issues
+                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: self.module.name().to_string(),
+                        reason: error.value(self.py).to_string(),
+                    }));
             }
         }
     }
@@ -563,7 +655,7 @@ pub fn discover(
     py: Python,
     module: &mut DiscoveredModule,
     module_body: Box<[Stmt]>,
-    test_function_defs: Vec<(StmtFunctionDef, Option<Vec<usize>>)>,
+    test_function_defs: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
     doctests: Vec<CollectedDoctest>,
     fixture_function_defs: Vec<StmtFunctionDef>,
 ) -> Vec<DiscoveryIssue> {
@@ -576,8 +668,8 @@ pub fn discover(
 
     let duplicate_test_indices = duplicate_definition_indices(
         &test_function_defs,
-        |(test_function_def, _)| test_function_def.name.to_string(),
-        |(test_function_def, _)| test_function_def.range,
+        |(_, _, selector)| selector.clone(),
+        |(test_function_def, _, _)| test_function_def.range,
         |name, first_definition, duplicate_definition| {
             visitor
                 .issues
@@ -590,7 +682,9 @@ pub fn discover(
         },
     );
 
-    for (index, (test_function_def, case_filter)) in test_function_defs.into_iter().enumerate() {
+    for (index, (test_function_def, case_filter, selector)) in
+        test_function_defs.into_iter().enumerate()
+    {
         if duplicate_test_indices.contains(&index) {
             continue;
         }
@@ -605,7 +699,7 @@ pub fn discover(
             continue;
         }
 
-        visitor.process_test_function(test_function_def, case_filter);
+        visitor.process_test_function(test_function_def, case_filter, selector);
     }
 
     visitor.process_doctests(doctests);

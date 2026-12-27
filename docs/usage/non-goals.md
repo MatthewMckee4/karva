@@ -6,35 +6,9 @@ not mean support is planned.
 
 ## Class-Based Tests
 
-Karva does not collect or run class-based tests. When collecting a file, Karva
-warns about top-level `Test*` classes that directly define test methods.
-Inherited methods and dynamically generated classes can go undetected.
-
-Unsupported patterns include:
-
-- `class TestSomething:` with `test_*` methods
-- `unittest.TestCase` subclasses
-- xUnit-style `setup_method`, `teardown_method`, `setup_class`, and
-  `teardown_class`
-- class-scoped fixture behavior
-
-Use module-level test functions and fixtures instead:
-
-```py title="test_service.py"
-import karva
-
-
-@karva.fixture
-def service():
-    return Service()
-
-
-def test_service_handles_empty_input(service):
-    assert service.handle("") == []
-```
-
-Classes are still fine as application code or local helpers inside tests. Only
-classes as the test structure are out of scope.
+Karva runs [pytest-style test methods](writing-tests/tests.md#test-classes).
+It does not implement `unittest.TestCase` or xUnit setup and teardown hooks.
+Use fixtures for setup and cleanup.
 
 ## Pytest Request Internals
 
