@@ -21,6 +21,9 @@ pub struct ParallelCollector<'a> {
 
     /// Syntax and discovery rules shared with single-file collection.
     settings: CollectionSettings<'a>,
+
+    /// Keep discovery within the requested execution parallelism.
+    num_workers: usize,
 }
 
 enum CollectionMessage {
@@ -30,8 +33,12 @@ enum CollectionMessage {
 
 impl<'a> ParallelCollector<'a> {
     /// Creates a controller-side collector rooted at `cwd`.
-    pub fn new(cwd: &'a Utf8Path, settings: CollectionSettings<'a>) -> Self {
-        Self { cwd, settings }
+    pub fn new(cwd: &'a Utf8Path, settings: CollectionSettings<'a>, num_workers: usize) -> Self {
+        Self {
+            cwd,
+            settings,
+            num_workers,
+        }
     }
 
     /// Walks a directory concurrently while serializing package mutation on a receiver thread.
@@ -94,7 +101,7 @@ impl<'a> ParallelCollector<'a> {
                     return WalkState::Continue;
                 }
 
-                let Ok(file_path) = Utf8PathBuf::from_path_buf(entry.path().to_path_buf()) else {
+                let Ok(file_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
                     return WalkState::Continue;
                 };
 
@@ -171,6 +178,11 @@ impl<'a> ParallelCollector<'a> {
         Ok(session_package)
     }
 
+    fn walker_threads(&self, available: usize) -> usize {
+        // Zero asks ignore to pick its own thread count.
+        self.num_workers.min(available).max(1)
+    }
+
     /// Creates a configured parallel directory walker for Python file discovery.
     fn create_parallel_walker(&self, path: &Utf8PathBuf) -> Result<ignore::WalkParallel> {
         let num_threads = karva_static::max_parallelism()
@@ -178,7 +190,7 @@ impl<'a> ParallelCollector<'a> {
             .get();
 
         Ok(WalkBuilder::new(path)
-            .threads(num_threads)
+            .threads(self.walker_threads(num_threads))
             .standard_filters(true)
             .require_git(false)
             .git_global(false)
@@ -223,6 +235,21 @@ mod tests {
         }
     }
 
+    #[rstest::rstest]
+    #[case(1, 8, 1)]
+    #[case(2, 8, 2)]
+    #[case(8, 2, 2)]
+    #[case(0, 8, 1)]
+    fn discovery_respects_worker_and_host_limits(
+        #[case] requested: usize,
+        #[case] available: usize,
+        #[case] expected: usize,
+    ) {
+        let collector =
+            ParallelCollector::new(Utf8Path::new("."), collection_settings(), requested);
+        assert_eq!(collector.walker_threads(available), expected);
+    }
+
     #[test]
     fn scheduling_collection_discards_module_context() {
         let temp_dir = tempfile::tempdir().expect("create temp dir");
@@ -265,7 +292,7 @@ mod tests {
         std::fs::write(&test_path, "def test_sample(): pass\n").expect("write test file");
         symlink(root, root.join("loop")).expect("create symlink loop");
 
-        let collector = ParallelCollector::new(root, collection_settings());
+        let collector = ParallelCollector::new(root, collection_settings(), 1);
 
         let error = collector
             .collect_directory(&root.to_path_buf())

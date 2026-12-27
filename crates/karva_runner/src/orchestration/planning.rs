@@ -13,7 +13,7 @@ use karva_python_semantic::TestCacheKey;
 use crate::collection::ParallelCollector;
 
 /// Collects tests without enabling fixture discovery.
-pub(super) fn collect_tests(project: &Project) -> Result<CollectedPackage> {
+pub(super) fn collect_tests(project: &Project, num_workers: usize) -> Result<CollectedPackage> {
     let mut test_paths = Vec::new();
     for path in project.test_paths() {
         test_paths.push(path?);
@@ -27,7 +27,7 @@ pub(super) fn collect_tests(project: &Project) -> Result<CollectedPackage> {
         collect_fixtures: false,
         collect_doctests: project.settings().test().doctest_modules,
     };
-    let collector = ParallelCollector::new(project.cwd(), collection_settings);
+    let collector = ParallelCollector::new(project.cwd(), collection_settings, num_workers);
     let collection_start_time = std::time::Instant::now();
     let collected = collector.collect_all(test_paths)?;
     tracing::info!(target: "karva_runner::orchestration",
