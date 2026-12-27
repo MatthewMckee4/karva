@@ -1792,6 +1792,154 @@ def test_flaky():
 }
 
 #[test]
+fn test_cov_branch_context_survives_exceptions_through_unmeasured_code() {
+    let context = TestContext::with_files([
+        (
+            "src/app.py",
+            indoc! {r"
+                def parse(value):
+                    if value < 0:
+                        raise ValueError(value)
+                    return value
+            "},
+        ),
+        (
+            "helper.py",
+            indoc! {r"
+                def call(function, value):
+                    for _ in range(2):
+                        result = function(value)
+                    return result
+            "},
+        ),
+        (
+            "test_unwind.py",
+            indoc! {r"
+                import karva
+                from helper import call
+                from src.app import parse
+
+                def test_rejected():
+                    with karva.raises(ValueError):
+                        call(parse, -1)
+
+                def test_accepted():
+                    assert call(parse, 1) == 1
+
+                def test_escaped():
+                    call(parse, -2)
+            "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "--cov=src",
+        "--cov-branch",
+        "--cov-context=test",
+        "--cov-report=json",
+        "--status-level=none",
+        "test_unwind.py",
+    ]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_unwind::test_escaped:
+
+    error[test-failure]: Test `test_escaped` failed
+      --> test_unwind.py:12:5
+       |
+    12 | def test_escaped():
+       |     ^^^^^^^^^^^^
+    info: Test failed here
+     --> src/app.py:3:9
+      |
+    3 |         raise ValueError(value)
+      |         ^^^^^^^^^^^^^^^^^^^^^^^
+    info: -2
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    insta::assert_snapshot!(context.read_file("coverage.json"), @r#"
+    {
+      "meta": {
+        "format": 2,
+        "version": "karva",
+        "show_contexts": true
+      },
+      "files": {
+        "src/app.py": {
+          "executed_lines": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "summary": {
+            "covered_lines": 4,
+            "num_statements": 4,
+            "percent_covered": 100.0,
+            "missing_lines": [],
+            "excluded_lines": [],
+            "num_branches": 2,
+            "num_partial_branches": 0,
+            "covered_branches": 2,
+            "missing_branches": 0,
+            "percent_branches_covered": 100.0
+          },
+          "missing_lines": [],
+          "excluded_lines": [],
+          "contexts": {
+            "1": [
+              "session"
+            ],
+            "2": [
+              "test_unwind::test_accepted|run",
+              "test_unwind::test_escaped|run",
+              "test_unwind::test_rejected|run"
+            ],
+            "3": [
+              "test_unwind::test_escaped|run",
+              "test_unwind::test_rejected|run"
+            ],
+            "4": [
+              "test_unwind::test_accepted|run"
+            ]
+          },
+          "executed_branches": [
+            [
+              2,
+              3
+            ],
+            [
+              2,
+              4
+            ]
+          ],
+          "missing_branches": []
+        }
+      },
+      "totals": {
+        "covered_lines": 4,
+        "num_statements": 4,
+        "percent_covered": 100.0,
+        "num_branches": 2,
+        "num_partial_branches": 0,
+        "covered_branches": 2,
+        "missing_branches": 0,
+        "percent_branches_covered": 100.0
+      }
+    }
+    "#);
+}
+
+#[test]
 fn test_cov_report_cli_override_uses_default_path_when_config_path_is_stale() {
     let context = TestContext::with_files([
         (

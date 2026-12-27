@@ -400,10 +400,10 @@ struct CoverageTracer {
 
 #[pymethods]
 impl CoverageTracer {
-    /// `sys.monitoring` LINE event callback. Records the line if it's in a
-    /// tracked file, then returns `sys.monitoring.DISABLE` for normal coverage
-    /// so the interpreter never calls us back for the same `(code, line)` pair.
-    /// Context coverage keeps callbacks active so later tests can be attributed.
+    /// `sys.monitoring` LINE event callback. Records lines in tracked files and
+    /// returns `sys.monitoring.DISABLE` once later events cannot add data.
+    /// Measured lines stay active for test contexts, which change during the
+    /// run, and for branches, whose arcs need every line transition.
     fn line_cb(
         &self,
         py: Python<'_>,
@@ -413,13 +413,15 @@ impl CoverageTracer {
         if self.skips_transition(code, Some(lineno)) {
             return Ok(None);
         }
-        if let Some(info) = self.tracked_code_info(code)? {
-            self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
-        }
-        if self.contexts || self.branches {
+        let Some(info) = self.tracked_code_info(code)? else {
+            return Ok(self.disable_event(py));
+        };
+        self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
+
+        if self.test_contexts || self.branches {
             Ok(None)
         } else {
-            Ok(self.monitoring_disable.get().map(|d| d.clone_ref(py)))
+            Ok(self.disable_event(py))
         }
     }
 
@@ -430,9 +432,11 @@ impl CoverageTracer {
         offset: u32,
         destination: u32,
     ) -> PyResult<Option<Py<PyAny>>> {
-        if let Some(info) = self.tracked_code_info(code)?
-            && let Some(from) = line_for_offset(&info.line_ranges, offset)
-        {
+        let Some(info) = self.tracked_code_info(code)? else {
+            return Ok(self.disable_event(py));
+        };
+
+        if let Some(from) = line_for_offset(&info.line_ranges, offset) {
             let to = line_for_offset(&info.line_ranges, destination)
                 .map(line_to_i32)
                 .unwrap_or_else(|| -info.first_line);
@@ -444,14 +448,35 @@ impl CoverageTracer {
                 },
             );
         }
+
         if self.contexts {
             Ok(None)
         } else {
-            Ok(self.monitoring_disable.get().map(|d| d.clone_ref(py)))
+            Ok(self.disable_event(py))
         }
     }
 
     fn return_cb(
+        &self,
+        py: Python<'_>,
+        code: &Bound<'_, PyAny>,
+        _offset: u32,
+        _value: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if self.skips_transition(code, None) {
+            return Ok(None);
+        }
+        let Some(info) = self.tracked_code_info(code)? else {
+            return Ok(self.disable_event(py));
+        };
+        self.record_monitoring_return(code.as_ptr() as usize, info.path, info.first_line);
+
+        Ok(None)
+    }
+
+    /// Never returns `sys.monitoring.DISABLE`: Python raises `ValueError` when
+    /// a `PY_UNWIND` callback does.
+    fn unwind_cb(
         &self,
         code: &Bound<'_, PyAny>,
         _offset: u32,
@@ -524,6 +549,13 @@ impl CoverageTracer {
 }
 
 impl CoverageTracer {
+    /// Returns the sentinel that stops this event at its current code location.
+    fn disable_event(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.monitoring_disable
+            .get()
+            .map(|disable| disable.clone_ref(py))
+    }
+
     fn begin_pending_test_setup(&self) {
         if !self.test_contexts {
             return;
@@ -585,10 +617,10 @@ impl CoverageTracer {
         }
     }
 
-    /// Advances past a transition that needs no recording, either because this
-    /// code object already recorded it or because the code is untracked. `None`
+    /// Advances past a transition that this code object already recorded. `None`
     /// is the code object's exit. Returns `false` without changing any state
-    /// when the caller must record the transition.
+    /// when the caller must handle the event, which includes every event of
+    /// untracked code so that the caller can disable it.
     ///
     /// Branch arcs come from consecutive line events, so those events cannot be
     /// disabled and hot loops arrive here on every line. Contexts opt out
@@ -603,9 +635,6 @@ impl CoverageTracer {
         let Some(cached) = state.code_cache.get_mut(&(code.as_ptr() as usize)) else {
             return false;
         };
-        if cached.info.is_none() {
-            return true;
-        }
         if !cached.transitions.contains(&(cached.last_line, to)) {
             return false;
         }
@@ -992,10 +1021,12 @@ fn install_monitoring(py: Python<'_>, tracer: &Py<CoverageTracer>) -> PyResult<(
                 mon.call_method1("register_callback", (tool_id, event, &branch_callback))?;
                 event_mask |= event;
             }
-            let return_callback = tracer_bound.getattr("return_cb")?;
-            for event_name in ["PY_RETURN", "PY_UNWIND"] {
+            for (event_name, callback_name) in
+                [("PY_RETURN", "return_cb"), ("PY_UNWIND", "unwind_cb")]
+            {
                 let event: u32 = events.getattr(event_name)?.extract()?;
-                mon.call_method1("register_callback", (tool_id, event, &return_callback))?;
+                let callback = tracer_bound.getattr(callback_name)?;
+                mon.call_method1("register_callback", (tool_id, event, callback))?;
                 event_mask |= event;
             }
         }
@@ -1288,7 +1319,8 @@ fn save_data(
 #[cfg(test)]
 mod tests {
     use pyo3::ffi::c_str;
-    use pyo3::types::PyDict;
+    use pyo3::types::{PyDict, PyString};
+    use rstest::rstest;
 
     use super::*;
 
@@ -1474,6 +1506,51 @@ code = Code()
 
             assert!(tracer.tracked_code_info(&code)?.is_none());
             assert!(tracer.tracked_code_info(&code)?.is_none());
+
+            Ok(())
+        })
+        .expect("python assertions");
+    }
+
+    #[rstest]
+    fn events_are_disabled_once_they_cannot_add_data(
+        #[values(false, true)] branches: bool,
+        #[values(None, Some("CI"))] static_context: Option<&str>,
+        #[values(false, true)] test_contexts: bool,
+    ) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("module.py");
+        fs::write(&source, "x = 1\n").expect("write source");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let tracer = CoverageTracer {
+                roots: vec![root],
+                contexts: test_contexts || static_context.is_some(),
+                test_contexts,
+                static_context: static_context.map(str::to_owned),
+                branches,
+                state: Mutex::new(TracerState::default()),
+                monitoring_tool_id: OnceLock::new(),
+                monitoring_disable: OnceLock::from(
+                    PyString::new(py, "DISABLE").into_any().unbind(),
+                ),
+            };
+            let compile = py.import("builtins")?.getattr("compile")?;
+            let measured = compile.call1(("x = 1", source.to_string_lossy().as_ref(), "exec"))?;
+            let unmeasured = compile.call1(("x = 1", "<generated>", "exec"))?;
+            let value = py.None().into_bound(py);
+
+            assert!(tracer.line_cb(py, &unmeasured, 1)?.is_some());
+            assert!(tracer.branch_cb(py, &unmeasured, 0, 0)?.is_some());
+            assert!(tracer.return_cb(py, &unmeasured, 0, &value)?.is_some());
+
+            assert_eq!(
+                tracer.line_cb(py, &measured, 1)?.is_some(),
+                !branches && !test_contexts
+            );
+            assert!(tracer.return_cb(py, &measured, 0, &value)?.is_none());
 
             Ok(())
         })
