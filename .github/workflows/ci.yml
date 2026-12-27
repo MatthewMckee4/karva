@@ -358,6 +358,8 @@ jobs:
         env:
           PYO3_PYTHON: ${{ steps.setup-python.outputs.python-path }}
         run: |
+          # Match the deployment target set by maturin during the wheel build.
+          export "$(rustc --print deployment-target)"
           cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
 
       - name: Upload test archive

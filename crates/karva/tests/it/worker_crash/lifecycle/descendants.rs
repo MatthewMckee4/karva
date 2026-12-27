@@ -46,7 +46,7 @@ def test_crash_with_child():
 }
 
 #[test]
-fn worker_exit_kills_descendants_after_controller_disconnect() {
+fn worker_exit_kills_descendants_after_controller_disconnect() -> anyhow::Result<()> {
     let context = TestContext::with_file(
         "test.py",
         r#"
@@ -69,7 +69,7 @@ def test_crash_with_disconnected_child():
 "#,
     );
     let output = run_with_descendant(&context);
-    assert_descendant_stopped(&context);
+    assert_descendant_stopped(&context)?;
 
     assert_snapshot!(snapshot_output(&output), @r###"
     success: false
@@ -90,6 +90,7 @@ def test_crash_with_disconnected_child():
     ----- stderr -----
     ERROR Worker 0 failed with exit code 32 in [TIME]
     "###);
+    Ok(())
 }
 
 #[test]
@@ -228,18 +229,24 @@ fn snapshot_output(output: &Output) -> String {
     )
 }
 
-fn assert_descendant_stopped(context: &TestContext) {
+fn assert_descendant_stopped(context: &TestContext) -> anyhow::Result<()> {
     let pid = context.read_file("descendant_pid");
-    let state = process_state(pid.trim());
-    if state
-        .as_deref()
-        .is_some_and(|state| !state.starts_with('Z'))
-    {
-        let cleanup_succeeded = kill_process(pid.trim());
-        panic!(
-            "worker descendant {pid} remained alive in state {state:?} (cleanup succeeded: {cleanup_succeeded})"
-        );
+    // A signalled process can still be runnable when the controller exits.
+    // Use the same teardown window as the portable grandchild checks.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Some(state) = process_state(pid.trim()) {
+        if state.starts_with('Z') {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let cleanup_succeeded = kill_process(pid.trim());
+            anyhow::bail!(
+                "worker descendant {pid} remained alive in state {state} (cleanup succeeded: {cleanup_succeeded})"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
+    Ok(())
 }
 
 fn terminate_escaped_descendant(context: &TestContext) {
