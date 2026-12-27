@@ -9,7 +9,7 @@
     reason = "SessionError exposes source-index failures across the private session boundary"
 )]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -233,18 +233,15 @@ impl PreparedSourceIndex {
             }
         }
 
-        let initial_paths = paths.clone();
-        for path in initial_paths {
-            add_ancestor_conftests(
-                system.as_ref(),
-                &project_root,
-                &path,
-                &open_sources,
-                &mut paths,
-                respect_ignore_files,
-                cancellation,
-            )?;
-        }
+        let conftests = ancestor_conftests(
+            system.as_ref(),
+            &project_root,
+            &paths,
+            &open_sources,
+            respect_ignore_files,
+            cancellation,
+        )?;
+        paths.extend(conftests);
 
         let collection_settings = CollectionSettings {
             python_version: settings.python_version,
@@ -488,25 +485,44 @@ pub(super) fn reject_symlink_root(
     Ok(())
 }
 
-fn add_ancestor_conftests(
+/// Selects open or discoverable ancestor `conftest.py` files missing from `paths`.
+///
+/// Probing a conftest lists its directory, so directories shared by several files
+/// are probed only once.
+fn ancestor_conftests(
     system: &dyn System,
     project_root: &Utf8Path,
-    path: &Utf8Path,
+    paths: &BTreeSet<Utf8PathBuf>,
     open_sources: &BTreeMap<Utf8PathBuf, Arc<str>>,
-    paths: &mut BTreeSet<Utf8PathBuf>,
     respect_ignore_files: bool,
     cancellation: &RequestCancellationToken,
-) -> Result<(), SourceIndexError> {
-    for directory in ancestor_paths(project_root, path) {
-        check_cancelled(cancellation)?;
-        let conftest = directory.join("conftest.py");
-        if open_sources.contains_key(&conftest)
-            || is_discoverable_file(system, &conftest, respect_ignore_files, cancellation)?
-        {
-            paths.insert(conftest);
+) -> Result<Vec<Utf8PathBuf>, SourceIndexError> {
+    let mut visited = HashSet::new();
+    let mut conftests = Vec::new();
+    for path in paths {
+        let directories = path
+            .ancestors()
+            .skip(1)
+            .take_while(|directory| directory.starts_with(project_root));
+        for directory in directories {
+            check_cancelled(cancellation)?;
+            // Visiting a directory also visits all of its ancestors.
+            if !visited.insert(directory) {
+                break;
+            }
+
+            let conftest = directory.join("conftest.py");
+            if paths.contains(&conftest) {
+                continue;
+            }
+            if open_sources.contains_key(&conftest)
+                || is_discoverable_file(system, &conftest, respect_ignore_files, cancellation)?
+            {
+                conftests.push(conftest);
+            }
         }
     }
-    Ok(())
+    Ok(conftests)
 }
 
 fn is_discoverable_file(
@@ -547,17 +563,6 @@ fn is_discoverable_file(
         }
     }
     Ok(false)
-}
-
-fn ancestor_paths<'a>(
-    project_root: &'a Utf8Path,
-    path: &'a Utf8Path,
-) -> impl Iterator<Item = Utf8PathBuf> + 'a {
-    path.parent()
-        .into_iter()
-        .flat_map(Utf8Path::ancestors)
-        .filter(move |directory| directory.starts_with(project_root))
-        .map(Utf8Path::to_path_buf)
 }
 
 fn is_python_path(path: &Utf8Path) -> bool {
@@ -1490,6 +1495,48 @@ mod memory_tests {
         let analysis = index.analyze(&path).expect("virtual analysis");
         assert_eq!(analysis.diagnostics, []);
         assert_eq!(index.paths().count(), 3);
+    }
+
+    #[test]
+    fn shared_ancestor_directories_are_listed_once() {
+        let root = root();
+        let unit = root.join("tests/unit");
+        let mut system = MemorySystem::new(root.clone());
+        for directory in [&root, &root.join("tests"), &unit] {
+            system.add_file(&directory.join("conftest.py"), "");
+        }
+        let overlays = ["test_first.py", "test_second.py", "nested/test_third.py"]
+            .map(|name| (unit.join(name), Arc::from("def test_example(): pass\n")));
+        let system = Arc::new(system);
+        let mut input = prepared(MemorySystem::new(root.clone()), BTreeMap::from(overlays))
+            .with_system(Arc::clone(&system) as Arc<dyn System>);
+        input.scope = SourceIndexScope::OpenDocuments;
+
+        let index = input
+            .build(&RequestCancellationToken::default())
+            .expect("virtual index");
+
+        assert_eq!(index.paths().count(), 6);
+        let mut walked = system.walked_roots();
+        walked.sort_unstable();
+        assert_eq!(walked, [root.clone(), root.join("tests"), unit]);
+    }
+
+    #[test]
+    fn ancestor_conftests_exclude_symlinks_and_directories_above_the_project() {
+        let root = root();
+        let path = root.join("tests/test_virtual.py");
+        let mut system = MemorySystem::new(root.clone());
+        system.add_file(&path, "def test_virtual(): pass\n");
+        system.add_symlink(&root.join("conftest.py"));
+        let above = root.parent().expect("project parent").join("conftest.py");
+        system.add_file(&above, "");
+
+        let index = prepared(system, BTreeMap::new())
+            .build(&RequestCancellationToken::default())
+            .expect("virtual index");
+
+        assert_eq!(index.paths().collect::<Vec<_>>(), [path.as_path()]);
     }
 
     #[rstest::rstest]
