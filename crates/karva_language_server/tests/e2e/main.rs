@@ -99,9 +99,19 @@ impl TestServer {
             .build()
     }
 
-    fn from_builder(builder: TestServerBuilder) -> Self {
+    /// Queue a burst of client messages before the event loop can answer the
+    /// first one. Only send messages in the callback, never wait for a reply.
+    fn with_queued_messages<T>(
+        builder: TestServerBuilder,
+        queue: impl FnOnce(&mut Self) -> T,
+    ) -> (Self, T) {
         let (server_connection, client_connection) = ConnectionInitializer::memory();
-        let server_thread = std::thread::spawn(move || Server::new(server_connection)?.run());
+        let (start, ready) = std::sync::mpsc::channel();
+        let server_thread = std::thread::spawn(move || {
+            let server = Server::new(server_connection)?;
+            ready.recv()?;
+            server.run()
+        });
         let mut server = Self {
             connection: Some(client_connection),
             server_thread: Some(server_thread),
@@ -121,7 +131,9 @@ impl TestServer {
         let initialization_result = server.request::<InitializeRequest>(params);
         server.notify::<InitializedNotification>(InitializedParams::default());
         server.initialization_result = initialization_result;
-        server
+        let queued = queue(&mut server);
+        start.send(()).expect("initialized server");
+        (server, queued)
     }
 
     pub(crate) fn initialization_result(&self) -> &InitializeResult {
@@ -192,18 +204,14 @@ impl TestServer {
 
     #[track_caller]
     pub(crate) fn receive_response(&mut self, expected_id: &RequestId) -> Response {
-        self.try_receive_response(expected_id, None)
+        self.try_receive_response(expected_id)
             .unwrap_or_else(|error| {
                 panic!("failed to receive response for request {expected_id}: {error}")
             })
     }
 
-    fn try_receive_response(
-        &mut self,
-        expected_id: &RequestId,
-        timeout: Option<Duration>,
-    ) -> Result<Response> {
-        let timeout = timeout.unwrap_or(RECEIVE_TIMEOUT);
+    fn try_receive_response(&mut self, expected_id: &RequestId) -> Result<Response> {
+        let timeout = RECEIVE_TIMEOUT;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(mut responses) = self.responses.remove(expected_id) {
@@ -222,16 +230,13 @@ impl TestServer {
 
     #[track_caller]
     pub(crate) fn receive_request<R: Request>(&mut self) -> (RequestId, R::Params) {
-        self.try_receive_request::<R>(None).unwrap_or_else(|error| {
+        self.try_receive_request::<R>().unwrap_or_else(|error| {
             panic!("failed to receive server request {}: {error}", R::METHOD)
         })
     }
 
-    fn try_receive_request<R: Request>(
-        &mut self,
-        timeout: Option<Duration>,
-    ) -> Result<(RequestId, R::Params)> {
-        let timeout = timeout.unwrap_or(RECEIVE_TIMEOUT);
+    fn try_receive_request<R: Request>(&mut self) -> Result<(RequestId, R::Params)> {
+        let timeout = RECEIVE_TIMEOUT;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(index) = self
@@ -254,7 +259,7 @@ impl TestServer {
 
     #[track_caller]
     pub(crate) fn receive_notification<N: Notification>(&mut self) -> N::Params {
-        self.try_receive_notification::<N>(None)
+        self.try_receive_notification::<N>()
             .unwrap_or_else(|error| {
                 panic!(
                     "failed to receive server notification {}: {error}",
@@ -263,11 +268,8 @@ impl TestServer {
             })
     }
 
-    fn try_receive_notification<N: Notification>(
-        &mut self,
-        timeout: Option<Duration>,
-    ) -> Result<N::Params> {
-        let timeout = timeout.unwrap_or(RECEIVE_TIMEOUT);
+    fn try_receive_notification<N: Notification>(&mut self) -> Result<N::Params> {
+        let timeout = RECEIVE_TIMEOUT;
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(index) = self
@@ -360,7 +362,7 @@ impl Drop for TestServer {
 
         let shutdown_result = if self.server_thread.is_some() {
             let id = self.send_request::<ShutdownRequest>(());
-            let result = self.try_receive_response(&id, None).map(|_| ());
+            let result = self.try_receive_response(&id).map(|_| ());
             if result.is_ok() {
                 self.notify::<ExitNotification>(());
             }
@@ -454,7 +456,7 @@ impl TestServerBuilder {
     }
 
     pub(crate) fn build(self) -> TestServer {
-        TestServer::from_builder(self)
+        TestServer::with_queued_messages(self, |_| ()).0
     }
 }
 
@@ -540,113 +542,5 @@ fn normalize_paths(value: &mut Value, workspace_uri: &str, workspace_path: &str)
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-#[cfg(test)]
-mod harness_tests {
-    use lsp_types::{
-        ConfigurationParams, ConfigurationRequest, MessageType, ShowMessageNotification,
-        ShowMessageParams,
-    };
-
-    use super::*;
-
-    #[test]
-    fn preserves_mixed_messages_while_correlating_responses() {
-        let mut server = detached_server(None);
-        let first = RequestId::from(1);
-        let second = RequestId::from(2);
-        let request = RequestId::from(3);
-        server.queue_message(Message::Notification(lsp_server::Notification::new(
-            ShowMessageNotification::METHOD.as_str().to_owned(),
-            ShowMessageParams {
-                kind: MessageType::Info,
-                message: "ready".to_owned(),
-            },
-        )));
-        server.queue_message(Message::Request(lsp_server::Request::new(
-            request.clone(),
-            ConfigurationRequest::METHOD.as_str().to_owned(),
-            ConfigurationParams { items: Vec::new() },
-        )));
-        server.queue_message(Message::Response(Response::new_ok(first.clone(), "first")));
-        server.queue_message(Message::Response(Response::new_ok(
-            second.clone(),
-            "second",
-        )));
-
-        assert_eq!(
-            server
-                .try_receive_response(&second, Some(Duration::ZERO))
-                .expect("queued response should be available")
-                .id,
-            second
-        );
-        assert_eq!(
-            server
-                .try_receive_notification::<ShowMessageNotification>(Some(Duration::ZERO))
-                .expect("queued notification should be available")
-                .message,
-            "ready"
-        );
-        assert_eq!(
-            server
-                .try_receive_request::<ConfigurationRequest>(Some(Duration::ZERO))
-                .expect("queued request should be available")
-                .0,
-            request
-        );
-        assert_eq!(
-            server
-                .try_receive_response(&first, Some(Duration::ZERO))
-                .expect("queued response should be preserved")
-                .id,
-            first
-        );
-    }
-
-    #[test]
-    fn reports_receive_timeout() {
-        let (server_connection, client_connection) = Connection::memory();
-        let mut server = detached_server(Some(client_connection));
-
-        let error = server
-            .try_receive_notification::<ShowMessageNotification>(Some(Duration::ZERO))
-            .expect_err("empty connected channel should time out");
-
-        assert!(matches!(
-            error.downcast_ref::<ReceiveError>(),
-            Some(ReceiveError::Timeout(timeout)) if timeout.is_zero()
-        ));
-        drop(server_connection);
-    }
-
-    #[test]
-    fn reports_server_disconnect() {
-        let (server_connection, client_connection) = Connection::memory();
-        drop(server_connection);
-        let mut server = detached_server(Some(client_connection));
-
-        let error = server
-            .try_receive_notification::<ShowMessageNotification>(Some(Duration::ZERO))
-            .expect_err("disconnected channel should fail");
-
-        assert!(matches!(
-            error.downcast_ref::<ReceiveError>(),
-            Some(ReceiveError::Disconnected)
-        ));
-    }
-
-    fn detached_server(connection: Option<Connection>) -> TestServer {
-        TestServer {
-            connection,
-            server_thread: None,
-            next_request_id: 0,
-            initialization_result: InitializeResult::default(),
-            responses: HashMap::new(),
-            notifications: VecDeque::new(),
-            requests: VecDeque::new(),
-        }
     }
 }

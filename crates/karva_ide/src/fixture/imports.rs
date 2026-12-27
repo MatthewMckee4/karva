@@ -45,12 +45,12 @@ pub(super) fn provider_with_imports(
     // `parse_provider` already accounts for dynamic local fixture names. Imports are classified
     // individually below rather than turning every external import into a provider barrier.
     let expose_imports = try_import_fixtures || module.module_type == ModuleType::Configuration;
-    provider.unknown = super::has_unknown_fixture_decorator(module)
+    provider.unknown = super::has_unknown_fixture_decorator(module, &provider.bindings)
         || module.fixture_function_defs.iter().any(|function| {
             let parsed = super::parse_fixture(
                 function,
                 module.path.path(),
-                &DecoratorBindings::before(&module.module_body, function.range.start()),
+                provider.bindings.before(function.range.start()),
                 &module.source_text,
             );
             !parsed.public_name_known
@@ -465,10 +465,12 @@ fn exported_names(
 /// Other assignments and conditional definitions stay unknown without executing Python.
 fn exports(module: &CollectedModule) -> Exports<'_> {
     let mut exports = BTreeMap::new();
+    let mut bindings = DecoratorBindings::default();
+    let mut applied = 0;
     let mut wildcards = Vec::new();
     let mut all = ExportNames::Default;
     let mut unknown = false;
-    for statement in &module.module_body {
+    for (index, statement) in module.module_body.iter().enumerate() {
         match statement {
             Stmt::FunctionDef(function) => {
                 exports.insert(function.name.to_string(), Export::Function(function));
@@ -493,6 +495,12 @@ fn exports(module: &CollectedModule) -> Exports<'_> {
                 }
             }
             Stmt::ImportFrom(import) => {
+                // Only imports read bindings, so statements after the last one stay unapplied.
+                for unapplied in &module.module_body[applied..=index] {
+                    bindings.update(unapplied);
+                }
+                applied = index + 1;
+
                 for alias in &import.names {
                     if alias.name.as_str() == "*" {
                         wildcards.push(import);
@@ -505,12 +513,7 @@ fn exports(module: &CollectedModule) -> Exports<'_> {
                             all = ExportNames::Unknown;
                             exports.insert(name.to_string(), Export::Import(import, alias));
                         } else {
-                            let mut bindings = DecoratorBindings::before(
-                                &module.module_body,
-                                statement.range().start(),
-                            );
-                            bindings.update(statement);
-                            let known = bindings.get(name.as_str());
+                            let known = bindings.latest().get(name.as_str());
                             if known_nonfixture_import(import, known) {
                                 exports.insert(name.to_string(), Export::NonFixture);
                             } else {

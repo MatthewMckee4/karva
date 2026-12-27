@@ -1502,7 +1502,6 @@ version = "0.0.0"
 dependencies = [
  "camino",
  "indoc",
- "insta",
  "pyo3",
  "rstest",
  "ruff_source_file",

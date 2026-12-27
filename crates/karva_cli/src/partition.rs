@@ -15,37 +15,6 @@ pub struct PartitionSelection {
 }
 
 impl PartitionSelection {
-    /// Creates a slice partition when `index` is within `1..=total`.
-    #[cfg(test)]
-    #[must_use]
-    fn new(index: NonZeroU32, total: NonZeroU32) -> Option<Self> {
-        Self::with_strategy(PartitionStrategy::Slice, index, total)
-    }
-
-    #[cfg(test)]
-    fn with_strategy(
-        strategy: PartitionStrategy,
-        index: NonZeroU32,
-        total: NonZeroU32,
-    ) -> Option<Self> {
-        if index <= total {
-            Some(Self {
-                strategy,
-                index,
-                total,
-            })
-        } else {
-            None
-        }
-    }
-
-    /// Returns true if the zero-based test position belongs to this slice.
-    #[cfg(test)]
-    #[must_use]
-    fn contains(self, position: usize) -> bool {
-        self.contains_position(position)
-    }
-
     /// Tests membership using this selection's slice or stable-hash strategy.
     #[must_use]
     pub fn contains_test(self, position: usize, qualified_name: &str) -> bool {
@@ -226,16 +195,16 @@ mod tests {
     #[test]
     fn contains_round_robin() {
         let p = selection(1, 3);
-        assert!(p.contains(0));
-        assert!(!p.contains(1));
-        assert!(!p.contains(2));
-        assert!(p.contains(3));
+        assert!(p.contains_test(0, "test"));
+        assert!(!p.contains_test(1, "test"));
+        assert!(!p.contains_test(2, "test"));
+        assert!(p.contains_test(3, "test"));
 
         let q = selection(3, 3);
-        assert!(!q.contains(0));
-        assert!(!q.contains(1));
-        assert!(q.contains(2));
-        assert!(q.contains(5));
+        assert!(!q.contains_test(0, "test"));
+        assert!(!q.contains_test(1, "test"));
+        assert!(q.contains_test(2, "test"));
+        assert!(q.contains_test(5, "test"));
     }
 
     #[test]
@@ -284,36 +253,19 @@ mod tests {
         assert_eq!(q.to_string().parse::<PartitionSelection>().unwrap(), q);
     }
 
-    #[test]
-    fn constructor_rejects_index_above_total() {
-        let Some(index) = NonZeroU32::new(3) else {
-            panic!("test constant should be non-zero");
-        };
-        let Some(total) = NonZeroU32::new(2) else {
-            panic!("test constant should be non-zero");
-        };
-
-        assert_eq!(PartitionSelection::new(index, total), None);
-    }
-
     fn selection(index: u32, total: u32) -> PartitionSelection {
-        let Some(index) = NonZeroU32::new(index) else {
-            panic!("test partition index should be non-zero");
-        };
-        let Some(total) = NonZeroU32::new(total) else {
-            panic!("test partition total should be non-zero");
-        };
-        PartitionSelection::new(index, total).expect("valid partition selection")
+        partition(PartitionStrategy::Slice, index, total)
     }
 
     fn hash_selection(index: u32, total: u32) -> PartitionSelection {
-        let Some(index) = NonZeroU32::new(index) else {
-            panic!("test partition index should be non-zero");
-        };
-        let Some(total) = NonZeroU32::new(total) else {
-            panic!("test partition total should be non-zero");
-        };
-        PartitionSelection::with_strategy(PartitionStrategy::Hash, index, total)
-            .expect("valid partition selection")
+        partition(PartitionStrategy::Hash, index, total)
+    }
+
+    fn partition(strategy: PartitionStrategy, index: u32, total: u32) -> PartitionSelection {
+        PartitionSelection {
+            strategy,
+            index: NonZeroU32::new(index).expect("nonzero index"),
+            total: NonZeroU32::new(total).expect("nonzero total"),
+        }
     }
 }

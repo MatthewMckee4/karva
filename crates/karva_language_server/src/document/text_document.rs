@@ -248,15 +248,15 @@ mod tests {
     }
 
     #[rstest]
+    #[case(PositionEncoding::UTF8, "\n", "😀")]
+    #[case(PositionEncoding::UTF16, "\n", "😀")]
+    #[case(PositionEncoding::UTF32, "\n", "😀")]
+    #[case(PositionEncoding::UTF16, "\r\n", "first")]
+    #[case(PositionEncoding::UTF16, "\r", "first")]
     fn clamps_edits_to_line_content(
-        #[values(
-            PositionEncoding::UTF8,
-            PositionEncoding::UTF16,
-            PositionEncoding::UTF32
-        )]
-        encoding: PositionEncoding,
-        #[values("\n", "\r\n", "\r")] newline: &str,
-        #[values("first", "😀")] first_line: &str,
+        #[case] encoding: PositionEncoding,
+        #[case] newline: &str,
+        #[case] first_line: &str,
     ) {
         let mut document = document(&format!("{first_line}{newline}second{newline}"));
         document

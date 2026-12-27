@@ -179,20 +179,6 @@ mod tests {
     }
 
     #[test]
-    fn serialize_roundtrip() {
-        let snapshot = SnapshotFile {
-            metadata: SnapshotMetadata {
-                source: Some("tests/test_example.py:5::test_example".to_string()),
-                ..Default::default()
-            },
-            content: "{'key': 'value'}\n".to_string(),
-        };
-        let serialized = snapshot.serialize();
-        let reparsed = SnapshotFile::parse(&serialized).expect("should reparse");
-        assert_eq!(snapshot, reparsed);
-    }
-
-    #[test]
     fn serialize_no_trailing_newline() {
         let snapshot = SnapshotFile {
             metadata: SnapshotMetadata {

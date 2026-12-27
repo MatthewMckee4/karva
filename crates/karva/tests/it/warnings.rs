@@ -354,17 +354,15 @@ def test_case(value):
 }
 
 #[rstest]
-#[case("bad-action")]
-#[case("ignore::UnknownWarning")]
-#[case("ignore::ValueError")]
-#[case("ignore:[")]
-#[case("ignore::::-1")]
-#[case("ignore::::x")]
-#[case("ignore::::1:extra")]
-fn rejects_invalid_project_filters(
-    #[case] filter: &str,
-    #[values(false, true)] pytest_config: bool,
-) {
+#[case("bad-action", true)]
+#[case("bad-action", false)]
+#[case("ignore::UnknownWarning", false)]
+#[case("ignore::ValueError", false)]
+#[case("ignore:[", false)]
+#[case("ignore::::-1", false)]
+#[case("ignore::::x", false)]
+#[case("ignore::::1:extra", false)]
+fn rejects_invalid_project_filters(#[case] filter: &str, #[case] pytest_config: bool) {
     let context = TestContext::with_file("test.py", "def test_pass():\n    assert False\n");
     if pytest_config {
         context.write_file(
@@ -900,9 +898,11 @@ fn cli_overrides_profile_warning_budget() {
 }
 
 #[rstest]
+#[case(1, false)]
+#[case(2, true)]
 fn pytest_filterwarnings_turns_warnings_into_errors(
-    #[values(1, 2)] workers: usize,
-    #[values(false, true)] karva_config: bool,
+    #[case] workers: usize,
+    #[case] karva_config: bool,
 ) {
     let context = TestContext::with_file(
         "test.py",

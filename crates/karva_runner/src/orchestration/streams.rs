@@ -110,18 +110,12 @@ fn forward_worker_stdout(stdout: ChildStdout, enabled: &AtomicBool) -> std::io::
             return Ok(());
         }
 
-        // Batch complete lines already buffered from the pipe. Retaining a
-        // partial final line prevents output from different workers interleaving.
-        loop {
-            let complete_bytes = {
-                let buffered = reader.fill_buf()?;
-                let Some(last_newline) = buffered.iter().rposition(|byte| *byte == b'\n') else {
-                    break;
-                };
-                line.extend_from_slice(&buffered[..=last_newline]);
-                last_newline + 1
-            };
-            reader.consume(complete_bytes);
+        // Batch only bytes already in memory. Refilling an empty buffer here
+        // would stall a complete result until the next line or worker exit.
+        let buffered = reader.buffer();
+        if let Some(last_newline) = buffered.iter().rposition(|byte| *byte == b'\n') {
+            line.extend_from_slice(&buffered[..=last_newline]);
+            reader.consume(last_newline + 1);
         }
 
         if !enabled.load(Ordering::Relaxed) {

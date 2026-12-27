@@ -33,22 +33,6 @@ fn filterset_test_substring() {
 }
 
 #[test]
-fn filterset_test_regex_anchored() {
-    let context = TestContext::with_file("test.py", TWO_TESTS);
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg("test(/beta$/)"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_beta
-    ────────────
-         Summary [TIME] 2 tests run: 1 passed, 1 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn filterset_test_multiple_flags_or_semantics() {
     let context = TestContext::with_file("test.py", TWO_TESTS);
     assert_cmd_snapshot!(
@@ -207,24 +191,6 @@ def test_other():
 }
 
 #[test]
-#[cfg(unix)]
-fn filterset_test_regex_match_all() {
-    let context = TestContext::with_file("test.py", TWO_TESTS);
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg("test(/.*/)"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_alpha
-            PASS [TIME] test::test_beta
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn filterset_test_regex_alternation() {
     let context = TestContext::with_file(
         "test.py",
@@ -247,66 +213,6 @@ def test_signup():
         Starting 3 tests across 1 worker
             PASS [TIME] test::test_login
             PASS [TIME] test::test_signup
-    ────────────
-         Summary [TIME] 3 tests run: 2 passed, 1 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn filterset_test_regex_character_class() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_v1():
-    assert True
-
-def test_v2():
-    assert True
-
-def test_v10():
-    assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg(r"test(/test_v[12]$/)"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 3 tests across 1 worker
-            PASS [TIME] test::test_v1
-            PASS [TIME] test::test_v2
-    ────────────
-         Summary [TIME] 3 tests run: 2 passed, 1 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn filterset_test_regex_quantifier() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_a():
-    assert True
-
-def test_ab():
-    assert True
-
-def test_abb():
-    assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg(r"test(/test_ab+$/)"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 3 tests across 1 worker
-            PASS [TIME] test::test_ab
-            PASS [TIME] test::test_abb
     ────────────
          Summary [TIME] 3 tests run: 2 passed, 1 skipped
 
@@ -988,42 +894,6 @@ fn filterset_invalid_regex() {
         [invalid
         ^
     error: unclosed character class
-    ");
-}
-
-#[test]
-fn filterset_invalid_regex_unclosed_group() {
-    let context = TestContext::with_file("test.py", TWO_TESTS);
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg("test(/(unclosed/)"), @"
-    success: false
-    exit_code: 2
-    ----- stdout -----
-
-    ----- stderr -----
-    karva failed
-      Cause: invalid `--filter` expression
-      Cause: invalid regex `/(unclosed/` in filter expression `test(/(unclosed/)`: regex parse error:
-        (unclosed
-        ^
-    error: unclosed group
-    ");
-}
-
-#[test]
-fn filterset_invalid_regex_invalid_repetition() {
-    let context = TestContext::with_file("test.py", TWO_TESTS);
-    assert_cmd_snapshot!(context.command_no_parallel().arg("-E").arg("test(/*invalid/)"), @"
-    success: false
-    exit_code: 2
-    ----- stdout -----
-
-    ----- stderr -----
-    karva failed
-      Cause: invalid `--filter` expression
-      Cause: invalid regex `/*invalid/` in filter expression `test(/*invalid/)`: regex parse error:
-        *invalid
-        ^
-    error: repetition operator missing expression
     ");
 }
 

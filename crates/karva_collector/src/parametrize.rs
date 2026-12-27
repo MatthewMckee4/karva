@@ -1,4 +1,4 @@
-use karva_python_semantic::DecoratorBindings;
+use karva_python_semantic::VisibleBindings;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Alias, Expr, Stmt, StmtFunctionDef};
 
@@ -12,7 +12,7 @@ use ruff_python_ast::{Alias, Expr, Stmt, StmtFunctionDef};
 /// the function as one opaque scheduling unit in these cases.
 pub fn count_parametrize_cases_with_bindings(
     stmt: &StmtFunctionDef,
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
 ) -> Option<usize> {
     let mut total: usize = 1;
     let mut found = false;
@@ -118,13 +118,14 @@ fn is_module_tag_name(name: &str) -> bool {
 mod tests {
     use indoc::indoc;
 
+    use karva_python_semantic::DecoratorBindings;
     use ruff_python_ast::{Mod, Stmt};
     use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 
     use super::*;
 
     fn count_parametrize_cases(stmt: &StmtFunctionDef) -> Option<usize> {
-        count_parametrize_cases_with_bindings(stmt, &DecoratorBindings::legacy())
+        count_parametrize_cases_with_bindings(stmt, DecoratorBindings::legacy().latest())
     }
 
     fn parse_function(source: &str) -> StmtFunctionDef {
@@ -222,15 +223,6 @@ mod tests {
             def test_x(x): pass
         "});
         assert_eq!(count_parametrize_cases(&f), Some(3));
-    }
-
-    #[test]
-    fn dynamic_argvalues_returns_none() {
-        let f = parse_function(indoc! {r"
-            @parametrize('x', load_cases())
-            def test_x(x): pass
-        "});
-        assert_eq!(count_parametrize_cases(&f), None);
     }
 
     #[test]

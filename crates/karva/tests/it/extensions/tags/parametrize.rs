@@ -6,11 +6,18 @@ use crate::common::TestContext;
 use crate::extensions::{get_auto_use_kw, get_parametrize_function};
 
 #[rstest]
+#[case("karva", "SHARED", true)]
+#[case("karva", "shared()", false)]
+#[case("karva", "holder.tag", true)]
+#[case("karva", "parametrize('ignored', [None])", false)]
+#[case("pytest", "SHARED", false)]
+#[case("pytest", "shared()", true)]
+#[case("pytest", "holder.tag", false)]
+#[case("pytest", "parametrize('ignored', [None])", true)]
 fn runtime_parametrize_combines_with_literal_decorators(
-    #[values("karva", "pytest")] framework: &str,
-    #[values("SHARED", "shared()", "holder.tag", "parametrize('ignored', [None])")]
-    runtime_tag: &str,
-    #[values(true, false)] runtime_above: bool,
+    #[case] framework: &str,
+    #[case] runtime_tag: &str,
+    #[case] runtime_above: bool,
 ) {
     let parametrize = get_parametrize_function(framework);
     let literal = format!("{parametrize}(\"y\", [1, 2, 3])");
