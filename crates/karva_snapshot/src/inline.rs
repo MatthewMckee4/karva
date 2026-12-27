@@ -26,18 +26,16 @@ pub fn dedent(raw: &str) -> String {
     let min_indent = lines
         .iter()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
+        .map(|line| line.chars().take_while(|char| char.is_whitespace()).count())
         .min()
         .unwrap_or(0);
 
     let dedented: Vec<&str> = lines
         .iter()
         .map(|line| {
-            if line.len() >= min_indent {
-                &line[min_indent..]
-            } else {
-                line.trim()
-            }
+            line.char_indices()
+                .nth(min_indent)
+                .map_or("", |(offset, _)| &line[offset..])
         })
         .collect();
 
@@ -104,23 +102,18 @@ fn find_inline_argument(
     line_number: u32,
     function_name: Option<&str>,
 ) -> Option<InlineLocation> {
-    let lines: Vec<&str> = source.lines().collect();
     let start_line_idx = (line_number as usize).checked_sub(1)?;
 
-    if start_line_idx >= lines.len() {
-        return None;
-    }
-
     // Compute the byte offset of the start of start_line_idx
-    let mut line_byte_offset = 0;
-    for line in &lines[..start_line_idx] {
-        line_byte_offset += line.len() + 1; // +1 for newline
-    }
+    let line_byte_offset = source
+        .split_inclusive('\n')
+        .take(start_line_idx)
+        .map(str::len)
+        .sum();
 
     let mut search_offset = line_byte_offset;
     loop {
-        let (call_pos, call_pattern) = find_snapshot_call(&source[search_offset..])?;
-        let abs_call_start = search_offset + call_pos;
+        let (abs_call_start, call_pattern) = find_snapshot_call(source, search_offset)?;
         let abs_open_paren = abs_call_start + call_pattern.len() - 1;
 
         // Derive indent from the actual line containing the call, not the
@@ -205,14 +198,42 @@ const SNAPSHOT_CALL_PATTERNS: &[&str] = &[
     "assert_cmd_snapshot(",
 ];
 
-/// Find the first snapshot assertion call in the given source slice.
+/// Find the first snapshot assertion call at or after `start` in the source.
 ///
 /// Returns `(position, pattern)` of the earliest match.
-fn find_snapshot_call(source: &str) -> Option<(usize, &'static str)> {
-    SNAPSHOT_CALL_PATTERNS
-        .iter()
-        .filter_map(|pattern| source.find(pattern).map(|pos| (pos, *pattern)))
-        .min_by_key(|(pos, _)| *pos)
+fn find_snapshot_call(source: &str, start: usize) -> Option<(usize, &'static str)> {
+    let bytes = source.as_bytes();
+    let mut i = 0;
+
+    while i < source.len() {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                i = skip_string_literal(source, i, bytes[i])?;
+                continue;
+            }
+            b'#' => {
+                while i < source.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            _ if i >= start => {
+                let preceded_by_identifier =
+                    i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                if !preceded_by_identifier
+                    && let Some(pattern) = SNAPSHOT_CALL_PATTERNS
+                        .iter()
+                        .find(|pattern| bytes[i..].starts_with(pattern.as_bytes()))
+                {
+                    return Some((i, *pattern));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    None
 }
 
 /// Skip past a string literal starting at position `i` (which must point at a quote character).
@@ -281,7 +302,7 @@ fn find_keyword_in_call(source: &str, start: usize, end: usize, keyword: &str) -
                 }
             }
             _ => {
-                if source[i..].starts_with(keyword) {
+                if bytes[i..].starts_with(keyword.as_bytes()) {
                     return Some(i);
                 }
                 i += 1;
@@ -330,7 +351,7 @@ fn find_triple_quote_end(source: &str, start: usize, quote: &str) -> Option<usiz
             i += 2; // skip escaped character
             continue;
         }
-        if source[i..].starts_with(quote) {
+        if bytes[i..].starts_with(quote.as_bytes()) {
             return Some(i);
         }
         i += 1;
@@ -571,6 +592,39 @@ mod tests {
         let source = "    karva.assert_snapshot('inline=bad', inline=\"good\")\n";
         let loc = find_inline_argument(source, 1, None).expect("should find");
         insta::assert_snapshot!(&source[loc.start..loc.end], @r#""good""#);
+    }
+
+    #[test]
+    fn find_inline_skips_comments_and_strings_before_call() {
+        let source = indoc! {r#"
+            # karva.assert_snapshot('comment', inline="wrong")
+            text = 'karva.assert_snapshot("string", inline="wrong")'
+            karva.assert_snapshot('real', inline="right")
+        "#};
+        let loc = find_inline_argument(source, 1, None).expect("should find");
+        insta::assert_snapshot!(&source[loc.start..loc.end], @r#""right""#);
+    }
+
+    #[test]
+    fn find_inline_ignores_snapshot_name_suffixes() {
+        let source = indoc! {r#"
+            myassert_snapshot('fake', inline="wrong")
+            karva.assert_snapshot('real', inline="right")
+        "#};
+        let loc = find_inline_argument(source, 1, None).expect("should find");
+        assert_eq!(&source[loc.start..loc.end], "\"right\"");
+    }
+
+    #[test]
+    fn find_inline_handles_crlf_source() {
+        let source = "\r\n\r\ndef test_snapshot():\r\n    # 界\r\n    karva.assert_snapshot('real', inline=\"right\")\r\n";
+        let loc = find_inline_argument(source, 5, Some("test_snapshot")).expect("should find");
+        assert_eq!(&source[loc.start..loc.end], "\"right\"");
+    }
+
+    #[test]
+    fn dedent_handles_unicode_indentation() {
+        assert_eq!(dedent(" one\n\u{3000}two"), "one\ntwo");
     }
 
     #[test]
