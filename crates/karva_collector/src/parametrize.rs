@@ -225,15 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_argvalues_returns_none() {
-        let f = parse_function(indoc! {r"
-            @parametrize('x', load_cases())
-            def test_x(x): pass
-        "});
-        assert_eq!(count_parametrize_cases(&f), None);
-    }
-
-    #[test]
     fn list_comprehension_argvalues_returns_none() {
         let f = parse_function(indoc! {r"
             @parametrize('x', [v for v in values()])

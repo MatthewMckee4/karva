@@ -166,7 +166,7 @@ def test_hello():
 }
 
 #[test]
-fn test_accept_json_then_add_role_fails() {
+fn test_accept_json_then_add_role_then_accept_again() {
     let context = TestContext::with_file(
         "test.py",
         r#"
@@ -235,112 +235,6 @@ def test_user_data():
       ]
     }
     "#);
-
-    context.write_file(
-        "test.py",
-        r#"
-import karva
-
-def get_user_data():
-    return {"id": 1, "name": "Alice", "roles": ["admin", "user", "hr"]}
-
-def test_user_data():
-    result = get_user_data()
-    karva.assert_json_snapshot(result)
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            FAIL [TIME] test::test_user_data
-
-    failures:
-
-    test::test_user_data:
-
-    error[test-failure]: Test `test_user_data` failed
-     --> test.py:7:5
-      |
-    7 | def test_user_data():
-      |     ^^^^^^^^^^^^^^
-    info: Test failed here
-     --> test.py:9:5
-      |
-    9 |     karva.assert_json_snapshot(result)
-      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    info: Snapshot mismatch for 'test_user_data'.
-      --> snapshots/test__test_user_data.snap:9:11
-       |
-     9 ~     "user",
-    10 +     "hr"
-       |
-    info: Run `karva snapshot accept` to accept, or re-run with `--snapshot-update`.
-
-    ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    "#);
-}
-
-#[test]
-fn test_accept_json_then_add_role_then_accept_again() {
-    let context = TestContext::with_file(
-        "test.py",
-        r#"
-import karva
-
-def get_user_data():
-    return {"id": 1, "name": "Alice", "roles": ["admin", "user"]}
-
-def test_user_data():
-    result = get_user_data()
-    karva.assert_json_snapshot(result)
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel(), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            FAIL [TIME] test::test_user_data
-
-    failures:
-
-    test::test_user_data:
-
-    error[test-failure]: Test `test_user_data` failed
-     --> test.py:7:5
-      |
-    7 | def test_user_data():
-      |     ^^^^^^^^^^^^^^
-    info: Test failed here
-     --> test.py:9:5
-      |
-    9 |     karva.assert_json_snapshot(result)
-      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    info: New snapshot for 'test_user_data' in snapshots/test__test_user_data.snap.new.
-    info: Run `karva snapshot accept` to accept, or re-run with `--snapshot-update`.
-
-    ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
-    assert_cmd_snapshot!(context.snapshot("accept"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    Accepted: <temp_dir>/snapshots/test__test_user_data.snap.new
-
-    1 snapshot(s) accepted.
-
-    ----- stderr -----
-    ");
 
     context.write_file(
         "test.py",

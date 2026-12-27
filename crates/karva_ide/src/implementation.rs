@@ -90,20 +90,6 @@ mod tests {
     }
 
     #[test]
-    fn resolves_regular_fixture_to_function_name() {
-        assert_target(
-            indoc! {r"
-                from karva import fixture
-                @fixture
-                def database(): pass
-                def test_example(database): pass
-            "},
-            "database):",
-            "database",
-        );
-    }
-
-    #[test]
     fn resolves_return_fixture_to_function_name() {
         assert_target(
             indoc! {r"

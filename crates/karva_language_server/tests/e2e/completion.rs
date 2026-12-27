@@ -270,14 +270,22 @@ fn refreshes_disk_sources_without_dynamic_file_watching() {
 #[test]
 fn cancels_a_background_completion_once() {
     let workspace = Workspace::new();
-    let mut server = TestServer::with_workspace(ClientCapabilities::default(), workspace.folder());
     let uri = workspace.uri("test_example.py");
-    open(&mut server, uri.clone(), "def test_example(tmp): pass\n");
+    let (mut server, request_id) = TestServer::with_queued_messages(
+        super::TestServerBuilder::new().with_workspace(workspace.folder()),
+        |server| {
+            queue_open(server, uri.clone(), "def test_example(tmp): pass\n");
 
-    let request_id = server
-        .send_request::<CompletionRequest>(completion_params(uri.clone(), Position::new(0, 20)));
-    server.cancel(&request_id);
+            let request_id = server.send_request::<CompletionRequest>(completion_params(
+                uri.clone(),
+                Position::new(0, 20),
+            ));
+            server.cancel(&request_id);
+            request_id
+        },
+    );
     let response = server.receive_response(&request_id);
+    server.receive_notification::<PublishDiagnosticsNotification>();
 
     let error = response
         .response_result
@@ -292,25 +300,32 @@ fn cancels_a_background_completion_once() {
 #[test]
 fn rejects_completion_from_a_stale_document_version() {
     let workspace = Workspace::new();
-    let mut server = TestServer::with_workspace(ClientCapabilities::default(), workspace.folder());
     let uri = workspace.uri("test_example.py");
-    open(&mut server, uri.clone(), "def test_example(tmp): pass\n");
+    let (mut server, request_id) = TestServer::with_queued_messages(
+        super::TestServerBuilder::new().with_workspace(workspace.folder()),
+        |server| {
+            queue_open(server, uri.clone(), "def test_example(tmp): pass\n");
 
-    let request_id = server
-        .send_request::<CompletionRequest>(completion_params(uri.clone(), Position::new(0, 20)));
-    server.notify::<DidChangeTextDocumentNotification>(DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier {
-            text_document_identifier: TextDocumentIdentifier::new(uri.clone()),
-            version: 2,
-        },
-        content_changes: vec![
-            TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
-                TextDocumentContentChangeWholeDocument {
-                    text: "def test_example(cap): pass\n".to_owned(),
+            let request_id = server.send_request::<CompletionRequest>(completion_params(
+                uri.clone(),
+                Position::new(0, 20),
+            ));
+            server.notify::<DidChangeTextDocumentNotification>(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    text_document_identifier: TextDocumentIdentifier::new(uri.clone()),
+                    version: 2,
                 },
-            ),
-        ],
-    });
+                content_changes: vec![
+                    TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
+                        TextDocumentContentChangeWholeDocument {
+                            text: "def test_example(cap): pass\n".to_owned(),
+                        },
+                    ),
+                ],
+            });
+            request_id
+        },
+    );
     let response = server.receive_response(&request_id);
     server.receive_notification::<PublishDiagnosticsNotification>();
 
@@ -325,6 +340,11 @@ fn rejects_completion_from_a_stale_document_version() {
 }
 
 fn open(server: &mut TestServer, uri: Uri, source: &str) {
+    queue_open(server, uri, source);
+    server.receive_notification::<PublishDiagnosticsNotification>();
+}
+
+fn queue_open(server: &TestServer, uri: Uri, source: &str) {
     server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri,
@@ -333,7 +353,6 @@ fn open(server: &mut TestServer, uri: Uri, source: &str) {
             text: source.to_owned(),
         },
     });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn completion_params(uri: Uri, position: Position) -> CompletionParams {
