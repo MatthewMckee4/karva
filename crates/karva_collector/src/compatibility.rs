@@ -1,12 +1,13 @@
 //! Static checks for pytest features that Karva does not yet support.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
+use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange};
 
 /// One source-level compatibility finding.
@@ -34,7 +35,7 @@ pub fn check_pytest_file(
     source: &str,
     python_version: PythonVersion,
 ) -> Vec<CompatibilityFinding> {
-    let lines = LineIndex::new(source);
+    let lines = LineIndex::from_source_text(source);
     let parsed = parse_unchecked(
         source,
         ParseOptions::from(Mode::Module).with_target_version(python_version),
@@ -42,7 +43,6 @@ pub fn check_pytest_file(
     if let Some(error) = parsed.errors().first() {
         return vec![finding(
             path,
-            source,
             "pytest-compatibility-syntax",
             error.range(),
             format!("Karva could not parse this file: {error}"),
@@ -55,49 +55,54 @@ pub fn check_pytest_file(
     };
 
     let mut findings = BTreeSet::new();
-    for statement in module.into_suite() {
-        inspect_statement(path, source, &lines, &statement, &mut findings);
+    let mut bindings = DecoratorBindings::default();
+    for statement in module.suite() {
+        inspect_statement(path, &bindings, &lines, statement, &mut findings);
+        bindings.update(statement);
     }
     findings.into_iter().collect()
 }
 
 fn inspect_statement(
     path: &Utf8Path,
-    source: &str,
+    bindings: &DecoratorBindings,
     lines: &LineIndex,
     statement: &Stmt,
     findings: &mut BTreeSet<CompatibilityFinding>,
 ) {
     match statement {
         Stmt::ClassDef(class) if class.name.starts_with("Test") && !is_disabled_class(class) => {
-            let methods = class.body.iter().filter_map(|member| match member {
-                Stmt::FunctionDef(function) if function.name.starts_with("test") => Some(function),
-                _ => None,
-            });
-            for method in methods {
-                findings.insert(finding(
-                    path,
-                    source,
-                    "pytest-test-class",
-                    method.range(),
-                    format!(
-                        "Karva does not yet collect `{}` inside test class `{}`.",
-                        method.name, class.name
-                    ),
-                    "Move the test to module scope, or wait for class support.",
-                    lines,
-                ));
+            let mut local = bindings.clone();
+            for member in &class.body {
+                if let Stmt::FunctionDef(method) = member {
+                    inspect_statement(path, &local, lines, member, findings);
+                    if method.name.starts_with("test") {
+                        findings.insert(finding(
+                            path,
+                            "pytest-test-class",
+                            method.range(),
+                            format!(
+                                "Karva does not yet collect `{}` inside test class `{}`.",
+                                method.name, class.name
+                            ),
+                            "Move this method to a module-level function or run it with pytest.",
+                            lines,
+                        ));
+                    }
+                }
+                local.update(member);
             }
         }
         Stmt::FunctionDef(function)
-            if has_parameter(function, "request") && is_test_or_fixture(function) =>
+            if has_parameter(function, "request")
+                && (function.name.starts_with("test")
+                    || is_fixture_function_with_bindings(function, bindings)) =>
         {
-            let mut visitor = RequestVisitor::new(path, source, lines, findings);
+            let mut visitor = RequestVisitor::new(path, lines, findings);
             visitor.visit_body(&function.body);
             if !visitor.saw_attribute {
                 findings.insert(finding(
                     path,
-                    source,
                     "pytest-request-fixture",
                     function.range(),
                     format!(
@@ -112,7 +117,6 @@ fn inspect_statement(
         Stmt::Assign(assign) if assign.targets.iter().any(is_pytest_plugins) => {
             findings.insert(finding(
                 path,
-                source,
                 "pytest-plugin",
                 assign.range(),
                 "This file declares pytest plugins, which Karva does not load.",
@@ -123,7 +127,6 @@ fn inspect_statement(
         Stmt::FunctionDef(function) if function.name.starts_with("pytest_") => {
             findings.insert(finding(
                 path,
-                source,
                 "pytest-hook",
                 function.range(),
                 format!("Karva does not run pytest hook `{}`.", function.name),
@@ -134,12 +137,12 @@ fn inspect_statement(
         _ => {}
     }
 
-    inspect_parametrize(path, source, lines, statement, findings);
+    inspect_parametrize(path, bindings, lines, statement, findings);
 }
 
 fn inspect_parametrize(
     path: &Utf8Path,
-    source: &str,
+    bindings: &DecoratorBindings,
     lines: &LineIndex,
     statement: &Stmt,
     findings: &mut BTreeSet<CompatibilityFinding>,
@@ -151,7 +154,7 @@ fn inspect_parametrize(
         let Expr::Call(call) = &decorator.expression else {
             continue;
         };
-        if !is_parametrize(&call.func) {
+        if !bindings.is_parametrize(&decorator.expression) {
             continue;
         }
         let indirect = call
@@ -163,28 +166,26 @@ fn inspect_parametrize(
                     .then_some(&keyword.value)
             })
             .or_else(|| call.arguments.args.get(2));
-        if indirect.is_some_and(indirect_value_is_nonempty) {
+        if let Some(value) = indirect
+            && indirect_value_is_nonempty(value)
+        {
+            let message = match value {
+                Expr::BooleanLiteral(_) | Expr::List(_) | Expr::Tuple(_) => {
+                    "Indirect pytest parametrization is not supported by Karva."
+                }
+                _ => {
+                    "Karva cannot determine whether this indirect argument enables fixture parameters."
+                }
+            };
             findings.insert(finding(
                 path,
-                source,
                 "pytest-indirect-parametrize",
                 call.range(),
-                "Indirect pytest parametrization is not supported by Karva.",
+                message,
                 "Use direct parameters or run this suite with pytest.",
                 lines,
             ));
         }
-    }
-}
-
-fn is_parametrize(expression: &Expr) -> bool {
-    match expression {
-        Expr::Name(name) => name.id == "parametrize",
-        Expr::Attribute(attribute) if attribute.attr.id == "parametrize" => {
-            matches!(attribute.value.as_ref(), Expr::Name(name) if name.id == "pytest" || name.id == "karva")
-                || matches!(attribute.value.as_ref(), Expr::Attribute(namespace) if namespace.attr.id == "mark" || namespace.attr.id == "tags")
-        }
-        _ => false,
     }
 }
 
@@ -195,17 +196,6 @@ fn indirect_value_is_nonempty(value: &Expr) -> bool {
         Expr::Tuple(tuple) => !tuple.elts.is_empty(),
         _ => true,
     }
-}
-
-fn is_test_or_fixture(function: &StmtFunctionDef) -> bool {
-    function.name.starts_with("test")
-        || function.decorator_list.iter().any(|decorator| {
-            matches!(&decorator.expression, Expr::Name(name) if name.id == "fixture")
-                || matches!(&decorator.expression, Expr::Attribute(attribute) if attribute.attr.id == "fixture")
-                || matches!(&decorator.expression, Expr::Call(call)
-                    if matches!(call.func.as_ref(), Expr::Name(name) if name.id == "fixture")
-                        || matches!(call.func.as_ref(), Expr::Attribute(attribute) if attribute.attr.id == "fixture"))
-        })
 }
 
 fn has_parameter(function: &StmtFunctionDef, name: &str) -> bool {
@@ -232,39 +222,8 @@ fn is_disabled_class(class: &ruff_python_ast::StmtClassDef) -> bool {
     })
 }
 
-struct LineIndex {
-    starts: Vec<usize>,
-}
-
-impl LineIndex {
-    fn new(source: &str) -> Self {
-        let mut starts = vec![0];
-        starts.extend(
-            source
-                .bytes()
-                .enumerate()
-                .filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
-        );
-        Self { starts }
-    }
-
-    fn line(&self, offset: usize) -> usize {
-        match self.starts.binary_search_by(|start| {
-            if *start <= offset {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            }
-        }) {
-            Ok(index) => index + 1,
-            Err(index) => index,
-        }
-    }
-}
-
 fn finding(
     path: &Utf8Path,
-    _source: &str,
     code: &'static str,
     range: TextRange,
     message: impl Into<String>,
@@ -274,7 +233,7 @@ fn finding(
     CompatibilityFinding {
         code,
         path: path.to_path_buf(),
-        line: lines.line(range.start().to_usize()),
+        line: lines.line_index(range.start()).get(),
         message: message.into(),
         action: action.into(),
     }
@@ -282,7 +241,6 @@ fn finding(
 
 struct RequestVisitor<'a> {
     path: &'a Utf8Path,
-    source: &'a str,
     lines: &'a LineIndex,
     findings: &'a mut BTreeSet<CompatibilityFinding>,
     saw_attribute: bool,
@@ -291,13 +249,11 @@ struct RequestVisitor<'a> {
 impl<'a> RequestVisitor<'a> {
     fn new(
         path: &'a Utf8Path,
-        source: &'a str,
         lines: &'a LineIndex,
         findings: &'a mut BTreeSet<CompatibilityFinding>,
     ) -> Self {
         Self {
             path,
-            source,
             lines,
             findings,
             saw_attribute: false,
@@ -313,7 +269,6 @@ impl<'a> Visitor<'a> for RequestVisitor<'a> {
             self.saw_attribute = true;
             self.findings.insert(finding(
                 self.path,
-                self.source,
                 "pytest-request-attribute",
                 expression.range(),
                 format!(
@@ -375,6 +330,32 @@ def pytest_generate_tests(metafunc):
                 "pytest-plugin",
                 "pytest-request-attribute",
                 "pytest-test-class",
+            ]
+        );
+    }
+
+    #[test]
+    fn tracks_fixture_and_mark_aliases_until_shadowed() {
+        assert_eq!(
+            codes(
+                r#"
+from pytest import fixture as provide, mark as m
+@provide(params=[1])
+def dep(request): return request.param
+
+class TestNested:
+    @m.parametrize("x", [2], indirect=True)
+    def test_one(self, x): pass
+
+m = custom.mark
+@m.parametrize("z", [3], indirect=True)
+def test_other(z): pass
+"#
+            ),
+            vec![
+                "pytest-indirect-parametrize",
+                "pytest-request-attribute",
+                "pytest-test-class"
             ]
         );
     }

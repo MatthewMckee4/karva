@@ -39,10 +39,20 @@ pub fn check(args: CheckCommand) -> Result<ExitStatus> {
         paths.extend(python_files(&root)?);
     }
     let mut findings = BTreeSet::new();
+    let version = current_python_version();
     for path in paths {
-        let source =
-            std::fs::read_to_string(&path).with_context(|| format!("failed to read `{path}`"))?;
-        findings.extend(check_pytest_file(&path, &source, current_python_version()));
+        let bytes = std::fs::read(&path).with_context(|| format!("failed to read `{path}`"))?;
+        let Ok(source) = String::from_utf8(bytes) else {
+            findings.insert(CompatibilityFinding {
+                path,
+                line: 1,
+                code: "pytest-compatibility-encoding",
+                message: "Karva could not inspect this non-UTF-8 file.".into(),
+                action: "Review the file manually or convert it to UTF-8.".into(),
+            });
+            continue;
+        };
+        findings.extend(check_pytest_file(&path, &source, version));
     }
     let mut stdout = std::io::stdout().lock();
     for finding in &findings {
@@ -80,9 +90,9 @@ fn python_files(root: &Utf8Path) -> Result<Vec<Utf8PathBuf>> {
         {
             continue;
         }
-        if let Ok(path) = Utf8PathBuf::from_path_buf(entry.path().to_path_buf()) {
-            paths.push(path);
-        }
+        let path = Utf8PathBuf::from_path_buf(entry.into_path())
+            .map_err(|path| anyhow::anyhow!("non-UTF-8 test path: {}", path.display()))?;
+        paths.push(path);
     }
     paths.sort();
     Ok(paths)

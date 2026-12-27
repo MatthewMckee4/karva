@@ -14,7 +14,7 @@ returns exit code 1 when it finds a known compatibility gap, which makes it
 suitable for a migration check in CI.
 
 The first checker reports pytest test classes, indirect parametrization, the
-`request` fixture and attributes, pytest hooks, and `pytest_plugins`. A clean
+`request` fixture and attributes, pytest hooks, and `pytest_plugins`. It also flags files it cannot parse or decode as UTF-8 and keeps checking the remaining files. A clean
 result means that no known static patterns were found. It does not prove that a
 suite has identical runtime behaviour, and dynamically generated tests and
 plugins still need a comparison run.
