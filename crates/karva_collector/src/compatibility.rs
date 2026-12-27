@@ -96,7 +96,7 @@ fn inspect_statement(
         Stmt::FunctionDef(function)
             if has_parameter(function, "request")
                 && (function.name.starts_with("test")
-                    || is_fixture_function_with_bindings(function, bindings)) =>
+                    || is_fixture_function_with_bindings(function, bindings.latest())) =>
         {
             let mut visitor = RequestVisitor::new(path, lines, findings);
             visitor.visit_body(&function.body);
@@ -154,7 +154,7 @@ fn inspect_parametrize(
         let Expr::Call(call) = &decorator.expression else {
             continue;
         };
-        if !bindings.is_parametrize(&decorator.expression) {
+        if !bindings.latest().is_parametrize(&decorator.expression) {
             continue;
         }
         let indirect = call
