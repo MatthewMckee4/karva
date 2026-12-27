@@ -41,7 +41,7 @@ def main() -> None:
     ax.spines["left"].set_visible(False)
     ax.spines["bottom"].set_visible(True)
     ax.tick_params(
-        axis="both",  # Changed from "x" to "both" to affect both axes
+        axis="both",
         which="both",
         bottom=True,
         top=False,
