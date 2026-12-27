@@ -175,9 +175,9 @@ impl PreparedSourceIndex {
                     .path_metadata(&tests)
                     .is_ok_and(ProjectFileMetadata::is_dir)
                 {
-                    tests
+                    &tests
                 } else {
-                    project_root.clone()
+                    &project_root
                 };
                 vec![TestPath::new_with_file_system(
                     default_path.as_str(),
