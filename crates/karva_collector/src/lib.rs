@@ -309,7 +309,9 @@ fn select_function(
     bindings: &mut DecoratorBindings,
 ) -> Option<CollectedFunction> {
     let selected = if let Stmt::FunctionDef(function) = statement {
-        if settings.collect_fixtures && is_fixture_function_with_bindings(function, bindings) {
+        if settings.collect_fixtures
+            && is_fixture_function_with_bindings(function, bindings.latest())
+        {
             Some(CollectedFunction::Fixture)
         } else if is_test_function_to_collect(
             &function.name,
@@ -317,7 +319,7 @@ fn select_function(
             settings.test_function_prefix,
         ) {
             Some(CollectedFunction::Test(
-                count_parametrize_cases_with_bindings(function, bindings),
+                count_parametrize_cases_with_bindings(function, bindings.latest()),
             ))
         } else {
             None
