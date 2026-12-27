@@ -1,7 +1,10 @@
 use crate::{Annotation, Diagnostic, RenderedDiagnostic, Severity};
-use annotate_snippets::{AnnotationKind, Element, Level, Renderer, Snippet};
+use annotate_snippets::{
+    Annotation as SnippetAnnotation, AnnotationKind, Element, Level, Renderer, Snippet,
+};
 use camino::{Utf8Path, Utf8PathBuf};
 use ruff_source_file::SourceFile;
+use ruff_text_size::TextRange;
 
 /// Shape used when rendering diagnostics for users.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,26 +158,9 @@ fn render_message(
                     .map(|annotation| vec![*annotation])
                     .collect()
             };
-            groups.into_iter().map(move |annotations| {
-                Snippet::source(source_file.source_text())
-                    .path(path)
-                    .fold(true)
-                    .annotations(annotations.into_iter().map(|annotation| {
-                        let range = annotation.span().range();
-                        let kind = if annotation.is_primary() {
-                            AnnotationKind::Primary
-                        } else {
-                            AnnotationKind::Context
-                        };
-                        let rendered_annotation =
-                            kind.span(usize::from(range.start())..usize::from(range.end()));
-                        if let Some(message) = annotation.message_text() {
-                            rendered_annotation.label(message)
-                        } else {
-                            rendered_annotation
-                        }
-                    }))
-            })
+            groups
+                .into_iter()
+                .map(move |annotations| annotated_snippet(source_file, path, &annotations))
         });
     let level_name = match severity {
         Severity::Info => "info",
@@ -198,6 +184,54 @@ fn render_message(
     let rendered = renderer.render(&report);
     let rendered = compact_gutter_padding(&rendered);
     format!("{rendered}\n")
+}
+
+/// Builds a snippet from only the source lines its annotations need.
+///
+/// `annotate-snippets` indexes every line it is given, so passing the whole file
+/// would make each diagnostic cost time proportional to the file's length.
+///
+/// The window starts one line before the first annotation. The renderer sizes the
+/// gutter from the text before the last annotation's end, and draws an annotation
+/// at the end of the file on the preceding line, so both need that extra line.
+fn annotated_snippet<'a>(
+    source_file: &'a SourceFile,
+    path: &'a str,
+    annotations: &[&'a Annotation],
+) -> Snippet<'a, SnippetAnnotation<'a>> {
+    let source = source_file.to_source_code();
+    let ranges = || {
+        annotations
+            .iter()
+            .map(|annotation| annotation.span().range())
+    };
+    let start = ranges().map(TextRange::start).min().unwrap_or_default();
+    let end = ranges().map(TextRange::end).max().unwrap_or_default();
+
+    let first_line = source.line_index(start).saturating_sub(1);
+    let window = TextRange::new(
+        source.line_start(first_line),
+        source.line_end(source.line_index(end)),
+    );
+
+    Snippet::source(source.slice(window))
+        .line_start(first_line.get())
+        .path(path)
+        .fold(true)
+        .annotations(annotations.iter().map(|annotation| {
+            let range = annotation.span().range() - window.start();
+            let kind = if annotation.is_primary() {
+                AnnotationKind::Primary
+            } else {
+                AnnotationKind::Context
+            };
+            let rendered_annotation = kind.span(range.into());
+            if let Some(message) = annotation.message_text() {
+                rendered_annotation.label(message)
+            } else {
+                rendered_annotation
+            }
+        }))
 }
 
 fn compact_gutter_padding(rendered: &str) -> String {
@@ -273,7 +307,106 @@ fn severity_name(severity: Severity) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_gutter_padding, is_gutter_padding};
+    use annotate_snippets::{AnnotationKind, Level, Renderer, Snippet};
+    use insta::assert_snapshot;
+    use rstest::rstest;
+    use ruff_source_file::SourceFileBuilder;
+    use ruff_text_size::{TextRange, TextSize};
+
+    use super::{annotated_snippet, compact_gutter_padding, is_gutter_padding, render_message};
+    use crate::{Annotation, Severity, Span};
+
+    /// Compares every pair of spans rendered from the window and from the whole source.
+    ///
+    /// The ten-line source crosses a change in line-number gutter width.
+    #[rstest]
+    fn windowed_snippet_matches_whole_file(
+        #[values(
+            "",
+            "\n",
+            "a",
+            "a\n\n",
+            "\n\nab\n",
+            "\t'é界'\n\n)",
+            "a\r\n\r\n\tb\r\n",
+            "\u{feff}a\nb\n",
+            "\n\n\n\n\n\n\n\n\na"
+        )]
+        source: &str,
+    ) -> Result<(), std::num::TryFromIntError> {
+        let file = SourceFileBuilder::new("test.py", source).finish();
+        let offsets = (0..=source.len())
+            .filter(|offset| source.is_char_boundary(*offset))
+            .collect::<Vec<_>>();
+        let mut annotations = Vec::new();
+        for (index, start) in offsets.iter().enumerate() {
+            for end in &offsets[index..] {
+                let range = TextRange::new(TextSize::try_from(*start)?, TextSize::try_from(*end)?);
+                annotations.push(Span::from(file.clone()).with_range(range));
+            }
+        }
+
+        let renderer = Renderer::styled();
+        for primary in &annotations {
+            for context in &annotations {
+                let whole = Snippet::source(source).path("test.py").annotations([
+                    AnnotationKind::Primary
+                        .span(primary.range().into())
+                        .label("here"),
+                    AnnotationKind::Context.span(context.range().into()),
+                ]);
+                let primary = Annotation::primary(primary.clone()).message("here");
+                let context = Annotation::secondary(context.clone());
+                let windowed = annotated_snippet(&file, "test.py", &[&primary, &context]);
+
+                assert_eq!(
+                    renderer.render(&[Level::ERROR.primary_title("failed").element(windowed)]),
+                    renderer.render(&[Level::ERROR.primary_title("failed").element(whole)]),
+                    "{primary:?} {context:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn renders_line_numbers_from_the_whole_file() {
+        let source = format!("{}def test():\n    assert x == y\n", "\n".repeat(998));
+        let file = SourceFileBuilder::new("/project/test.py", source).finish();
+        let annotation = |start: u32, end: u32| {
+            Span::from(file.clone()).with_range(TextRange::new(start.into(), end.into()))
+        };
+
+        assert_snapshot!(
+            render_message(
+                Severity::Error,
+                Some("test-failure"),
+                "Test failed",
+                &[
+                    Annotation::primary(annotation(1002, 1006)),
+                    Annotation::secondary(annotation(1026, 1027)).message("right"),
+                    Annotation::secondary(annotation(1021, 1022)).message("left"),
+                ],
+                "/project".into(),
+                false,
+            ),
+            @"
+        error[test-failure]: Test failed
+            --> test.py:999:5
+             |
+         999 | def test():
+             |     ^^^^
+            ::: test.py:1000:17
+             |
+        1000 |     assert x == y
+             |                 - right
+            ::: test.py:1000:12
+             |
+        1000 |     assert x == y
+             |            - left
+        "
+        );
+    }
 
     #[test]
     fn keeps_leading_gutter_padding() {
