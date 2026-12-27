@@ -37,7 +37,9 @@
     "CovFailUnder": {
       "description": "A coverage threshold expressed as a percentage (`0..=100`).\n\nWraps `f64` for the same reason as [`SlowTimeoutSecs`]: keeps the\nsurrounding [`crate::options::CoverageOptions`] `Eq`/`Combine` derives\nstraightforward. `NaN` is rejected at parse time so bit-wise equality is\nsafe here.",
       "type": "number",
-      "format": "double"
+      "format": "double",
+      "maximum": 100.0,
+      "minimum": 0.0
     },
     "CovReport": {
       "description": "Coverage report type.",
@@ -801,7 +803,7 @@
           ]
         },
         "show-python-output": {
-          "description": "Whether to show the python output.\n\nThis is the output the `print` goes to etc.",
+          "description": "Whether to show the python output.",
           "type": [
             "boolean",
             "null"
@@ -852,7 +854,7 @@
           ]
         },
         "fail-slow": {
-          "description": "Duration budget (in seconds) for a test's full lifecycle (fixture\nsetup, the test call, and fixture teardown).\n\nWhen set, a test is allowed to run to completion — including\nteardown, so cleanup is never skipped — and is then reported as a\nfailure if the full lifecycle took longer than this budget. Tests\ncan override the limit individually with\n[`@karva.tags.fail_slow`](https://docs.karva.dev/usage/failure-handling/fail-slow/),\nwhich takes precedence over the configured default.\n\nThis is distinct from [`timeout`](#timeout), which kills a test\nmid-execution, and [`slow_timeout`](#slow-timeout), which is purely\ninformational and never fails a test.\n\nDefaults to unset, which disables budget checking unless a tag is\napplied to the test.",
+          "description": "Duration budget (in seconds) for a test's full lifecycle (fixture\nsetup, the test call, and fixture teardown).\n\nWhen set, a test is allowed to run to completion — including\nteardown, so cleanup is never skipped — and is then reported as a\nfailure if the full lifecycle took longer than this budget. Tests\ncan override the limit individually with\n[`@karva.tags.fail_slow`](https://matthewmckee4.github.io/karva/usage/failure-handling/fail-slow/),\nwhich takes precedence over the configured default.\n\nThis is distinct from [`timeout`](#timeout), which kills a test\nmid-execution, and [`slow_timeout`](#slow-timeout), which is purely\ninformational and never fails a test.\n\nDefaults to unset, which disables budget checking unless a tag is\napplied to the test.",
           "anyOf": [
             {
               "$ref": "#/definitions/FailSlowSecs"
@@ -984,7 +986,7 @@
           ]
         },
         "timeout": {
-          "description": "Hard per-test timeout (in seconds).\n\nWhen set, every test that runs longer than this duration is killed\nand reported as a failure. Tests can override the limit individually\nwith [`@karva.tags.timeout`](https://docs.karva.dev/usage/tags/timeout/),\nwhich takes precedence over the configured default.\n\nDefaults to unset, which disables hard timeouts unless a tag is\napplied to the test.",
+          "description": "Hard per-test timeout (in seconds).\n\nWhen set, every test that runs longer than this duration is killed\nand reported as a failure. Tests can override the limit individually\nwith [`@karva.tags.timeout`](https://matthewmckee4.github.io/karva/usage/tags/timeout/),\nwhich takes precedence over the configured default.\n\nDefaults to unset, which disables hard timeouts unless a tag is\napplied to the test.",
           "anyOf": [
             {
               "$ref": "#/definitions/TestTimeoutSecs"

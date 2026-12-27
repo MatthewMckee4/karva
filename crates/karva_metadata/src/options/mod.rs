@@ -101,9 +101,8 @@ impl Combine for Options {
         Combine::combine_with(&mut self.coverage, other.coverage);
         Combine::combine_with(&mut self.mutation, other.mutation);
         Combine::combine_with(&mut self.junit, other.junit);
-        // Overrides obey "first match wins"; higher-precedence entries
-        // (i.e. those from `self`) must come first, so prepend rather
-        // than using the default `Vec::combine_with` which appends.
+        // Overrides obey "first match wins". Keep higher-precedence entries
+        // from `self` first, then append lower-precedence entries.
         self.overrides.extend(other.overrides);
     }
 }
@@ -326,8 +325,6 @@ pub struct TerminalOptions {
     pub output_format: Option<OutputFormat>,
 
     /// Whether to show the python output.
-    ///
-    /// This is the output the `print` goes to etc.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = r"true",
@@ -614,7 +611,7 @@ pub struct TestOptions {
     ///
     /// When set, every test that runs longer than this duration is killed
     /// and reported as a failure. Tests can override the limit individually
-    /// with [`@karva.tags.timeout`](https://docs.karva.dev/usage/tags/timeout/),
+    /// with [`@karva.tags.timeout`](https://matthewmckee4.github.io/karva/usage/tags/timeout/),
     /// which takes precedence over the configured default.
     ///
     /// Defaults to unset, which disables hard timeouts unless a tag is
@@ -636,7 +633,7 @@ pub struct TestOptions {
     /// teardown, so cleanup is never skipped — and is then reported as a
     /// failure if the full lifecycle took longer than this budget. Tests
     /// can override the limit individually with
-    /// [`@karva.tags.fail_slow`](https://docs.karva.dev/usage/failure-handling/fail-slow/),
+    /// [`@karva.tags.fail_slow`](https://matthewmckee4.github.io/karva/usage/failure-handling/fail-slow/),
     /// which takes precedence over the configured default.
     ///
     /// This is distinct from [`timeout`](#timeout), which kills a test
@@ -1641,6 +1638,35 @@ report-path = "build/coverage.xml"
 
         assert!(message.contains(&requested.to_string()));
         assert!(message.contains(&CoveragePrecision::MAX.to_string()));
+    }
+
+    #[rstest]
+    #[case("-0.1")]
+    #[case("100.1")]
+    #[case("nan")]
+    fn coverage_fail_under_rejects_invalid_config_values(#[case] value: &str) {
+        let toml = formatdoc!(
+            r"
+                [profile.default.coverage]
+                fail-under = {value}
+            "
+        );
+
+        let error = Config::from_toml_str(&toml).expect_err("reject invalid fail-under");
+        assert!(error.to_string().contains("coverage fail-under"));
+    }
+
+    #[rstest]
+    #[case("0")]
+    #[case("100")]
+    fn coverage_fail_under_accepts_config_boundaries(#[case] value: &str) {
+        let toml = formatdoc!(
+            r"
+                [profile.default.coverage]
+                fail-under = {value}
+            "
+        );
+        Config::from_toml_str(&toml).expect("accept fail-under boundary");
     }
 
     #[test]
