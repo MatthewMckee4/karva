@@ -17,6 +17,8 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: 0
+  # Keep backtrace locations without shipping full debug info in test archives.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
   # renovate: datasource=github-releases depName=astral-sh/hawk
