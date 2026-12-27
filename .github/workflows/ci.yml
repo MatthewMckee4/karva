@@ -308,6 +308,17 @@ jobs:
         run: |
           cargo nextest run --profile ci
 
+      - name: Run wheel smoke project
+        if: matrix.os == 'ubuntu-latest'
+        working-directory: crates/karva/tests/projects/wheel-smoke
+        run: |
+          for python_version in "$MINIMUM_PYTHON_VERSION" "$PYTHON_VERSION"; do
+            echo "Smoke-testing Python $python_version"
+            uv venv --python "$python_version" --clear .venv
+            uv pip install --python .venv/bin/python ../../../../../target/wheels/karva-*.whl
+            uv run --no-sync karva test --no-parallel --status-level=skip --final-status-level=skip
+          done
+
   build-macos-tests:
     name: "build tests archive | macOS"
 
@@ -428,45 +439,6 @@ jobs:
           KARVA_MAX_PARALLELISM: 2
         run: |
           cargo nextest run --profile ci --archive-file nextest-archive.tar.zst --partition hash:${{ matrix.partition }}/2
-
-  wheel-smoke:
-    name: "wheel smoke"
-
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
-    needs: determine_changes
-    if: ${{ (needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main') }}
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: "Install Rust toolchain"
-        run: rustup show
-
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: ${{ env.MINIMUM_PYTHON_VERSION }}
-
-      - name: Build wheel
-        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          command: build
-
-      - name: Run wheel smoke project
-        working-directory: crates/karva/tests/projects/wheel-smoke
-        run: |
-          for python_version in "$MINIMUM_PYTHON_VERSION" "$PYTHON_VERSION"; do
-            echo "Smoke-testing Python $python_version"
-            uv venv --python "$python_version" --clear .venv
-            uv pip install --python .venv/bin/python ../../../../../target/wheels/karva-*.whl
-            uv run --no-sync karva test --no-parallel --status-level=skip --final-status-level=skip
-          done
 
   build-windows-tests:
     name: "build tests archive | windows"
@@ -601,7 +573,6 @@ jobs:
       - zed-extension
       - cargo-shear
       - cargo-test
-      - wheel-smoke
       - build-macos-tests
       - cargo-test-macos
       - build-windows-tests
@@ -626,7 +597,6 @@ jobs:
           CODE_CHANGED: ${{ needs.determine_changes.outputs.code }}
           DETERMINE_CHANGES_RESULT: ${{ needs.determine_changes.result }}
           PRE_COMMIT_RESULT: ${{ needs.pre-commit.result }}
-          WHEEL_SMOKE_RESULT: ${{ needs.wheel-smoke.result }}
         run: |
           require_success() {
             if [ "$2" != "success" ]; then
@@ -669,6 +639,5 @@ jobs:
           require_code_validation "cargo fmt" "$CARGO_FMT_RESULT"
           require_code_validation "cargo clippy" "$CARGO_CLIPPY_RESULT"
           require_code_validation "cargo test" "$CARGO_TEST_RESULT"
-          require_code_validation "wheel smoke" "$WHEEL_SMOKE_RESULT"
           require_code_validation "build tests archive | windows" "$BUILD_WINDOWS_TESTS_RESULT"
           require_code_validation "cargo test | windows" "$CARGO_TEST_WINDOWS_RESULT"
