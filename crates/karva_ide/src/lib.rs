@@ -238,13 +238,7 @@ pub(crate) fn analyze_source_with_parents(
 ///
 /// `parents` must be ordered from the project/session root toward the current
 /// package, matching runtime fixture lookup precedence.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "workspace source indexing lands in a later stack layer"
-    )
-)]
+#[cfg(test)]
 pub(crate) fn analyze_sources(
     current: CollectedModule,
     parents: &[CollectedModule],
@@ -254,6 +248,7 @@ pub(crate) fn analyze_sources(
     analyze_collected_source(Arc::new(current), &parent_modules, None, settings)
 }
 
+#[cfg(test)]
 fn analyze_collected_source(
     current: Arc<CollectedModule>,
     parents: &[&CollectedModule],

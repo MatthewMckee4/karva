@@ -2,12 +2,11 @@ use indoc::indoc;
 use insta::assert_json_snapshot;
 use lsp_types::{
     ClientCapabilities, Definition, DefinitionParams, DefinitionRequest, DefinitionResponse,
-    DidOpenTextDocumentNotification, DidOpenTextDocumentParams, LanguageKind, PartialResultParams,
-    Position, PublishDiagnosticsNotification, TextDocumentIdentifier, TextDocumentItem,
+    PartialResultParams, Position, PublishDiagnosticsNotification, TextDocumentIdentifier,
     TextDocumentPositionParams, Uri, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn goes_to_fixture_in_disk_ancestor() {
@@ -396,18 +395,6 @@ fn returns_no_definition_for_builtin_or_unknown_fixture() {
 
     assert_eq!(builtin, None);
     assert_eq!(unknown, None);
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn definition_params(uri: Uri, position: Position) -> DefinitionParams {

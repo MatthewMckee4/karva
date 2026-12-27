@@ -1,13 +1,12 @@
 use indoc::indoc;
 use insta::assert_json_snapshot;
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentNotification, DidOpenTextDocumentParams, LanguageKind,
-    PartialResultParams, Position, PublishDiagnosticsNotification, ReferenceContext,
-    ReferenceParams, ReferencesRequest, TextDocumentIdentifier, TextDocumentItem,
+    ClientCapabilities, PartialResultParams, Position, PublishDiagnosticsNotification,
+    ReferenceContext, ReferenceParams, ReferencesRequest, TextDocumentIdentifier,
     TextDocumentPositionParams, Uri, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn finds_disk_and_unsaved_fixture_references() {
@@ -287,18 +286,6 @@ fn returns_none_for_unsupported_fixture_targets() {
 
     assert_eq!(builtin, None);
     assert_eq!(missing, None);
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn reference_params(uri: Uri, position: Position, include_declaration: bool) -> ReferenceParams {

@@ -2,14 +2,13 @@ use indoc::indoc;
 use insta::assert_json_snapshot;
 use lsp_types::{
     ClientCapabilities, DidChangeTextDocumentNotification, DidChangeTextDocumentParams,
-    DidOpenTextDocumentNotification, DidOpenTextDocumentParams, ImplementationParams,
-    ImplementationRequest, LanguageKind, PartialResultParams, Position,
+    ImplementationParams, ImplementationRequest, PartialResultParams, Position,
     PublishDiagnosticsNotification, TextDocumentContentChangeEvent,
-    TextDocumentContentChangeWholeDocument, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    TextDocumentContentChangeWholeDocument, TextDocumentIdentifier, TextDocumentPositionParams,
+    Uri, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn navigates_to_generator_and_return_fixture_implementations() {
@@ -89,18 +88,6 @@ fn rejects_an_implementation_from_a_stale_document_version() {
         .response_result
         .expect_err("stale implementation should fail");
     assert_eq!(error.code, lsp_server::ErrorCode::ContentModified as i32);
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn params(uri: Uri, position: Position) -> ImplementationParams {
