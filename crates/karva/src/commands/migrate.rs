@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use karva_cli::MigrateCommand;
 use karva_python_semantic::{DecoratorBindings, KnownBinding};
-use ruff_python_ast::{Expr, Stmt};
+use ruff_python_ast::{Expr, ModModule, Stmt};
 use ruff_python_parser::{Mode, ParseOptions, parse};
 use ruff_text_size::Ranged;
 use similar::TextDiff;
@@ -17,12 +17,22 @@ pub fn migrate(args: MigrateCommand) -> Result<ExitStatus> {
     let apply = args.fix;
     let mut changed = 0;
     let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
 
     for path in args.paths {
         let path = validate_path(path)?;
         let original = fs::read_to_string(&path)
             .with_context(|| format!("failed to read `{}`", path.display()))?;
-        let migrated = migrate_source(&original);
+        let (migrated, diagnostics) = migrate_source_with_diagnostics(&original);
+        for diagnostic in diagnostics {
+            writeln!(
+                stderr,
+                "{}:{}: skipped migration: {}",
+                path.display(),
+                diagnostic.line,
+                diagnostic.reason
+            )?;
+        }
         if migrated == original {
             continue;
         }
@@ -43,7 +53,15 @@ pub fn migrate(args: MigrateCommand) -> Result<ExitStatus> {
 }
 
 fn validate_path(path: PathBuf) -> Result<PathBuf> {
-    if !path.is_file() {
+    let metadata = fs::symlink_metadata(&path)
+        .with_context(|| format!("failed to inspect migration path `{}`", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!(
+            "migration path `{}` is a symlink; refusing to modify it",
+            path.display()
+        );
+    }
+    if !metadata.is_file() {
         bail!("migration path `{}` is not a regular file", path.display());
     }
     if path.extension().and_then(|extension| extension.to_str()) != Some("py") {
@@ -54,15 +72,31 @@ fn validate_path(path: PathBuf) -> Result<PathBuf> {
 
 /// Rewrites only a complete, single-line direct parametrization decorator.
 /// Multiline calls and indirect parametrization remain untouched for an explicit review.
+#[cfg(test)]
 fn migrate_source(source: &str) -> String {
-    let Some(module) = parse(source, ParseOptions::from(Mode::Module))
-        .ok()
-        .and_then(ruff_python_parser::Parsed::try_into_module)
-    else {
-        return source.to_owned();
+    migrate_source_with_diagnostics(source).0
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct MigrationDiagnostic {
+    line: usize,
+    reason: &'static str,
+}
+
+fn migrate_source_with_diagnostics(source: &str) -> (String, Vec<MigrationDiagnostic>) {
+    let Some(module) = parse_module(source) else {
+        return (
+            source.to_owned(),
+            vec![MigrationDiagnostic {
+                line: 1,
+                reason: "the file is not valid Python",
+            }],
+        );
     };
     let statements = module.suite();
     let mut replacements = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut needs_karva_import = false;
     for statement in statements {
         let Stmt::FunctionDef(function) = statement else {
             continue;
@@ -75,44 +109,93 @@ fn migrate_source(source: &str) -> String {
             let Expr::Attribute(attribute) = call.func.as_ref() else {
                 continue;
             };
-            if attribute.attr.as_str() != "parametrize"
-                || bindings.binding_for(&attribute.value) != Some(KnownBinding::PytestMark)
-                || call.arguments.args.len() != 2
-                || !call.arguments.keywords.is_empty()
-                || !is_safe_argnames(&call.arguments.args[0])
-                || !is_safe_values(&call.arguments.args[1])
-                || source[call.range().start().to_usize()..call.range().end().to_usize()]
-                    .contains('\n')
+            if attribute.attr.as_str() != "parametrize" {
+                continue;
+            }
+            let line = line_number(source, decorator.range().start().to_usize());
+            if bindings.binding_for(&attribute.value) != Some(KnownBinding::PytestMark) {
+                if looks_like_pytest_mark(&attribute.value) {
+                    diagnostics.push(MigrationDiagnostic {
+                        line,
+                        reason: "the pytest.mark binding is not statically proven",
+                    });
+                }
+                continue;
+            }
+            let reason = if call.arguments.args.len() != 2 {
+                Some("requires exactly two positional arguments")
+            } else if !call.arguments.keywords.is_empty() {
+                Some("keyword arguments are unsupported")
+            } else if !is_safe_argnames(&call.arguments.args[0]) {
+                Some("argument names must be string literals")
+            } else if !is_safe_values(&call.arguments.args[1]) {
+                Some("values must be a literal list or tuple of scalar values")
+            } else if source[call.range().start().to_usize()..call.range().end().to_usize()]
+                .contains('\n')
             {
+                Some("multiline decorators are unsupported")
+            } else if bindings.get("karva") == Some(KnownBinding::Unknown) {
+                Some("the karva binding is ambiguous or shadowed")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                diagnostics.push(MigrationDiagnostic { line, reason });
                 continue;
             }
             replacements.push((
                 call.func.range().start().to_usize(),
                 call.func.range().end().to_usize(),
             ));
+            needs_karva_import |= bindings.get("karva") != Some(KnownBinding::Karva);
         }
     }
     if replacements.is_empty() {
-        return source.to_owned();
+        return (source.to_owned(), diagnostics);
     }
     let mut output = source.to_owned();
     for (start, end) in replacements.into_iter().rev() {
         output.replace_range(start..end, "karva.tags.parametrize");
     }
-    if has_karva_import(statements) {
-        return output;
+    if needs_karva_import {
+        output = insert_karva_import(&output, statements);
     }
-    insert_karva_import(&output, statements)
+    if parse_module(&output).is_none() {
+        diagnostics.push(MigrationDiagnostic {
+            line: 1,
+            reason: "the generated source failed a syntax check; no changes applied",
+        });
+        return (source.to_owned(), diagnostics);
+    }
+    (output, diagnostics)
 }
 
-fn has_karva_import(statements: &[Stmt]) -> bool {
-    statements.iter().any(|statement| match statement {
-        Stmt::Import(import) => import
-            .names
-            .iter()
-            .any(|alias| alias.name.as_str() == "karva" && alias.asname.is_none()),
+fn parse_module(source: &str) -> Option<ruff_python_parser::Parsed<ModModule>> {
+    parse(source, ParseOptions::from(Mode::Module))
+        .ok()
+        .and_then(ruff_python_parser::Parsed::try_into_module)
+}
+
+fn line_number(source: &str, offset: usize) -> usize {
+    source[..offset]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count()
+        + 1
+}
+
+fn looks_like_pytest_mark(expression: &Expr) -> bool {
+    match expression {
+        Expr::Name(name) => name.id.as_str() == "mark",
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str() == "mark"
+                && matches!(
+                    attribute.value.as_ref(),
+                    Expr::Name(name) if name.id.as_str() == "pytest"
+                )
+        }
         _ => false,
-    })
+    }
 }
 
 fn is_safe_values(expression: &Expr) -> bool {
@@ -222,7 +305,10 @@ fn write_atomically(path: &Path, contents: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::migrate_source;
+    #[cfg(unix)]
+    use std::fs;
+
+    use super::{migrate_source, migrate_source_with_diagnostics, validate_path};
 
     #[test]
     fn migrates_simple_pytest_parametrize_and_preserves_pytest_import() {
@@ -269,6 +355,59 @@ mod tests {
             migrate_source(source),
             "import karva\n@pytest.mark.parametrize(\"value\", [1])\ndef test_late(value):\n    pass\n\npytest = object()\n\nimport pytest\n@karva.tags.parametrize(\"value\", [1])\ndef test_shadowed(value):\n    pass\n"
         );
+    }
+
+    #[test]
+    fn declines_ambiguous_karva_binding_with_diagnostic() {
+        let source = "import pytest\nimport karva\nkarva = object()\n\n@pytest.mark.parametrize(\"value\", [1])\ndef test_value(value):\n    pass\n";
+
+        let (migrated, diagnostics) = migrate_source_with_diagnostics(source);
+
+        assert_eq!(migrated, source);
+        assert_eq!(
+            diagnostics,
+            [super::MigrationDiagnostic {
+                line: 5,
+                reason: "the karva binding is ambiguous or shadowed",
+            }]
+        );
+    }
+
+    #[test]
+    fn reports_unsupported_values_and_leaves_source_unchanged() {
+        let source = "import pytest\n\n@pytest.mark.parametrize(\"value\", values)\ndef test_value(value):\n    pass\n";
+
+        let (migrated, diagnostics) = migrate_source_with_diagnostics(source);
+
+        assert_eq!(migrated, source);
+        assert_eq!(
+            diagnostics,
+            [super::MigrationDiagnostic {
+                line: 3,
+                reason: "values must be a literal list or tuple of scalar values",
+            }]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_paths() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let target = directory.path().join("target.py");
+        fs::write(&target, "pass\n").expect("target file");
+        let link = directory.path().join("link.py");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        assert!(validate_path(link).is_err());
+    }
+
+    #[test]
+    fn generated_source_reparses_after_migration() {
+        let source = "import pytest\n\n@pytest.mark.parametrize(\"value\", [1])\ndef test_value(value):\n    pass\n";
+
+        let migrated = migrate_source(source);
+
+        assert!(super::parse_module(&migrated).is_some());
     }
 
     #[test]

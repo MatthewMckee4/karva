@@ -42,7 +42,8 @@ Writes use a temporary file and replacement, so a successful command replaces
 each file completely. Run the command on a clean branch and review the result
 before committing.
 
-Multiline decorators, indirect parametrization, directories, non-Python files,
-and transformations that Karva cannot prove safe are left untouched or
-rejected with a diagnostic. Migration is optional. You can continue running
-the same suite with pytest while adopting Karva incrementally.
+Multiline decorators, indirect parametrization, directories, symlinks,
+non-Python files, and transformations that Karva cannot prove safe are left
+untouched or rejected with a diagnostic. Skipped decorators include a reason on
+stderr. Migration is optional. You can continue running the same suite with
+pytest while adopting Karva incrementally.

@@ -16,6 +16,7 @@ karva <COMMAND>
 
 <dl class="cli-reference"><dt><a href="#karva-test"><code>karva test</code></a></dt><dd><p>Run tests</p></dd>
 <dt><a href="#karva-mutate"><code>karva mutate</code></a></dt><dd><p>Test the strength of a Python suite with source mutations</p></dd>
+<dt><a href="#karva-migrate"><code>karva migrate</code></a></dt><dd><p>Preview or apply safe migrations from pytest APIs to Karva APIs</p></dd>
 <dt><a href="#karva-snapshot"><code>karva snapshot</code></a></dt><dd><p>Manage snapshots created by <code>karva.assert_snapshot()</code></p></dd>
 <dt><a href="#karva-coverage"><code>karva coverage</code></a></dt><dd><p>Read and report native Karva coverage data</p></dd>
 <dt><a href="#karva-cache"><code>karva cache</code></a></dt><dd><p>Manage the karva cache</p></dd>
@@ -383,6 +384,28 @@ Print this message or the help of the given subcommand(s)
 ```
 karva mutate help [COMMAND]
 ```
+
+## karva migrate
+
+Preview or apply safe migrations from pytest APIs to Karva APIs
+
+<h3 class="cli-reference">Usage</h3>
+
+```
+karva migrate [OPTIONS] <PATH>...
+```
+
+<h3 class="cli-reference">Arguments</h3>
+
+<dl class="cli-reference"><dt id="karva-migrate--paths"><a href="#karva-migrate--paths"><code>PATHS</code></a></dt><dd><p>Python files to inspect. Directories are intentionally rejected in this first version</p>
+</dd></dl>
+
+<h3 class="cli-reference">Options</h3>
+
+<dl class="cli-reference"><dt id="karva-migrate--diff"><a href="#karva-migrate--diff"><code>--diff</code></a></dt><dd><p>Show a unified diff without changing files. This is the default mode</p>
+</dd><dt id="karva-migrate--fix"><a href="#karva-migrate--fix"><code>--fix</code></a></dt><dd><p>Apply only transformations that are fully understood and safe</p>
+</dd><dt id="karva-migrate--help"><a href="#karva-migrate--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Print help</p>
+</dd></dl>
 
 ## karva snapshot
 
