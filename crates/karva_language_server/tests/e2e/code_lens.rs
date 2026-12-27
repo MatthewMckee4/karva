@@ -1,25 +1,12 @@
 use indoc::indoc;
 use lsp_types::{
     ClientCapabilities, CodeLensParams, CodeLensRequest, DidCloseTextDocumentNotification,
-    DidCloseTextDocumentParams, DidOpenTextDocumentNotification, DidOpenTextDocumentParams,
-    LanguageKind, PartialResultParams, PublishDiagnosticsNotification, TextDocumentIdentifier,
-    TextDocumentItem, Uri, WorkDoneProgressParams,
+    DidCloseTextDocumentParams, PartialResultParams, PublishDiagnosticsNotification,
+    TextDocumentIdentifier, Uri, WorkDoneProgressParams,
 };
 use serde_json::json;
 
-use super::{TestServer, TestServerBuilder, Workspace};
-
-fn open(server: &mut TestServer, uri: Uri, text: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: text.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
-}
+use super::{TestServer, TestServerBuilder, Workspace, open};
 
 fn params(uri: Uri) -> CodeLensParams {
     CodeLensParams::new(

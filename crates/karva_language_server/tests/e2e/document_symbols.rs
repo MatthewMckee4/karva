@@ -7,7 +7,7 @@ use lsp_types::{
     TextDocumentIdentifier, TextDocumentItem, Uri, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 const SOURCE: &str = indoc! {r#"
     import pytest
@@ -35,7 +35,7 @@ fn returns_hierarchical_symbols_for_unsaved_karva_source() {
     };
     let mut server = TestServer::with_workspace(capabilities, workspace.folder());
     let uri = workspace.uri("test_symbols.py");
-    open(&mut server, uri.clone());
+    open(&mut server, uri.clone(), SOURCE);
 
     let response = server.request::<DocumentSymbolRequest>(params(uri));
 
@@ -47,25 +47,13 @@ fn falls_back_to_flat_symbols_for_legacy_clients() {
     let workspace = Workspace::new();
     let mut server = TestServer::with_workspace(ClientCapabilities::default(), workspace.folder());
     let uri = workspace.uri("test_symbols.py");
-    open(&mut server, uri.clone());
+    open(&mut server, uri.clone(), SOURCE);
 
     let response = server.request::<DocumentSymbolRequest>(params(uri));
 
     let mut response = serde_json::to_value(response).expect("symbols should serialize");
     normalize_uri(&mut response, workspace.root_uri.as_str());
     assert_json_snapshot!(response);
-}
-
-fn open(server: &mut TestServer, uri: Uri) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: SOURCE.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn params(uri: Uri) -> DocumentSymbolParams {

@@ -32,8 +32,10 @@ use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::RecvTimeoutError;
 use lsp_server::{Connection, Message, RequestId, Response};
 use lsp_types::{
-    ClientCapabilities, ExitNotification, InitializeParams, InitializeRequest, InitializeResult,
-    InitializedNotification, InitializedParams, Notification, Request, ShutdownRequest, Uri,
+    ClientCapabilities, DidOpenTextDocumentNotification, DidOpenTextDocumentParams,
+    ExitNotification, InitializeParams, InitializeRequest, InitializeResult,
+    InitializedNotification, InitializedParams, LanguageKind, Notification,
+    PublishDiagnosticsNotification, Request, ShutdownRequest, TextDocumentItem, Uri,
     WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
 };
 use serde_json::Value;
@@ -65,6 +67,19 @@ pub(crate) struct TestServer {
     responses: HashMap<RequestId, Vec<Response>>,
     notifications: VecDeque<lsp_server::Notification>,
     requests: VecDeque<lsp_server::Request>,
+}
+
+/// Opens a Python document and waits for its initial diagnostics.
+fn open(server: &mut TestServer, uri: Uri, source: &str) {
+    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
+        text_document: TextDocumentItem {
+            uri,
+            language_id: LanguageKind::Python,
+            version: 1,
+            text: source.to_owned(),
+        },
+    });
+    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 impl TestServer {

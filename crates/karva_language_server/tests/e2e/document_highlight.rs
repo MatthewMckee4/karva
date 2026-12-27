@@ -1,13 +1,12 @@
 use indoc::indoc;
 use insta::assert_json_snapshot;
 use lsp_types::{
-    ClientCapabilities, DidOpenTextDocumentNotification, DidOpenTextDocumentParams,
-    DocumentHighlightParams, DocumentHighlightRequest, LanguageKind, PartialResultParams, Position,
-    PublishDiagnosticsNotification, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, Uri, WorkDoneProgressParams,
+    ClientCapabilities, DocumentHighlightParams, DocumentHighlightRequest, PartialResultParams,
+    Position, PublishDiagnosticsNotification, TextDocumentIdentifier, TextDocumentPositionParams,
+    Uri, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
+use super::{TestServer, Workspace, open};
 
 #[test]
 fn highlights_fixture_declarations_reads_nested_providers_and_unsupported_targets() {
@@ -125,18 +124,6 @@ fn highlights_fixture_declarations_reads_nested_providers_and_unsupported_target
       null
     ]
     "#);
-}
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn highlight_params(uri: Uri, position: Position) -> DocumentHighlightParams {

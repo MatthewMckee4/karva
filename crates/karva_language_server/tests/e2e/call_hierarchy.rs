@@ -3,26 +3,13 @@ use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyIncomingCallsRequest, CallHierarchyItem,
     CallHierarchyOutgoingCallsParams, CallHierarchyOutgoingCallsRequest,
     CallHierarchyPrepareParams, CallHierarchyPrepareRequest, ClientCapabilities,
-    DidChangeTextDocumentNotification, DidChangeTextDocumentParams,
-    DidOpenTextDocumentNotification, DidOpenTextDocumentParams, LanguageKind, PartialResultParams,
-    Position, PublishDiagnosticsNotification, TextDocumentContentChangeEvent,
-    TextDocumentContentChangeWholeDocument, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
+    DidChangeTextDocumentNotification, DidChangeTextDocumentParams, PartialResultParams, Position,
+    PublishDiagnosticsNotification, TextDocumentContentChangeEvent,
+    TextDocumentContentChangeWholeDocument, TextDocumentIdentifier, TextDocumentPositionParams,
+    Uri, VersionedTextDocumentIdentifier, WorkDoneProgressParams,
 };
 
-use super::{TestServer, Workspace};
-
-fn open(server: &mut TestServer, uri: Uri, source: &str) {
-    server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
-        text_document: TextDocumentItem {
-            uri,
-            language_id: LanguageKind::Python,
-            version: 1,
-            text: source.to_owned(),
-        },
-    });
-    server.receive_notification::<PublishDiagnosticsNotification>();
-}
+use super::{TestServer, Workspace, open};
 
 fn prepare(
     server: &mut TestServer,
