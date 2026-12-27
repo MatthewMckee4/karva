@@ -997,8 +997,6 @@ Defaults to `full`.
 
 Whether to show the python output.
 
-This is the output the `print` goes to etc.
-
 **Default value**: `true`
 
 **Type**: `true | false`
@@ -1153,7 +1151,7 @@ When set, a test is allowed to run to completion — including
 teardown, so cleanup is never skipped — and is then reported as a
 failure if the full lifecycle took longer than this budget. Tests
 can override the limit individually with
-[`@karva.tags.fail_slow`](https://docs.karva.dev/usage/failure-handling/fail-slow/),
+[`@karva.tags.fail_slow`](https://matthewmckee4.github.io/karva/usage/failure-handling/fail-slow/),
 which takes precedence over the configured default.
 
 This is distinct from [`timeout`](#timeout), which kills a test
@@ -1576,7 +1574,7 @@ Hard per-test timeout (in seconds).
 
 When set, every test that runs longer than this duration is killed
 and reported as a failure. Tests can override the limit individually
-with [`@karva.tags.timeout`](https://docs.karva.dev/usage/tags/timeout/),
+with [`@karva.tags.timeout`](https://matthewmckee4.github.io/karva/usage/tags/timeout/),
 which takes precedence over the configured default.
 
 Defaults to unset, which disables hard timeouts unless a tag is

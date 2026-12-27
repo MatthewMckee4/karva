@@ -91,6 +91,13 @@ macro_rules! impl_duration_secs_deserialize {
     };
 }
 
+/// Converts a positive finite seconds value when the platform can represent it.
+fn positive_duration_secs(seconds: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|duration| !duration.is_zero())
+}
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 /// Runtime selection for tests marked ignored or skipped.
 pub enum RunIgnoredMode {
@@ -193,13 +200,7 @@ impl Eq for SlowTimeoutSecs {}
 impl SlowTimeoutSecs {
     /// Converts positive, platform-representable seconds; non-positive values disable tracking.
     pub(super) fn as_duration(self) -> Option<Duration> {
-        if self.0.is_finite() && self.0 > 0.0 {
-            Duration::try_from_secs_f64(self.0)
-                .ok()
-                .filter(|duration| !duration.is_zero())
-        } else {
-            None
-        }
+        positive_duration_secs(self.0)
     }
 }
 
@@ -230,13 +231,7 @@ impl Eq for TestTimeoutSecs {}
 impl TestTimeoutSecs {
     /// Converts positive, platform-representable seconds; non-positive values disable timeout.
     pub(super) fn as_duration(self) -> Option<Duration> {
-        if self.0.is_finite() && self.0 > 0.0 {
-            Duration::try_from_secs_f64(self.0)
-                .ok()
-                .filter(|duration| !duration.is_zero())
-        } else {
-            None
-        }
+        positive_duration_secs(self.0)
     }
 }
 
@@ -269,13 +264,7 @@ impl Eq for FailSlowSecs {}
 impl FailSlowSecs {
     /// Converts positive, platform-representable seconds; non-positive values disable budget.
     pub fn as_duration(self) -> Option<Duration> {
-        if self.0.is_finite() && self.0 > 0.0 {
-            Duration::try_from_secs_f64(self.0)
-                .ok()
-                .filter(|duration| !duration.is_zero())
-        } else {
-            None
-        }
+        positive_duration_secs(self.0)
     }
 }
 
@@ -302,13 +291,7 @@ impl Eq for RunTimeoutSecs {}
 impl RunTimeoutSecs {
     /// Converts positive, platform-representable seconds; non-positive values disable timeout.
     pub(super) fn as_duration(self) -> Option<Duration> {
-        if self.0.is_finite() && self.0 > 0.0 {
-            Duration::try_from_secs_f64(self.0)
-                .ok()
-                .filter(|duration| !duration.is_zero())
-        } else {
-            None
-        }
+        positive_duration_secs(self.0)
     }
 }
 
@@ -361,10 +344,27 @@ impl Combine for TerminationGracePeriodSecs {
 /// surrounding [`crate::options::CoverageOptions`] `Eq`/`Combine` derives
 /// straightforward. `NaN` is rejected at parse time so bit-wise equality is
 /// safe here.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct CovFailUnder(pub f64);
+pub struct CovFailUnder(
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))] pub f64,
+);
+
+impl<'de> Deserialize<'de> for CovFailUnder {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = f64::deserialize(deserializer)?;
+        if !value.is_finite() || !(0.0..=100.0).contains(&value) {
+            return Err(serde::de::Error::custom(format!(
+                "coverage fail-under must be finite and between 0 and 100, got `{value}`"
+            )));
+        }
+        Ok(Self(value))
+    }
+}
 
 impl Eq for CovFailUnder {}
 
