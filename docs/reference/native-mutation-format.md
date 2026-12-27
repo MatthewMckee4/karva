@@ -31,4 +31,5 @@ Outcomes are `pending`, `killed`, `survived`, `uncovered`, `timed-out`, `invalid
 and `errored`. See [Mutation Testing](../usage/writing-tests/mutation-testing.md)
 for their meaning and exit statuses. A `pending` result is never reused as completed
 work. `selected_tests` lists tests that actually entered execution, excluding tests
-skipped by a selection filter.
+skipped by a selection filter. A killed mutant stops at its first failure, so its
+list and `diagnostic` cover only the tests up to that point.

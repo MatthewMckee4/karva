@@ -758,9 +758,8 @@ fn literal_module_values_do_not_hide_missing_fixtures(
         "[factory()]"
     )]
     value: &str,
-    #[values("setting", "setting: object", "first = second")] target: &str,
 ) {
-    let conftest = format!("{target} = {value}\n");
+    let conftest = format!("setting = {value}\nsetting2: object = 30\nfirst = second = 30\n");
     let index = index(
         &[
             ("/project/conftest.py", &conftest),

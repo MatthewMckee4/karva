@@ -1,7 +1,4 @@
-use karva_collector::{
-    CollectedModule, CollectedPackage, CollectionSettings, ModuleType, collect_file_for_scheduling,
-};
-
+use std::collections::HashMap;
 use std::thread;
 
 use anyhow::{Context as _, Result};
@@ -9,6 +6,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crossbeam_channel::unbounded;
 use ignore::types::Types;
 use ignore::{WalkBuilder, WalkState};
+use karva_collector::{
+    CollectedModule, CollectedPackage, CollectionSettings, ModuleType, collect_file_for_scheduling,
+};
 use karva_project::path::{TestPath, TestPathFunction};
 
 /// Discovers test modules concurrently in the controller process.
@@ -140,8 +140,28 @@ impl<'a> ParallelCollector<'a> {
     }
 
     /// Collects explicit files, functions, and directories into one package tree.
+    ///
+    /// Parse each selected file at its first selector. Whole-file selections
+    /// still need explicit selectors for functions without a test prefix.
     pub fn collect_all(&self, test_paths: Vec<TestPath>) -> Result<CollectedPackage> {
         let mut session_package = CollectedPackage::new(self.cwd.to_path_buf());
+        let mut selections = HashMap::<_, HashMap<String, Option<Vec<usize>>>>::new();
+        for path in &test_paths {
+            if let TestPath::Function(function) = path {
+                let cases = selections
+                    .entry(function.path.clone())
+                    .or_default()
+                    .entry(function.function_name.clone())
+                    .or_insert_with(|| Some(Vec::new()));
+                if let Some(index) = function.parametrize_index {
+                    if let Some(indices) = cases {
+                        indices.push(index);
+                    }
+                } else {
+                    *cases = None;
+                }
+            }
+        }
 
         for path in test_paths {
             match path {
@@ -150,19 +170,16 @@ impl<'a> ParallelCollector<'a> {
                     session_package.add_package(package);
                 }
                 TestPath::Function(TestPathFunction {
-                    path: file_path,
-                    function_name,
-                    parametrize_index,
+                    path: file_path, ..
                 }) => {
-                    if let Some(mut module) = collect_file_for_scheduling(
-                        &file_path,
-                        self.cwd,
-                        &self.settings,
-                        &[function_name],
-                    )? {
-                        if let Some(case) = parametrize_index {
-                            module.select_case(case);
-                        }
+                    let Some(selectors) = selections.remove(&file_path) else {
+                        continue;
+                    };
+                    let names = selectors.keys().cloned().collect::<Vec<_>>();
+                    if let Some(mut module) =
+                        collect_file_for_scheduling(&file_path, self.cwd, &self.settings, &names)?
+                    {
+                        module.select_cases(&selectors);
                         session_package.add_module(module);
                     }
                 }
@@ -282,6 +299,42 @@ mod tests {
         assert_eq!(module.doctests[0].name, "doctest:@module");
         assert_eq!(module.source_text, "");
         assert!(module.module_body.is_empty());
+    }
+
+    #[test]
+    fn selectors_for_one_file_are_collected_in_a_single_pass() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let root = temp_path(&temp_dir);
+        let test_path = root.join("test_sample.py");
+        std::fs::write(
+            &test_path,
+            "def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n",
+        )
+        .expect("write test file");
+        let select = |name: &str| {
+            TestPath::Function(TestPathFunction {
+                path: test_path.clone(),
+                function_name: name.to_string(),
+                parametrize_index: None,
+            })
+        };
+
+        let package = ParallelCollector::new(root, collection_settings(), 1)
+            .collect_all(vec![
+                select("test_c"),
+                select("test_missing"),
+                select("test_a"),
+                select("test_c"),
+            ])
+            .expect("collect selectors");
+
+        // One pass yields source order; a pass per selector would yield selector order.
+        let names = package.modules[&test_path]
+            .test_function_defs
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["test_a", "test_c"]);
     }
 
     #[cfg(unix)]

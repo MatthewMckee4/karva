@@ -100,7 +100,7 @@ class TestDescriptors:
 fn duplicate_method_names_keep_class_qualified_ids() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestAlpha:
     def test_same(self):
         assert True
@@ -108,7 +108,7 @@ class TestAlpha:
 class TestBeta:
     def test_same(self):
         assert True
-"#,
+",
     );
 
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -129,14 +129,14 @@ class TestBeta:
 fn async_class_methods_run() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import asyncio
 
 class TestAsync:
     async def test_wait(self):
         await asyncio.sleep(0)
         assert True
-"#,
+",
     );
 
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -156,7 +156,7 @@ class TestAsync:
 fn disabled_classes_are_not_collected() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestDisabled:
     __test__ = False
 
@@ -165,7 +165,7 @@ class TestDisabled:
 
 def test_module_function():
     assert True
-"#,
+",
     );
 
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -185,11 +185,11 @@ def test_module_function():
 fn class_failure_reports_qualified_selector() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestFailure:
     def test_assertion(self):
         assert 1 == 2
-"#,
+",
     );
 
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -225,7 +225,7 @@ class TestFailure:
 fn classes_run_across_multiple_workers() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestParallel:
     def test_one(self):
         assert True
@@ -238,7 +238,7 @@ class TestParallel:
 
     def test_four(self):
         assert True
-"#,
+",
     );
 
     assert_cmd_snapshot!(
@@ -259,7 +259,7 @@ class TestParallel:
 fn inherited_methods_and_overrides_use_the_subclass() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class Base:
     def test_inherited(this, tmp_path):
         assert this.value == 42
@@ -271,7 +271,7 @@ class TestChild(Base):
     value = 42
     def test_override(self):
         assert self.value == 42
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
@@ -291,13 +291,13 @@ class TestChild(Base):
 fn unsupported_lifecycle_is_reported() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestSetup:
     def setup_method(self):
         self.flag = True
     def test_flag(self):
         assert self.flag
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -432,7 +432,7 @@ class TestOuter:
 fn inherited_autouse_setup_cannot_be_silently_ignored() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 events = []
@@ -455,7 +455,7 @@ class TestOverride(Base):
 
     def test_unaffected(self):
         assert not events
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -470,6 +470,40 @@ class TestOverride(Base):
 
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn selectors_in_one_file_keep_independent_case_sets() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_function(value):
+    assert value == 0
+
+class TestSelected:
+    @pytest.mark.parametrize("value", [0, 1])
+    def test_case(self, value):
+        assert value == 1
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_classes.py::TestSelected::test_case[1]",
+        "test_classes.py::test_function[0]",
+    ]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::test_function(value=0)
+            PASS [TIME] test_classes::TestSelected::test_case(value=1)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
 
     ----- stderr -----
     ");

@@ -167,7 +167,8 @@ impl Context<'_> {
         let duration = test_case.duration();
         let cache_key = test_case_name.cache_key();
         let result_kind = test_case.outcome().result_kind();
-        self.reporter.report_test_completed(&cache_key, test_case);
+        // Publishing a failure can immediately trigger fail-fast termination.
+        // Write the status line before the controller can stop this worker.
         if let Some(attempt) = self.resume_attempts.get(&cache_key) {
             self.reporter
                 .report_test_attempt(test_case_name, *attempt, result_kind, duration);
@@ -175,6 +176,7 @@ impl Context<'_> {
             self.reporter
                 .report_test_case_result(test_case_name, result_kind, duration);
         }
+        self.reporter.report_test_completed(&cache_key, test_case);
 
         passed
     }

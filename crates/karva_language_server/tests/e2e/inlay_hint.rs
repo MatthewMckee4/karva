@@ -12,6 +12,11 @@ use lsp_types::{
 use super::{TestServer, Workspace};
 
 fn open(server: &mut TestServer, uri: Uri, source: &str) {
+    queue_open(server, uri, source);
+    server.receive_notification::<PublishDiagnosticsNotification>();
+}
+
+fn queue_open(server: &TestServer, uri: Uri, source: &str) {
     server.notify::<DidOpenTextDocumentNotification>(DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri,
@@ -20,7 +25,6 @@ fn open(server: &mut TestServer, uri: Uri, source: &str) {
             text: source.to_owned(),
         },
     });
-    server.receive_notification::<PublishDiagnosticsNotification>();
 }
 
 fn params(uri: Uri, range: Range) -> InlayHintParams {
@@ -267,30 +271,31 @@ fn cancels_inlay_hints_without_leaving_a_request_pending() {
 #[test]
 fn rejects_hints_from_stale_document_versions() {
     let workspace = Workspace::new();
-    let mut server = TestServer::with_workspace(ClientCapabilities::default(), workspace.folder());
     let uri = workspace.uri("test_hints.py");
-    open(
-        &mut server,
-        uri.clone(),
-        "def test_example(tmp_path): pass\n",
-    );
-    let id = server.send_request::<InlayHintRequest>(params(
-        uri.clone(),
-        Range::new(Position::new(0, 0), Position::new(1, 0)),
-    ));
-    server.notify::<DidChangeTextDocumentNotification>(DidChangeTextDocumentParams {
-        text_document: VersionedTextDocumentIdentifier {
-            text_document_identifier: TextDocumentIdentifier::new(uri.clone()),
-            version: 2,
-        },
-        content_changes: vec![
-            TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
-                TextDocumentContentChangeWholeDocument {
-                    text: "def test_example(): pass\n".to_owned(),
+    let (mut server, id) = TestServer::with_queued_messages(
+        super::TestServerBuilder::new().with_workspace(workspace.folder()),
+        |server| {
+            queue_open(server, uri.clone(), "def test_example(tmp_path): pass\n");
+            let id = server.send_request::<InlayHintRequest>(params(
+                uri.clone(),
+                Range::new(Position::new(0, 0), Position::new(1, 0)),
+            ));
+            server.notify::<DidChangeTextDocumentNotification>(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    text_document_identifier: TextDocumentIdentifier::new(uri.clone()),
+                    version: 2,
                 },
-            ),
-        ],
-    });
+                content_changes: vec![
+                    TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(
+                        TextDocumentContentChangeWholeDocument {
+                            text: "def test_example(): pass\n".to_owned(),
+                        },
+                    ),
+                ],
+            });
+            id
+        },
+    );
     let error = server
         .receive_response(&id)
         .response_result

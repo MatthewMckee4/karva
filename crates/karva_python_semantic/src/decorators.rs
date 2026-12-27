@@ -54,27 +54,79 @@ pub enum KnownBinding {
     Unknown,
 }
 
-/// Module-level names that can identify Karva and pytest decorators.
+/// History of the module-level names that can identify Karva and pytest decorators.
+///
+/// Statements are applied once, in source order. [`Self::before`] then answers for
+/// any position without replaying the module.
 #[derive(Clone, Debug)]
 pub struct DecoratorBindings {
-    names: HashMap<String, KnownBinding>,
-    // Namespace aliases share attribute writes.
-    karva_parametrize_rebound: bool,
-    pytest_mark_rebound: bool,
+    names: HashMap<String, BindingHistory>,
+
+    /// Start of the statement being applied, or `None` for predefined names.
+    position: Option<TextSize>,
+
+    /// Start of the first statement that writes `karva.tags.parametrize`.
+    /// Namespace aliases share attribute writes.
+    karva_parametrize_rebound: Option<TextSize>,
+
+    /// Start of the first statement that writes an attribute of `pytest.mark`.
+    pytest_mark_rebound: Option<TextSize>,
+}
+
+/// Values taken by one name, in source order.
+#[derive(Clone, Debug)]
+struct BindingHistory {
+    latest: BindingChange,
+
+    /// Superseded values; empty, and so unallocated, for names bound only once.
+    earlier: Vec<BindingChange>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BindingChange {
+    /// Start of the binding statement, or `None` for predefined names.
+    position: Option<TextSize>,
+    binding: KnownBinding,
+}
+
+impl BindingHistory {
+    const fn new(change: BindingChange) -> Self {
+        Self {
+            latest: change,
+            earlier: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, change: BindingChange) {
+        if self.latest.binding != change.binding {
+            self.earlier.push(self.latest);
+            self.latest = change;
+        }
+    }
+}
+
+/// Decorator bindings visible at one position in a module.
+#[derive(Clone, Copy, Debug)]
+pub struct VisibleBindings<'a> {
+    bindings: &'a DecoratorBindings,
+
+    /// Statements starting here or later are not visible; `None` hides nothing.
+    limit: Option<TextSize>,
 }
 
 impl Default for DecoratorBindings {
     fn default() -> Self {
-        let mut names = HashMap::new();
+        let mut bindings = Self {
+            names: HashMap::new(),
+            position: None,
+            karva_parametrize_rebound: None,
+            pytest_mark_rebound: None,
+        };
         // Keep the historical shorthand accepted by collection. Imports and
         // assignments can explicitly replace these fallback names.
-        names.insert("fixture".to_owned(), KnownBinding::Fixture);
-        names.insert("parametrize".to_owned(), KnownBinding::Parametrize);
-        Self {
-            names,
-            karva_parametrize_rebound: false,
-            pytest_mark_rebound: false,
-        }
+        bindings.set("fixture", KnownBinding::Fixture);
+        bindings.set("parametrize", KnownBinding::Parametrize);
+        bindings
     }
 }
 
@@ -99,31 +151,25 @@ impl DecoratorBindings {
         bindings
     }
 
-    /// Returns bindings visible immediately before `offset` in a module.
-    pub fn before(statements: &[Stmt], offset: TextSize) -> Self {
-        let mut bindings = Self::default();
-        for statement in statements {
-            if statement.range().start() >= offset {
-                break;
-            }
-            bindings.update(statement);
+    /// Returns the bindings visible to a statement starting at `offset`.
+    pub const fn before(&self, offset: TextSize) -> VisibleBindings<'_> {
+        VisibleBindings {
+            bindings: self,
+            limit: Some(offset),
         }
-        bindings
     }
 
-    /// Returns the statically known binding for `name`, including an explicit
-    /// [`KnownBinding::Unknown`] shadowing a built-in shorthand.
-    pub fn get(&self, name: &str) -> Option<KnownBinding> {
-        self.names.get(name).copied()
+    /// Returns the bindings left by every statement applied so far.
+    pub const fn latest(&self) -> VisibleBindings<'_> {
+        VisibleBindings {
+            bindings: self,
+            limit: None,
+        }
     }
 
-    /// Returns the known binding represented by a possibly qualified expression.
-    pub fn binding_for(&self, expression: &Expr) -> Option<KnownBinding> {
-        self.namespace_binding(expression)
-    }
-
-    /// Applies one module-level statement to the visible-name environment.
+    /// Applies the next module-level statement; callers must follow source order.
     pub fn update(&mut self, statement: &Stmt) {
+        self.position = Some(statement.range().start());
         match statement {
             Stmt::Import(import) => {
                 for alias in &import.names {
@@ -156,8 +202,16 @@ impl DecoratorBindings {
                         .then_some(module)
                         .flatten()
                         .and_then(|module| match (module, alias.name.as_str()) {
-                            ("karva.tags", "parametrize") if self.karva_parametrize_rebound => None,
-                            ("pytest.mark", "parametrize") if self.pytest_mark_rebound => None,
+                            ("karva.tags", "parametrize")
+                                if self.karva_parametrize_rebound.is_some() =>
+                            {
+                                None
+                            }
+                            ("pytest.mark", "parametrize")
+                                if self.pytest_mark_rebound.is_some() =>
+                            {
+                                None
+                            }
                             _ => known_from_import(module, alias.name.as_str()),
                         })
                         .unwrap_or(KnownBinding::Unknown);
@@ -224,125 +278,30 @@ impl DecoratorBindings {
         }
     }
 
-    /// Returns whether an expression is a known fixture decorator.
-    pub fn is_fixture(&self, expression: &Expr) -> bool {
-        self.is_decorator(expression, KnownBinding::Fixture)
-    }
-
-    /// Returns whether an expression is a known parametrization decorator.
-    pub fn is_parametrize(&self, expression: &Expr) -> bool {
-        self.is_decorator(expression, KnownBinding::Parametrize)
-    }
-
-    /// Recognizes direct pytest marks that cannot add parameter cases.
-    pub fn is_non_parametrize_pytest_mark(&self, expression: &Expr) -> bool {
-        if self.pytest_mark_rebound {
-            return false;
-        }
-        let mark = if let Expr::Call(call) = expression {
-            // A mark called with one callable and no keywords returns that callable.
-            let args = &call.arguments.args;
-            let explicit_keyword = call.arguments.keywords.iter().any(|kw| kw.arg.is_some());
-            if !explicit_keyword
-                && (args.len() == 1 || args.iter().any(|arg| matches!(arg, Expr::Starred(_))))
-            {
-                return false;
-            }
-            call.func.as_ref()
-        } else {
-            expression
-        };
-        matches!(mark, Expr::Attribute(attribute)
-            if self.namespace_binding(&attribute.value) == Some(KnownBinding::PytestMark)
-                && attribute.attr.as_str() != "parametrize"
-                && !attribute.attr.as_str().starts_with('_'))
-    }
-
-    /// Returns whether an expression is a known `usefixtures` decorator.
-    pub fn is_use_fixtures(&self, expression: &Expr) -> bool {
-        self.is_decorator(expression, KnownBinding::UseFixtures)
-    }
-
-    fn is_decorator(&self, expression: &Expr, expected: KnownBinding) -> bool {
-        let expression = match expression {
-            Expr::Call(call) => call.func.as_ref(),
-            expression => expression,
-        };
-        if let Expr::Name(name) = expression {
-            return self.get(name.id.as_str()) == Some(expected);
-        }
-        let Expr::Attribute(attribute) = expression else {
-            return false;
-        };
-        let Some(binding) = self.namespace_binding(attribute.value.as_ref()) else {
-            return false;
-        };
-        if attribute.attr.as_str() == "parametrize" {
-            return expected == KnownBinding::Parametrize
-                && match binding {
-                    KnownBinding::KarvaTags => !self.karva_parametrize_rebound,
-                    KnownBinding::PytestMark => !self.pytest_mark_rebound,
-                    _ => false,
-                };
-        }
-        matches!(
-            (binding, attribute.attr.as_str(), expected),
-            (
-                KnownBinding::Karva | KnownBinding::Pytest,
-                "fixture",
-                KnownBinding::Fixture
-            ) | (
-                KnownBinding::KarvaTags,
-                "use_fixtures",
-                KnownBinding::UseFixtures
-            ) | (
-                KnownBinding::PytestMark,
-                "usefixtures",
-                KnownBinding::UseFixtures
-            )
-        )
-    }
-
     fn set(&mut self, name: &str, binding: KnownBinding) {
-        self.names.insert(name.to_owned(), binding);
-    }
-
-    fn namespace_binding(&self, expression: &Expr) -> Option<KnownBinding> {
-        match expression {
-            Expr::Name(name) => self.get(name.id.as_str()),
-            Expr::Attribute(attribute) => {
-                let namespace = self.namespace_binding(attribute.value.as_ref())?;
-                match (namespace, attribute.attr.as_str()) {
-                    (KnownBinding::Karva, "tags") => Some(KnownBinding::KarvaTags),
-                    (KnownBinding::Pytest, "mark") => Some(KnownBinding::PytestMark),
-                    (KnownBinding::Collections, "abc") => Some(KnownBinding::CollectionsAbc),
-                    (KnownBinding::Typing, "Iterator") => Some(KnownBinding::Iterator),
-                    (KnownBinding::Typing, "Generator") => Some(KnownBinding::Generator),
-                    (KnownBinding::Typing, "AsyncIterator") => Some(KnownBinding::AsyncIterator),
-                    (KnownBinding::Typing, "AsyncGenerator") => Some(KnownBinding::AsyncGenerator),
-                    (KnownBinding::CollectionsAbc, "Iterator") => Some(KnownBinding::Iterator),
-                    (KnownBinding::CollectionsAbc, "Generator") => Some(KnownBinding::Generator),
-                    (KnownBinding::CollectionsAbc, "AsyncIterator") => {
-                        Some(KnownBinding::AsyncIterator)
-                    }
-                    (KnownBinding::CollectionsAbc, "AsyncGenerator") => {
-                        Some(KnownBinding::AsyncGenerator)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
+        let change = BindingChange {
+            position: self.position,
+            binding,
+        };
+        if let Some(history) = self.names.get_mut(name) {
+            history.record(change);
+        } else {
+            self.names
+                .insert(name.to_owned(), BindingHistory::new(change));
         }
     }
 
     fn bind_target(&mut self, target: &Expr) {
         match target {
             Expr::Name(name) => self.set(&name.id, KnownBinding::Unknown),
-            Expr::Attribute(attribute) => match self.namespace_binding(&attribute.value) {
+            Expr::Attribute(attribute) => match self.latest().binding_for(&attribute.value) {
                 Some(KnownBinding::KarvaTags) if attribute.attr.as_str() == "parametrize" => {
-                    self.karva_parametrize_rebound = true;
+                    self.karva_parametrize_rebound =
+                        self.karva_parametrize_rebound.or(self.position);
                 }
-                Some(KnownBinding::PytestMark) => self.pytest_mark_rebound = true,
+                Some(KnownBinding::PytestMark) => {
+                    self.pytest_mark_rebound = self.pytest_mark_rebound.or(self.position);
+                }
                 _ => {}
             },
             Expr::List(list) => {
@@ -459,9 +418,150 @@ impl DecoratorBindings {
     }
 
     fn invalidate_known_bindings(&mut self) {
-        for binding in self.names.values_mut() {
-            *binding = KnownBinding::Unknown;
+        let change = BindingChange {
+            position: self.position,
+            binding: KnownBinding::Unknown,
+        };
+        for history in self.names.values_mut() {
+            history.record(change);
         }
+    }
+}
+
+impl VisibleBindings<'_> {
+    /// Returns the statically known binding for `name`, including an explicit
+    /// [`KnownBinding::Unknown`] shadowing a built-in shorthand.
+    pub fn get(self, name: &str) -> Option<KnownBinding> {
+        let history = self.bindings.names.get(name)?;
+        if self.sees(history.latest.position) {
+            return Some(history.latest.binding);
+        }
+        let visible = history
+            .earlier
+            .partition_point(|change| self.sees(change.position));
+        history.earlier[..visible]
+            .last()
+            .map(|change| change.binding)
+    }
+
+    /// Returns the known binding represented by a possibly qualified expression.
+    pub fn binding_for(self, expression: &Expr) -> Option<KnownBinding> {
+        match expression {
+            Expr::Name(name) => self.get(name.id.as_str()),
+            Expr::Attribute(attribute) => {
+                let namespace = self.binding_for(attribute.value.as_ref())?;
+                match (namespace, attribute.attr.as_str()) {
+                    (KnownBinding::Karva, "tags") => Some(KnownBinding::KarvaTags),
+                    (KnownBinding::Pytest, "mark") => Some(KnownBinding::PytestMark),
+                    (KnownBinding::Collections, "abc") => Some(KnownBinding::CollectionsAbc),
+                    (KnownBinding::Typing, "Iterator") => Some(KnownBinding::Iterator),
+                    (KnownBinding::Typing, "Generator") => Some(KnownBinding::Generator),
+                    (KnownBinding::Typing, "AsyncIterator") => Some(KnownBinding::AsyncIterator),
+                    (KnownBinding::Typing, "AsyncGenerator") => Some(KnownBinding::AsyncGenerator),
+                    (KnownBinding::CollectionsAbc, "Iterator") => Some(KnownBinding::Iterator),
+                    (KnownBinding::CollectionsAbc, "Generator") => Some(KnownBinding::Generator),
+                    (KnownBinding::CollectionsAbc, "AsyncIterator") => {
+                        Some(KnownBinding::AsyncIterator)
+                    }
+                    (KnownBinding::CollectionsAbc, "AsyncGenerator") => {
+                        Some(KnownBinding::AsyncGenerator)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns whether an expression is a known fixture decorator.
+    pub fn is_fixture(self, expression: &Expr) -> bool {
+        self.is_decorator(expression, KnownBinding::Fixture)
+    }
+
+    /// Returns whether an expression is a known parametrization decorator.
+    pub fn is_parametrize(self, expression: &Expr) -> bool {
+        self.is_decorator(expression, KnownBinding::Parametrize)
+    }
+
+    /// Recognizes direct pytest marks that cannot add parameter cases.
+    pub fn is_non_parametrize_pytest_mark(self, expression: &Expr) -> bool {
+        if self.rebound(self.bindings.pytest_mark_rebound) {
+            return false;
+        }
+        let mark = if let Expr::Call(call) = expression {
+            // A mark called with one callable and no keywords returns that callable.
+            let args = &call.arguments.args;
+            let explicit_keyword = call.arguments.keywords.iter().any(|kw| kw.arg.is_some());
+            if !explicit_keyword
+                && (args.len() == 1 || args.iter().any(|arg| matches!(arg, Expr::Starred(_))))
+            {
+                return false;
+            }
+            call.func.as_ref()
+        } else {
+            expression
+        };
+        matches!(mark, Expr::Attribute(attribute)
+            if self.binding_for(&attribute.value) == Some(KnownBinding::PytestMark)
+                && attribute.attr.as_str() != "parametrize"
+                && !attribute.attr.as_str().starts_with('_'))
+    }
+
+    /// Returns whether an expression is a known `usefixtures` decorator.
+    pub fn is_use_fixtures(self, expression: &Expr) -> bool {
+        self.is_decorator(expression, KnownBinding::UseFixtures)
+    }
+
+    fn is_decorator(self, expression: &Expr, expected: KnownBinding) -> bool {
+        let expression = match expression {
+            Expr::Call(call) => call.func.as_ref(),
+            expression => expression,
+        };
+        if let Expr::Name(name) = expression {
+            return self.get(name.id.as_str()) == Some(expected);
+        }
+        let Expr::Attribute(attribute) = expression else {
+            return false;
+        };
+        let Some(binding) = self.binding_for(attribute.value.as_ref()) else {
+            return false;
+        };
+        if attribute.attr.as_str() == "parametrize" {
+            return expected == KnownBinding::Parametrize
+                && match binding {
+                    KnownBinding::KarvaTags => {
+                        !self.rebound(self.bindings.karva_parametrize_rebound)
+                    }
+                    KnownBinding::PytestMark => !self.rebound(self.bindings.pytest_mark_rebound),
+                    _ => false,
+                };
+        }
+        matches!(
+            (binding, attribute.attr.as_str(), expected),
+            (
+                KnownBinding::Karva | KnownBinding::Pytest,
+                "fixture",
+                KnownBinding::Fixture
+            ) | (
+                KnownBinding::KarvaTags,
+                "use_fixtures",
+                KnownBinding::UseFixtures
+            ) | (
+                KnownBinding::PytestMark,
+                "usefixtures",
+                KnownBinding::UseFixtures
+            )
+        )
+    }
+
+    /// Predefined names have no position and are visible everywhere.
+    fn sees(self, position: Option<TextSize>) -> bool {
+        self.limit.is_none_or(|limit| position < Some(limit))
+    }
+
+    /// Whether a namespace write recorded at `position` happened and is visible.
+    fn rebound(self, position: Option<TextSize>) -> bool {
+        position.is_some() && self.sees(position)
     }
 }
 
@@ -498,7 +598,7 @@ fn known_from_import(module: &str, name: &str) -> Option<KnownBinding> {
 /// Returns whether a function has a known fixture decorator under `bindings`.
 pub fn is_fixture_function_with_bindings(
     function: &StmtFunctionDef,
-    bindings: &DecoratorBindings,
+    bindings: VisibleBindings<'_>,
 ) -> bool {
     function
         .decorator_list
@@ -540,17 +640,16 @@ mod tests {
             @other.fixture
             def second(): pass
         "});
-        let bindings =
-            DecoratorBindings::before(&statements, function(&statements, 1).range.start());
+        let history = DecoratorBindings::from_statements(&statements);
+        let bindings = history.before(function(&statements, 1).range.start());
         assert!(is_fixture_function_with_bindings(
             function(&statements, 1),
-            &bindings
+            bindings
         ));
-        let bindings =
-            DecoratorBindings::before(&statements, function(&statements, 2).range.start());
+        let bindings = history.before(function(&statements, 2).range.start());
         assert!(!is_fixture_function_with_bindings(
             function(&statements, 2),
-            &bindings
+            bindings
         ));
     }
 
@@ -567,17 +666,16 @@ mod tests {
             @resource
             def second(): pass
         "});
-        let bindings =
-            DecoratorBindings::before(&statements, function(&statements, 1).range.start());
+        let history = DecoratorBindings::from_statements(&statements);
+        let bindings = history.before(function(&statements, 1).range.start());
         assert!(is_fixture_function_with_bindings(
             function(&statements, 1),
-            &bindings
+            bindings
         ));
-        let bindings =
-            DecoratorBindings::before(&statements, function(&statements, 3).range.start());
+        let bindings = history.before(function(&statements, 3).range.start());
         assert!(!is_fixture_function_with_bindings(
             function(&statements, 3),
-            &bindings
+            bindings
         ));
     }
 
@@ -593,11 +691,11 @@ mod tests {
             @cases('value', [1])
             def test_example(value): pass
         "});
-        let bindings =
-            DecoratorBindings::before(&statements, function(&statements, 2).range.start());
+        let history = DecoratorBindings::from_statements(&statements);
+        let bindings = history.before(function(&statements, 2).range.start());
         assert!(bindings.is_fixture(&function(&statements, 2).decorator_list[0].expression));
         let test = function(&statements, 3);
-        let bindings = DecoratorBindings::before(&statements, test.range.start());
+        let bindings = history.before(test.range.start());
         assert!(bindings.is_parametrize(&test.decorator_list[0].expression));
     }
 
@@ -609,8 +707,9 @@ mod tests {
             @karva.tags.parametrize('value', [1])
             def test_example(value): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let test = function(&statements, 1);
-        let bindings = DecoratorBindings::before(&statements, test.range.start());
+        let bindings = history.before(test.range.start());
         assert!(bindings.is_parametrize(&test.decorator_list[0].expression));
     }
 
@@ -637,17 +736,18 @@ mod tests {
             @relative
             def relative_fixture(): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let after_if = function(&statements, 2);
-        let bindings = DecoratorBindings::before(&statements, after_if.range.start());
-        assert!(!is_fixture_function_with_bindings(after_if, &bindings));
+        let bindings = history.before(after_if.range.start());
+        assert!(!is_fixture_function_with_bindings(after_if, bindings));
         let after_try = function(&statements, 4);
-        let bindings = DecoratorBindings::before(&statements, after_try.range.start());
-        assert!(!is_fixture_function_with_bindings(after_try, &bindings));
+        let bindings = history.before(after_try.range.start());
+        assert!(!is_fixture_function_with_bindings(after_try, bindings));
         let relative_fixture = function(&statements, 6);
-        let bindings = DecoratorBindings::before(&statements, relative_fixture.range.start());
+        let bindings = history.before(relative_fixture.range.start());
         assert!(!is_fixture_function_with_bindings(
             relative_fixture,
-            &bindings
+            bindings
         ));
     }
 
@@ -664,9 +764,10 @@ mod tests {
             @fixture
             def after_while(): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let after_while = function(&statements, 2);
-        let bindings = DecoratorBindings::before(&statements, after_while.range.start());
-        assert!(!is_fixture_function_with_bindings(after_while, &bindings));
+        let bindings = history.before(after_while.range.start());
+        assert!(!is_fixture_function_with_bindings(after_while, bindings));
     }
 
     #[test]
@@ -686,15 +787,16 @@ mod tests {
             @fixture
             def wildcard(): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let annotated = function(&statements, 2);
-        let bindings = DecoratorBindings::before(&statements, annotated.range.start());
-        assert!(is_fixture_function_with_bindings(annotated, &bindings));
+        let bindings = history.before(annotated.range.start());
+        assert!(is_fixture_function_with_bindings(annotated, bindings));
         let named = function(&statements, 4);
-        let bindings = DecoratorBindings::before(&statements, named.range.start());
-        assert!(!is_fixture_function_with_bindings(named, &bindings));
+        let bindings = history.before(named.range.start());
+        assert!(!is_fixture_function_with_bindings(named, bindings));
         let wildcard = function(&statements, 6);
-        let bindings = DecoratorBindings::before(&statements, wildcard.range.start());
-        assert!(!is_fixture_function_with_bindings(wildcard, &bindings));
+        let bindings = history.before(wildcard.range.start());
+        assert!(!is_fixture_function_with_bindings(wildcard, bindings));
     }
 
     #[test]
@@ -708,9 +810,10 @@ mod tests {
             @fixture
             def after_match(): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let after_match = function(&statements, 2);
-        let bindings = DecoratorBindings::before(&statements, after_match.range.start());
-        assert!(!is_fixture_function_with_bindings(after_match, &bindings));
+        let bindings = history.before(after_match.range.start());
+        assert!(!is_fixture_function_with_bindings(after_match, bindings));
     }
 
     #[test]
@@ -725,11 +828,133 @@ mod tests {
             @pytest.mark.use_fixtures('db')
             def pytest_test(): pass
         "});
+        let history = DecoratorBindings::from_statements(&statements);
         let karva_test = function(&statements, 2);
         let pytest_test = function(&statements, 3);
-        let bindings = DecoratorBindings::before(&statements, karva_test.range.start());
+        let bindings = history.before(karva_test.range.start());
         assert!(bindings.is_use_fixtures(&karva_test.decorator_list[0].expression));
-        let bindings = DecoratorBindings::before(&statements, pytest_test.range.start());
+        let bindings = history.before(pytest_test.range.start());
         assert!(!bindings.is_use_fixtures(&pytest_test.decorator_list[0].expression));
+    }
+
+    /// Replays the visible statements for every offset and compares all answers.
+    #[test]
+    fn single_pass_matches_replaying_the_module_at_every_offset() {
+        let source = indoc! {r"
+            @fixture
+            def predefined(): pass
+
+            import karva, pytest as pt
+            import karva.tags as kt
+            from karva import fixture as resource, tags
+            from pytest import mark
+            from pytest.mark import parametrize as cases
+            from typing import Generator
+
+            @resource
+            def fixture():
+                import pytest
+                resource = pytest.fixture
+
+            class Test:
+                @pt.fixture
+                def cases(self): pass
+
+            if flag:
+                import pytest
+            elif other:
+                kt = custom
+            try:
+                from karva import fixture
+            except ImportError as error:
+                pt = None
+            finally:
+                karva: object = custom
+            import karva, pytest, pytest as pt
+            from karva import fixture as resource
+
+            karva.tags.parametrize = tags.parametrize = custom
+            from karva.tags import parametrize, use_fixtures
+            with manager() as (resource, [first, *rest]):
+                from pytest import fixture
+            mark = pt.mark
+            from pytest import mark
+            mark.custom = value
+            from pytest.mark import parametrize, usefixtures
+            for tags in values: pass
+            while flag:
+                from custom import *
+            else:
+                pt = custom
+            from karva import fixture, tags
+            match value:
+                case fixture: pass
+            from karva import fixture; fixture = fixture; from pytest import fixture
+            del fixture, pt
+            from pytest import *
+            import pytest as pt
+            (pt := custom)
+            late += 1
+
+            @late
+            def last(): pass
+        "};
+        let statements = module(source);
+        let expressions = [
+            "fixture",
+            "resource()",
+            "pt.fixture",
+            "karva.fixture",
+            "cases('value', [1])",
+            "parametrize('value', [1])",
+            "karva.tags.parametrize('value', [1])",
+            "tags.parametrize('value', [1])",
+            "kt.use_fixtures('db')",
+            "use_fixtures('db')",
+            "usefixtures('db')",
+            "pt.mark.parametrize('value', [1])",
+            "pt.mark.usefixtures('db')",
+            "mark.usefixtures('db')",
+            "mark.slow",
+            "Generator",
+        ]
+        .map(|expression| {
+            let Some(Stmt::Expr(statement)) = module(expression).pop() else {
+                panic!("expected an expression statement")
+            };
+            *statement.value
+        });
+        let single_pass = DecoratorBindings::from_statements(&statements);
+        let end = TextSize::of(source).to_u32() + 1;
+
+        for offset in (0..=end).map(TextSize::from) {
+            let visible = statements
+                .iter()
+                .filter(|statement| statement.range().start() < offset)
+                .cloned()
+                .collect::<Vec<_>>();
+            let replayed = DecoratorBindings::from_statements(&visible);
+            let (actual, expected) = (single_pass.before(offset), replayed.latest());
+
+            for name in single_pass.names.keys() {
+                assert_eq!(actual.get(name), expected.get(name), "{name} at {offset:?}");
+            }
+            for expression in &expressions {
+                let answers = |bindings: VisibleBindings<'_>| {
+                    (
+                        bindings.binding_for(expression),
+                        bindings.is_fixture(expression),
+                        bindings.is_parametrize(expression),
+                        bindings.is_use_fixtures(expression),
+                        bindings.is_non_parametrize_pytest_mark(expression),
+                    )
+                };
+                assert_eq!(
+                    answers(actual),
+                    answers(expected),
+                    "{expression:?} at {offset:?}"
+                );
+            }
+        }
     }
 }

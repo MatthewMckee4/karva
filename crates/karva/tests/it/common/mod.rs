@@ -2,7 +2,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::Read;
+use std::io::{Read, Seek, Write};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -295,18 +295,25 @@ fn get_or_create_shared_venv(
             .parent()
             .and_then(Utf8Path::parent)
             .expect("Karva crate must be nested under the worktree root");
-        let venv_name = shared_venv_name(worktree_path, python_version, karva_wheel_path)
-            .expect("Failed to identify shared venv");
-        let venv_path = cache_dir.join(&venv_name);
+        let worktree_identity = checkout_id(worktree_path).expect("Failed to identify checkout");
+        let lock_path = cache_dir.join(format!(
+            "shared-venv-{worktree_identity}-py{python_version}.lock"
+        ));
+        let mut lock_file = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .expect("Failed to open venv lock");
+        lock_file.lock().expect("Failed to acquire venv lock");
 
-        // Use a lock file to coordinate venv creation across parallel test processes
-        let lock_path = cache_dir.join(format!("{venv_name}.lock"));
-        let lock_file = File::create(&lock_path).expect("Failed to create lock file");
-
-        // Acquire exclusive lock (blocks until available)
-        lock_file
-            .lock()
-            .expect("Failed to acquire lock on venv lock file");
+        let run = std::env::var("NEXTEST_RUN_ID").ok();
+        let wheel_identity = wheel_id(&mut lock_file, run.as_deref(), karva_wheel_path)
+            .expect("Failed to identify Karva wheel");
+        let venv_path = cache_dir.join(format!(
+            "shared-venv-{worktree_identity}-py{python_version}-{wheel_identity}"
+        ));
 
         // Check if the shared venv already exists and is valid (after acquiring lock)
         let venv_python = if cfg!(windows) {
@@ -339,21 +346,30 @@ fn get_or_create_shared_venv(
     })
 }
 
-/// Names each reusable environment by checkout and wheel contents.
-///
-/// Wheel bytes avoid filesystem timestamp collisions; old namespaces remain
-/// available because another test process may still be using them.
-fn shared_venv_name(
-    worktree_path: &Utf8Path,
-    python_version: &str,
-    karva_wheel_path: &str,
-) -> anyhow::Result<String> {
+fn checkout_id(worktree_path: &Utf8Path) -> anyhow::Result<String> {
     let worktree_path = dunce::canonicalize(worktree_path.as_std_path())
         .with_context(|| format!("Failed to canonicalize worktree path `{worktree_path}`"))?;
     let mut worktree_hasher = DefaultHasher::new();
     worktree_path.hash(&mut worktree_hasher);
-    let worktree_identity = format!("{:016x}", worktree_hasher.finish());
+    Ok(format!("{:016x}", worktree_hasher.finish()))
+}
 
+/// Nextest launches a process per test against one immutable wheel. Keep the
+/// last run's digest under the venv lock so only its first process reads the
+/// whole wheel. Other runners and new runs always hash the contents again.
+fn wheel_id(lock: &mut File, run: Option<&str>, karva_wheel_path: &str) -> anyhow::Result<String> {
+    if let Some(run) = run {
+        let mut cached = String::new();
+        lock.rewind()?;
+        lock.read_to_string(&mut cached)?;
+        if let Some((id, digest)) = cached.split_once(' ')
+            && id == run
+            && digest.len() == 16
+            && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Ok(digest.to_owned());
+        }
+    }
     let mut wheel_file = File::open(karva_wheel_path)
         .with_context(|| format!("Failed to open Karva wheel `{karva_wheel_path}`"))?;
     let mut wheel_hasher = DefaultHasher::new();
@@ -369,9 +385,12 @@ fn shared_venv_name(
     }
     let wheel_identity = format!("{:016x}", wheel_hasher.finish());
 
-    Ok(format!(
-        "shared-venv-{worktree_identity}-py{python_version}-{wheel_identity}"
-    ))
+    if let Some(run) = run {
+        lock.rewind()?;
+        lock.set_len(0)?;
+        write!(lock, "{run} {wheel_identity}")?;
+    }
+    Ok(wheel_identity)
 }
 
 fn create_and_populate_venv(
@@ -419,16 +438,13 @@ fn create_and_populate_venv(
 
 #[cfg(test)]
 mod tests {
-    use super::shared_venv_name;
+    use super::{checkout_id, wheel_id};
     use camino::Utf8Path;
     use tempfile::tempdir;
 
     #[test]
     fn shared_venv_name_scopes_checkout_identity() {
         let directory = tempdir().expect("temporary directory");
-        let wheel = directory.path().join("karva.whl");
-        std::fs::write(&wheel, b"wheel").expect("wheel");
-        let wheel = wheel.to_str().expect("UTF-8 wheel path");
         let first_path = directory.path().join("first");
         let second_path = directory.path().join("second");
         std::fs::create_dir_all(&first_path).expect("first worktree");
@@ -436,28 +452,27 @@ mod tests {
         let first_path = Utf8Path::from_path(&first_path).expect("UTF-8 worktree path");
         let second_path = Utf8Path::from_path(&second_path).expect("UTF-8 worktree path");
 
-        let first = shared_venv_name(first_path, "3.13", wheel).expect("first venv name");
-        let second = shared_venv_name(second_path, "3.13", wheel).expect("second venv name");
+        let first = checkout_id(first_path).expect("first venv name");
+        let second = checkout_id(second_path).expect("second venv name");
 
         assert_ne!(first, second);
     }
 
     #[test]
-    fn shared_venv_name_scopes_wheel_identity() {
-        let directory = tempdir().expect("temporary directory");
-        let first_wheel = directory.path().join("first.whl");
-        let second_wheel = directory.path().join("second.whl");
-        std::fs::write(&first_wheel, b"first wheel").expect("first wheel");
-        std::fs::write(&second_wheel, b"second wheel").expect("second wheel");
-        let first_wheel = first_wheel.to_str().expect("UTF-8 wheel path");
-        let second_wheel = second_wheel.to_str().expect("UTF-8 wheel path");
-        let worktree_path = directory.path().join("worktree");
-        std::fs::create_dir_all(&worktree_path).expect("worktree");
-        let worktree = Utf8Path::from_path(&worktree_path).expect("UTF-8 worktree path");
-
-        let first = shared_venv_name(worktree, "3.13", first_wheel).expect("first venv name");
-        let second = shared_venv_name(worktree, "3.13", second_wheel).expect("second venv name");
-
+    fn wheel_digest_is_reused_only_within_one_nextest_run() -> anyhow::Result<()> {
+        let directory = tempdir()?;
+        let path = directory.path().join("karva.whl");
+        let wheel = path.to_str().expect("UTF-8 wheel path");
+        let mut lock = tempfile::tempfile()?;
+        std::fs::write(wheel, b"first")?;
+        let first = wheel_id(&mut lock, Some("first"), wheel)?;
+        std::fs::remove_file(wheel)?;
+        assert_eq!(wheel_id(&mut lock, Some("first"), wheel)?, first);
+        std::fs::write(wheel, b"other")?;
+        let second = wheel_id(&mut lock, Some("second"), wheel)?;
         assert_ne!(first, second);
+        std::fs::write(wheel, b"first")?;
+        assert_eq!(wheel_id(&mut lock, None, wheel)?, first);
+        Ok(())
     }
 }

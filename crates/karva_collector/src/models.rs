@@ -123,13 +123,26 @@ impl CollectedModule {
         }
     }
 
-    /// Restrict a single explicit function or method selector to its requested case.
-    pub fn select_case(&mut self, case: usize) {
-        if self.test_function_defs.len() == 1 {
-            self.test_function_selectors
-                .get_or_insert_with(Default::default)
-                .cases
-                .insert(0, vec![case]);
+    /// Apply case selections by qualified name after collecting all selectors
+    /// for this file together. A whole class takes precedence over a method case.
+    pub fn select_cases(&mut self, selectors: &HashMap<String, Option<Vec<usize>>>) {
+        for (index, function) in self.test_function_defs.iter().enumerate() {
+            let name = self.test_selector(index, function);
+            if name
+                .split_once("::")
+                .is_some_and(|(class, _)| selectors.contains_key(class))
+            {
+                continue;
+            }
+            if let Some(Some(cases)) = selectors.get(&name) {
+                let mut cases = cases.clone();
+                cases.sort_unstable();
+                cases.dedup();
+                self.test_function_selectors
+                    .get_or_insert_with(Default::default)
+                    .cases
+                    .insert(index, cases);
+            }
         }
     }
 

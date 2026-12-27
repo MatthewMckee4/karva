@@ -336,16 +336,33 @@ struct TracerState {
     track_cache: HashMap<String, Option<TrackedPath>>,
     /// Memoized result of [`compute_tracked_path`] per live Python code object.
     code_cache: HashMap<usize, TrackedCode>,
-    /// Last executed line per live Python code object for `sys.monitoring` arcs.
-    monitoring_last_lines: HashMap<usize, u32>,
     /// Last executed line per traced frame for `sys.settrace` arcs.
     frame_last_lines: HashMap<usize, u32>,
+}
+
+impl TracerState {
+    /// Moves a cached code object to line `to`, or to its exit for `None`, and
+    /// returns the line it left. The caller must record the resulting arc,
+    /// because later repeats of this transition are skipped.
+    fn advance_code(&mut self, code_id: usize, to: Option<u32>) -> Option<u32> {
+        let cached = self.code_cache.get_mut(&code_id)?;
+        let from = std::mem::replace(&mut cached.last_line, to);
+        cached.transitions.insert((from, to));
+        from
+    }
 }
 
 /// Cached metadata retained with its Python code object to prevent pointer reuse bugs.
 struct TrackedCode {
     code: Py<PyAny>,
+
     info: Option<TrackedCodeInfo>,
+
+    /// Last executed line for `sys.monitoring` arcs, or `None` outside the code object.
+    last_line: Option<u32>,
+
+    /// Line transitions already recorded for `sys.monitoring` arcs.
+    transitions: HashSet<(Option<u32>, Option<u32>)>,
 }
 
 type TrackedPath = Arc<Path>;
@@ -393,6 +410,9 @@ impl CoverageTracer {
         code: &Bound<'_, PyAny>,
         lineno: u32,
     ) -> PyResult<Option<Py<PyAny>>> {
+        if self.skips_transition(code, Some(lineno)) {
+            return Ok(None);
+        }
         if let Some(info) = self.tracked_code_info(code)? {
             self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
         }
@@ -437,6 +457,9 @@ impl CoverageTracer {
         _offset: u32,
         _value: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
+        if self.skips_transition(code, None) {
+            return Ok(());
+        }
         if let Some(info) = self.tracked_code_info(code)? {
             self.record_monitoring_return(code.as_ptr() as usize, info.path, info.first_line);
         }
@@ -562,6 +585,34 @@ impl CoverageTracer {
         }
     }
 
+    /// Advances past a transition that needs no recording, either because this
+    /// code object already recorded it or because the code is untracked. `None`
+    /// is the code object's exit. Returns `false` without changing any state
+    /// when the caller must record the transition.
+    ///
+    /// Branch arcs come from consecutive line events, so those events cannot be
+    /// disabled and hot loops arrive here on every line. Contexts opt out
+    /// because each one must observe the transition again.
+    fn skips_transition(&self, code: &Bound<'_, PyAny>, to: Option<u32>) -> bool {
+        if !self.branches || self.contexts {
+            return false;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        let Some(cached) = state.code_cache.get_mut(&(code.as_ptr() as usize)) else {
+            return false;
+        };
+        if cached.info.is_none() {
+            return true;
+        }
+        if !cached.transitions.contains(&(cached.last_line, to)) {
+            return false;
+        }
+        cached.last_line = to;
+        true
+    }
+
     fn record_monitoring_line(
         &self,
         code_id: usize,
@@ -571,19 +622,16 @@ impl CoverageTracer {
     ) {
         if let Ok(mut state) = self.state.lock() {
             if self.branches {
-                let arc = state
-                    .monitoring_last_lines
-                    .insert(code_id, lineno)
-                    .map_or_else(
-                        || BranchArc {
-                            from: -first_line,
-                            to: line_to_i32(lineno),
-                        },
-                        |from| BranchArc {
-                            from: line_to_i32(from),
-                            to: line_to_i32(lineno),
-                        },
-                    );
+                let arc = state.advance_code(code_id, Some(lineno)).map_or_else(
+                    || BranchArc {
+                        from: -first_line,
+                        to: line_to_i32(lineno),
+                    },
+                    |from| BranchArc {
+                        from: line_to_i32(from),
+                        to: line_to_i32(lineno),
+                    },
+                );
                 record_arc_in_state(&mut state, self.contexts, path.clone(), arc);
             }
             record_line_in_state(&mut state, self.contexts, path, lineno);
@@ -595,7 +643,7 @@ impl CoverageTracer {
             return;
         }
         if let Ok(mut state) = self.state.lock()
-            && let Some(from) = state.monitoring_last_lines.remove(&code_id)
+            && let Some(from) = state.advance_code(code_id, None)
         {
             record_arc_in_state(
                 &mut state,
@@ -679,13 +727,16 @@ impl CoverageTracer {
         };
 
         if let Ok(mut state) = self.state.lock() {
-            state.code_cache.insert(
-                code_id,
-                TrackedCode {
+            // Another thread may have cached this code object and advanced it meanwhile.
+            state
+                .code_cache
+                .entry(code_id)
+                .or_insert_with(|| TrackedCode {
                     code: code.clone().unbind(),
                     info: info.clone(),
-                },
-            );
+                    last_line: None,
+                    transitions: HashSet::new(),
+                });
         }
 
         Ok(info)
