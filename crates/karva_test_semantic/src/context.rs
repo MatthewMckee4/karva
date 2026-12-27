@@ -10,7 +10,7 @@ use karva_metadata::ProjectSettings;
 use karva_python_semantic::{ModulePath, QualifiedFunctionName, QualifiedTestName, TestCacheKey};
 use ruff_python_ast::PythonVersion;
 
-use crate::RunRequest;
+use crate::{InlineUpdateSink, RunRequest};
 
 /// Immutable configuration and reporting services shared by one test run.
 pub struct Context<'a> {
@@ -25,6 +25,9 @@ pub struct Context<'a> {
 
     /// Reporter for outputting test progress and results.
     reporter: &'a dyn Reporter,
+
+    /// Delivery for inline snapshot updates.
+    inline_update_sink: InlineUpdateSink,
 
     /// Cases already committed by an earlier worker generation.
     resume_skip: &'a BTreeSet<TestCacheKey>,
@@ -51,6 +54,7 @@ impl<'a> Context<'a> {
             settings: request.settings,
             python_version: request.python_version,
             reporter: request.reporter,
+            inline_update_sink: request.inline_update_sink.clone(),
             resume_skip: request.resume_skip,
             resume_attempts: request.resume_attempts,
             verbose: request.verbose,
@@ -88,6 +92,10 @@ impl<'a> Context<'a> {
     /// Reporting is independent of Python and can be used by a timeout watchdog.
     pub(super) fn reporter(&self) -> &dyn Reporter {
         self.reporter
+    }
+
+    pub(super) fn inline_update_sink(&self) -> InlineUpdateSink {
+        self.inline_update_sink.clone()
     }
 
     pub(super) fn collection_settings(&'a self) -> CollectionSettings<'a> {

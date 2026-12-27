@@ -21,6 +21,7 @@ karva_logging = { workspace = true }
 karva_metadata = { workspace = true }
 karva_project = { workspace = true }
 karva_python_semantic = { workspace = true }
+karva_snapshot = { workspace = true }
 karva_static = { workspace = true }
 karva_version = { workspace = true }
 
@@ -30,6 +31,7 @@ colored = { workspace = true }
 crossbeam-channel = { workspace = true }
 ctrlc = { workspace = true }
 fastrand = { workspace = true }
+fs-err = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }
 serde_json = { workspace = true }

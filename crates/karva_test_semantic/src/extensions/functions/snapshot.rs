@@ -2,21 +2,26 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Write};
+use std::path;
 use std::process;
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{FromPathBufError, Utf8Path, Utf8PathBuf};
+use karva_python_semantic::TestCacheKey;
 use karva_snapshot::cmd::{CommandOutput, format_cmd_output};
 use karva_snapshot::diff::{format_diff, format_diff_with_path};
 use karva_snapshot::filters::{SnapshotFilter, apply_filters};
 use karva_snapshot::format::{SnapshotFile, SnapshotMetadata};
+use karva_snapshot::inline::InlineUpdate;
 use karva_snapshot::storage::{
     read_snapshot, snapshot_path, write_pending_snapshot, write_snapshot,
 };
 use karva_static::{EnvVars, parse_boolish_env_var};
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
+
+use crate::InlineUpdateSink;
 
 pyo3::create_exception!(
     karva,
@@ -35,16 +40,42 @@ pub struct SnapshotContext {
     test_file: String,
     test_name: String,
     counter: u32,
+
+    /// Case and attempt attached to inline updates so retries supersede each other.
+    cache_key: TestCacheKey,
+    attempt: u32,
+
+    inline_update_sink: InlineUpdateSink,
 }
 
 impl SnapshotContext {
     /// Starts snapshot numbering at zero for one test variant.
-    pub fn new(test_file: String, test_name: String) -> Self {
+    pub fn new(
+        test_file: String,
+        test_name: String,
+        cache_key: TestCacheKey,
+        inline_update_sink: InlineUpdateSink,
+    ) -> Self {
         Self {
             test_file,
             test_name,
             counter: 0,
+            cache_key,
+            attempt: 1,
+            inline_update_sink,
         }
+    }
+
+    /// Copies this identity for one one-based attempt.
+    pub fn for_attempt(&self, attempt: u32) -> Self {
+        Self {
+            attempt,
+            ..self.clone()
+        }
+    }
+
+    fn send_inline_update(&self, update: InlineUpdate) -> io::Result<()> {
+        (self.inline_update_sink)(self.cache_key.clone(), self.attempt, update)
     }
 }
 
@@ -527,22 +558,22 @@ fn handle_inline_snapshot(
         return Ok(());
     }
 
-    let (source_file, lineno) = caller_source_info(py).ok_or_else(|| {
+    let CallerSource {
+        file: source_file,
+        line: lineno,
+        function,
+    } = caller_source_info(py).ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err(
             "Could not determine caller source info for inline snapshot",
         )
     })?;
 
     if update_mode {
-        let fn_name = test_name
-            .rsplit("::")
-            .next()
-            .and_then(|s| s.split('(').next());
-        karva_snapshot::inline::rewrite_inline_snapshot(&source_file, lineno, actual, fn_name)
-            .map_err(|e| {
-                SnapshotMismatchError::new_err(format!("Failed to update inline snapshot: {e}"))
-            })?;
-        return Ok(());
+        // Lambdas and comprehensions have no `def` to check the call against.
+        let function = (!function.starts_with('<')).then_some(function.as_str());
+        return send_inline_update(&source_file, lineno, actual, function).map_err(|e| {
+            SnapshotMismatchError::new_err(format!("Failed to update inline snapshot: {e}"))
+        });
     }
 
     if !is_empty {
@@ -583,26 +614,52 @@ fn handle_inline_snapshot(
     )))
 }
 
-/// Get both the filename and line number of the Python caller using `sys._getframe(0)`.
+/// Locates one inline update and hands it to the controller, which writes each
+/// source file once after every worker has stopped.
+fn send_inline_update(
+    source_file: &str,
+    line: u32,
+    actual: &str,
+    function: Option<&str>,
+) -> io::Result<()> {
+    let source_path = Utf8PathBuf::try_from(path::absolute(source_file)?)
+        .map_err(FromPathBufError::into_io_error)?;
+    let update = InlineUpdate::locate(source_path, line, actual, function)?;
+    SNAPSHOT_CONTEXT.with(|context| {
+        context
+            .borrow()
+            .as_ref()
+            .ok_or_else(|| io::Error::other("no active Karva test"))?
+            .send_inline_update(update)
+    })
+}
+
+/// Python frame calling a snapshot assertion.
+struct CallerSource {
+    file: String,
+    line: u32,
+
+    /// Name of the function whose body contains the call, which may be a helper.
+    function: String,
+}
+
+/// Get the source position of the Python caller using `sys._getframe(0)`.
 ///
 /// Since `assert_snapshot` is a `#[pyfunction]`, it doesn't create a Python frame,
 /// so depth 0 gives the test function's frame.
-fn caller_source_info(py: Python<'_>) -> Option<(String, u32)> {
+fn caller_source_info(py: Python<'_>) -> Option<CallerSource> {
     let sys = py.import("sys").ok()?;
     let frame = sys.call_method1("_getframe", (0,)).ok()?;
-    let lineno = frame.getattr("f_lineno").ok()?.extract::<u32>().ok()?;
-    let filename = frame
-        .getattr("f_code")
-        .ok()?
-        .getattr("co_filename")
-        .ok()?
-        .extract::<String>()
-        .ok()?;
-    Some((filename, lineno))
+    let code = frame.getattr("f_code").ok()?;
+    Some(CallerSource {
+        file: code.getattr("co_filename").ok()?.extract().ok()?,
+        line: frame.getattr("f_lineno").ok()?.extract().ok()?,
+        function: code.getattr("co_name").ok()?.extract().ok()?,
+    })
 }
 
 fn caller_line_number(py: Python<'_>) -> Option<u32> {
-    caller_source_info(py).map(|(_, lineno)| lineno)
+    caller_source_info(py).map(|caller| caller.line)
 }
 
 /// Compute the snapshot name based on test name and counter.

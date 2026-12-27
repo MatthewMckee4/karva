@@ -230,7 +230,9 @@ def test_greeting():
 uv run karva test --snapshot-update
 ```
 
-Karva rewrites your source file, replacing `inline=""` with the actual value.
+Karva rewrites your source file after the tests finish, replacing `inline=""` with the actual value.
+
+The run fails, naming the file, if an update cannot be written. This happens when the source file changes during the run, or when one assertion receives different values, such as from parametrized cases. Use a separate assertion for each value, or a snapshot file.
 
 A mismatch with an existing inline snapshot reports the diff without creating a snapshot file. Run with `--snapshot-update` to replace the inline value.
 

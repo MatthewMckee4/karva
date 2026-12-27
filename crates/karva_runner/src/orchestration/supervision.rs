@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::Result;
+use camino::Utf8Path;
 use karva_diagnostic::AggregatedResults;
 use karva_ipc::ControllerServer;
 use karva_python_semantic::TestCacheKey;
@@ -103,6 +104,11 @@ impl WorkerSupervisor {
     /// Applies every controller event currently available without blocking.
     pub(super) fn dispatch_events(&mut self, server: &mut ControllerServer) -> Result<()> {
         self.dispatcher.dispatch_pending(server)
+    }
+
+    /// Writes inline snapshots received from every generation; call after the final events.
+    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) {
+        self.dispatcher.apply_inline_updates(cwd);
     }
 
     /// Takes final aggregation after materializing deferred crash results.

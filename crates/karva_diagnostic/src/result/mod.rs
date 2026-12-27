@@ -250,6 +250,16 @@ impl RunResults<RenderedDiagnostic> {
             summary, recovery, stderr,
         ));
     }
+
+    /// Fails the run because an inline snapshot could not be written to its source file.
+    pub fn register_inline_update_failure(&mut self, message: &str) {
+        self.add_rendered_run_diagnostic(RenderedDiagnostic::new(
+            "inline-snapshot-update",
+            crate::Severity::Error,
+            message,
+            format!("error[inline-snapshot-update]: {message}\n"),
+        ));
+    }
 }
 
 fn interrupted_test_cache_key(name: &str) -> TestCacheKey {
