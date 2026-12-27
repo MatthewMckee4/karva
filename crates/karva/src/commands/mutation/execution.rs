@@ -18,6 +18,7 @@ use karva_project::Project;
 use karva_runner::{ParallelTestConfig, RunOutput};
 
 use super::files;
+use crate::commands::coverage::combine_worker_coverage;
 
 fn quiet() -> Printer {
     Printer::new(StatusLevel::None, FinalStatusLevel::None)
@@ -41,7 +42,10 @@ fn config(profile: Option<String>) -> ParallelTestConfig {
 pub(super) struct Baseline {
     pub(super) elapsed_seconds: f64,
     pub(super) output: RunOutput,
-    coverage: NativeCoverage,
+
+    /// Test contexts per source line, absent when no worker saved coverage.
+    coverage: Option<NativeCoverage>,
+
     tests: BTreeSet<String>,
 }
 
@@ -75,11 +79,7 @@ pub(super) fn baseline(
     let start = Instant::now();
     let output = karva_runner::run_parallel_tests(&measured, &configuration, &args, quiet())?;
     let elapsed_seconds = start.elapsed().as_secs_f64();
-    let coverage = NativeCoverage::from_worker_files(
-        project.cwd(),
-        karva_coverage::native::CoverageMode::Line,
-        &output.coverage_files,
-    )?;
+    let coverage = combine_worker_coverage(&measured, &output.coverage_files)?;
     let tests = output
         .results
         .test_cases
@@ -97,7 +97,7 @@ pub(super) fn baseline(
 
 /// Extracts escaped test names from contexts and rejects session/unknown coverage.
 fn affected_tests(baseline: &Baseline, mutant: &Mutant) -> Option<BTreeSet<String>> {
-    let file = baseline.coverage.files.get(&mutant.path)?;
+    let file = baseline.coverage.as_ref()?.files.get(&mutant.path)?;
     let end_line = mutant.line
         + mutant
             .original

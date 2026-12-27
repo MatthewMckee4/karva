@@ -2,7 +2,11 @@ use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 
 use anyhow::{Context, Result, bail};
+use camino::Utf8PathBuf;
 use karva_cli::{CoverageAction, CoverageCommand, CoverageFormat, CoverageSort};
+use karva_coverage::native::{CoverageMode, NativeCoverage, WorkerCoverage};
+use karva_coverage_runtime::executable::CoverageExclusions;
+use karva_coverage_runtime::{CoveragePartials, SourceAnalysis};
 use karva_metadata::{ProjectMetadata, ProjectOptionsOverrides};
 use karva_project::Project;
 use karva_project::path::absolute;
@@ -13,6 +17,54 @@ use crate::utils::cwd;
 
 mod combine;
 mod erase;
+
+/// Unions one run's worker payloads with its unexecuted sources.
+///
+/// Returns `None` when no worker saved coverage. An unexecuted source that cannot
+/// be analyzed is logged and also yields `None`: a total that omits it would be
+/// overstated, but it does not invalidate the test results.
+pub(super) fn combine_worker_coverage(
+    project: &Project,
+    worker_files: &[Utf8PathBuf],
+) -> Result<Option<NativeCoverage>> {
+    if worker_files.is_empty() {
+        return Ok(None);
+    }
+
+    let settings = project.settings().coverage();
+    let mode = if settings.branch {
+        CoverageMode::Branch
+    } else {
+        CoverageMode::Line
+    };
+    let exclude_lines = settings
+        .exclude_lines
+        .iter()
+        .map(|pattern| pattern.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let partial_branches = settings
+        .partial_branches
+        .iter()
+        .map(|pattern| pattern.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let exclusions = CoverageExclusions::new(&exclude_lines)?;
+    let partials = CoveragePartials::new(&partial_branches)?;
+
+    let workers = WorkerCoverage::read(project.cwd(), mode, worker_files)?;
+    let analysis = SourceAnalysis {
+        branches: settings.branch,
+        exclusions: &exclusions,
+        partials: &partials,
+        deferred_annotations: workers.deferred_annotations(),
+    };
+    match analysis.unexecuted_sources(&workers.source_roots(), |path| workers.contains(path)) {
+        Ok(unexecuted) => workers.finish(unexecuted).map(Some),
+        Err(error) => {
+            tracing::error!("Failed to save coverage data: {error}");
+            Ok(None)
+        }
+    }
+}
 
 pub fn coverage(args: &CoverageCommand) -> Result<ExitStatus> {
     let cwd = cwd()?;

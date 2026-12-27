@@ -17,10 +17,11 @@ use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
-use crate::branches::{CoveragePartials, branch_analysis_with_exclusions};
-use crate::executable::{CoverageExclusions, SourceLines, executable_lines_with_exclusions};
+use crate::analysis::SourceAnalysis;
+use crate::branches::CoveragePartials;
+use crate::executable::CoverageExclusions;
 use karva_coverage::context::compose_context;
-use karva_coverage::data::{BranchArc, BranchContextEntry, BranchEntry, FileEntry, WorkerFile};
+use karva_coverage::data::{BranchArc, BranchContextEntry, WorkerFile};
 
 /// Context used for execution outside a concrete test lifecycle.
 const SESSION_CONTEXT: &str = "session";
@@ -77,7 +78,11 @@ impl CoveragePhase {
 
 /// Path components inside a source root that suppress tracking. These match
 /// the conventional locations of installed third-party code.
-const PATH_EXCLUDES: &[&str] = &["site-packages", "dist-packages", ".venv", ".tox"];
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "source analysis applies the same rule across private sibling modules"
+)]
+pub(super) const PATH_EXCLUDES: &[&str] = &["site-packages", "dist-packages", ".venv", ".tox"];
 
 /// A live coverage measurement. Drop without calling [`Self::stop_and_save`]
 /// to abandon a partial run; the data file is only persisted via
@@ -1007,87 +1012,11 @@ fn install_settrace(py: Python<'_>, tracer: &Py<CoverageTracer>) -> PyResult<()>
     Ok(())
 }
 
-/// Walk source roots collecting `.py` files so that files which were never
-/// imported during the run still appear in the report at 0% coverage.
-/// Skips directories matching [`PATH_EXCLUDES`] and never follows symlinks
-/// (avoids descending into a symlinked `.venv`).
-fn walk_source_files(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    for root in roots {
-        let metadata = match fs::symlink_metadata(root) {
-            Ok(metadata) => metadata,
-            Err(err) => {
-                tracing::warn!(
-                    path = %root.display(),
-                    "failed to inspect coverage source root: {err}"
-                );
-                continue;
-            }
-        };
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.is_file() {
-            if is_python_source(root) && seen.insert(root.clone()) {
-                out.push(root.clone());
-            }
-        } else if metadata.is_dir() {
-            walk_dir(root, &mut out, &mut seen);
-        }
-    }
-    out
-}
-
-fn walk_dir(dir: &Path, out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(err) => {
-            tracing::warn!(
-                path = %dir.display(),
-                "failed to read coverage source directory: {err}"
-            );
-            return;
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(err) => {
-                tracing::warn!(
-                    path = %dir.display(),
-                    "failed to read coverage source directory entry: {err}"
-                );
-                continue;
-            }
-        };
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(err) => {
-                tracing::warn!(
-                    path = %entry.path().display(),
-                    "failed to inspect coverage source path: {err}"
-                );
-                continue;
-            }
-        };
-        if file_type.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if file_type.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if PATH_EXCLUDES.contains(&name) {
-                continue;
-            }
-            walk_dir(&path, out, seen);
-        } else if file_type.is_file() && is_python_source(&path) && seen.insert(path.clone()) {
-            out.push(path);
-        }
-    }
-}
-
-fn is_python_source(path: &Path) -> bool {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "source analysis applies the same rule across private sibling modules"
+)]
+pub(super) fn is_python_source(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()) == Some("py")
 }
 
@@ -1116,23 +1045,24 @@ fn save_data(
     partials: &CoveragePartials,
 ) -> std::io::Result<()> {
     let CollectedCoverage {
-        mut executed,
+        executed,
         mut contexts,
         mut arcs,
         mut arc_contexts,
         deferred_annotations,
     } = collected;
-    for path in walk_source_files(roots) {
-        executed.entry(path).or_default();
-    }
 
+    let analysis = SourceAnalysis {
+        branches,
+        exclusions,
+        partials,
+        deferred_annotations,
+    };
     let mut files = BTreeMap::new();
     for (path, hits) in executed {
-        let SourceLines {
-            executable,
-            excluded,
-            continuations,
-        } = executable_lines_with_exclusions(&path, exclusions, deferred_annotations)?;
+        let Some((mut file, continuations)) = analysis.analyze(&path)? else {
+            continue;
+        };
         let logical_line = |line: u32| continuations.get(&line).copied().unwrap_or(line);
         let logical_arc = |arc: BranchArc| {
             let translate = |line: i32| {
@@ -1143,35 +1073,29 @@ fn save_data(
                 to: translate(arc.to),
             }
         };
-        let hits = hits.into_iter().map(logical_line).collect::<HashSet<_>>();
-        if executable.is_empty() {
-            continue;
-        }
-        let mut executed_lines: Vec<u32> = hits.intersection(&executable).copied().collect();
-        executed_lines.sort_unstable();
-        let mut executable_lines_vec: Vec<u32> = executable.into_iter().collect();
-        executable_lines_vec.sort_unstable();
-        let mut context_lines = BTreeMap::<_, BTreeSet<_>>::new();
+
+        file.executed = hits
+            .into_iter()
+            .map(logical_line)
+            .filter(|line| file.executable.binary_search(line).is_ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         for (line, contexts) in contexts.remove(&path).unwrap_or_default() {
             let line = logical_line(line);
-            if executed_lines.binary_search(&line).is_ok() {
-                context_lines.entry(line).or_default().extend(contexts);
+            if file.executed.binary_search(&line).is_ok() {
+                file.contexts.entry(line).or_default().extend(contexts);
             }
         }
-        let branches = if branches {
-            let (possible, partial) =
-                branch_analysis_with_exclusions(&path, exclusions, partials, deferred_annotations)?;
+
+        if let Some(branches) = &mut file.branches {
             let executed_arcs = arcs
                 .remove(&path)
                 .unwrap_or_default()
                 .into_iter()
                 .map(logical_arc)
                 .filter(|arc| arc.from != arc.to)
-                .collect::<HashSet<_>>();
-            let mut possible_vec: Vec<BranchArc> = possible.iter().copied().collect();
-            possible_vec.sort_unstable();
-            let mut executed_vec: Vec<BranchArc> = executed_arcs.iter().copied().collect();
-            executed_vec.sort_unstable();
+                .collect::<BTreeSet<_>>();
             let mut normalized_contexts = BTreeMap::<_, BTreeSet<_>>::new();
             for (arc, contexts) in arc_contexts.remove(&path).unwrap_or_default() {
                 let arc = logical_arc(arc);
@@ -1179,36 +1103,13 @@ fn save_data(
                     normalized_contexts.entry(arc).or_default().extend(contexts);
                 }
             }
-            let contexts = normalized_contexts
+            branches.executed = executed_arcs.into_iter().collect();
+            branches.contexts = normalized_contexts
                 .into_iter()
-                .map(|(arc, contexts)| BranchContextEntry {
-                    arc,
-                    contexts: contexts.into_iter().collect(),
-                })
+                .map(|(arc, contexts)| BranchContextEntry { arc, contexts })
                 .collect();
-            Some(BranchEntry {
-                possible: possible_vec,
-                executed: executed_vec,
-                contexts,
-                partial: partial.into_iter().collect(),
-            })
-        } else {
-            None
-        };
-        files.insert(
-            path.to_string_lossy().into_owned(),
-            FileEntry {
-                executable: executable_lines_vec,
-                excluded: {
-                    let mut lines: Vec<_> = excluded.into_iter().collect();
-                    lines.sort_unstable();
-                    lines
-                },
-                executed: executed_lines,
-                contexts: context_lines,
-                branches,
-            },
-        );
+        }
+        files.insert(path.to_string_lossy().into_owned(), file);
     }
 
     if let Some(parent) = data_file.parent()
@@ -1222,6 +1123,7 @@ fn save_data(
         .collect();
     let bytes = serde_json::to_vec(&WorkerFile {
         source_roots,
+        deferred_annotations,
         files,
     })?;
     let parent = data_file
