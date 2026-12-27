@@ -107,6 +107,7 @@ def test_tmpdir_factory(tmpdir_factory):
     d2 = tmpdir_factory.mktemp('mydir')
     assert isinstance(d1, pathlib.Path)
     assert d1.exists() and d1.is_dir()
+    assert d2.exists() and d2.is_dir()
     assert d1 != d2, 'numbered mktemp dirs must be unique'
     base = tmpdir_factory.getbasetemp()
     assert isinstance(base, pathlib.Path)

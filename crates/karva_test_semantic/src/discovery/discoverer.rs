@@ -254,9 +254,7 @@ fn build_case_filter(test_paths: &[TestPathFunction], preserve_order: bool) -> C
             Some(None) => {}
             Some(existing @ Some(_)) if test_path.parametrize_index.is_none() => *existing = None,
             Some(Some(indices)) => {
-                if let Some(index) = test_path.parametrize_index
-                    && !indices.contains(&index)
-                {
+                if let Some(index) = test_path.parametrize_index {
                     indices.push(index);
                 }
             }
