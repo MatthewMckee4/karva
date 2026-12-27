@@ -6,8 +6,8 @@ use rstest::rstest;
 
 use karva_python_semantic::TestCacheKey;
 
-use super::super::{Partition, TestOrdering, partition_collected_tests, scheduled_test_count};
-use super::helpers::{collected_package, collected_package_with_files};
+use super::super::{Partition, TestOrdering, scheduled_test_count};
+use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 #[test]

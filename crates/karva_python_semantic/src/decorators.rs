@@ -485,9 +485,16 @@ impl VisibleBindings<'_> {
 
     /// Recognizes direct pytest marks that cannot add parameter cases.
     pub fn is_non_parametrize_pytest_mark(self, expression: &Expr) -> bool {
-        if self.rebound(self.bindings.pytest_mark_rebound) {
-            return false;
-        }
+        !self.rebound(self.bindings.pytest_mark_rebound)
+            && self.is_plain_mark(expression, KnownBinding::PytestMark)
+    }
+
+    /// Recognizes direct `karva.tags` attributes that cannot add parameter cases.
+    pub fn is_non_parametrize_karva_tag(self, expression: &Expr) -> bool {
+        self.is_plain_mark(expression, KnownBinding::KarvaTags)
+    }
+
+    fn is_plain_mark(self, expression: &Expr, namespace: KnownBinding) -> bool {
         let mark = if let Expr::Call(call) = expression {
             // A mark called with one callable and no keywords returns that callable.
             let args = &call.arguments.args;
@@ -502,7 +509,7 @@ impl VisibleBindings<'_> {
             expression
         };
         matches!(mark, Expr::Attribute(attribute)
-            if self.binding_for(&attribute.value) == Some(KnownBinding::PytestMark)
+            if self.binding_for(&attribute.value) == Some(namespace)
                 && attribute.attr.as_str() != "parametrize"
                 && !attribute.attr.as_str().starts_with('_'))
     }

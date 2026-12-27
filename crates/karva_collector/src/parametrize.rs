@@ -1,6 +1,6 @@
 use karva_python_semantic::VisibleBindings;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
-use ruff_python_ast::{Alias, Expr, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Alias, Expr, ExprCall, Stmt, StmtFunctionDef};
 
 /// Statically counts test cases using the bindings visible at the definition.
 ///
@@ -43,7 +43,7 @@ pub fn count_parametrize_cases_with_bindings(
 ///
 /// Accepts both `parametrize("x", [1, 2])` (positional) and
 /// `parametrize(argnames="x", argvalues=[1, 2])` (keyword).
-fn argvalues_arg(call: &ruff_python_ast::ExprCall) -> Option<&Expr> {
+fn argvalues_arg(call: &ExprCall) -> Option<&Expr> {
     if call
         .arguments
         .args
@@ -61,6 +61,42 @@ fn argvalues_arg(call: &ruff_python_ast::ExprCall) -> Option<&Expr> {
         .iter()
         .find(|kw| kw.arg.as_ref().is_some_and(|id| id.as_str() == "argvalues"))
         .map(|kw| &kw.value)
+}
+
+/// Whether a parametrize call cannot give any of its cases an explicit ID.
+///
+/// Only literal values qualify: a name or call could produce a `param` object
+/// carrying its own ID.
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "case naming is shared only by collector modules"
+)]
+pub(super) fn has_unnamed_cases(call: &ExprCall) -> bool {
+    let arguments = &call.arguments;
+    let has_only_names_and_values = arguments.args.len() <= 2
+        && arguments.keywords.iter().all(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|name| matches!(name.as_str(), "argnames" | "argvalues"))
+        });
+    let cases = match argvalues_arg(call) {
+        Some(Expr::List(list)) => &list.elts,
+        Some(Expr::Tuple(tuple)) => &tuple.elts,
+        _ => return false,
+    };
+    has_only_names_and_values
+        && cases.iter().all(|case| {
+            case.is_literal_expr()
+                || matches!(
+                    case,
+                    Expr::Tuple(_)
+                        | Expr::List(_)
+                        | Expr::Dict(_)
+                        | Expr::Set(_)
+                        | Expr::UnaryOp(_)
+                )
+        })
 }
 
 /// Returns the element count of a list or tuple literal, or `None` if the

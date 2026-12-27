@@ -33,6 +33,35 @@ impl Matcher {
     }
 }
 
+/// What source alone establishes about the names one test function reports.
+#[derive(Debug, Clone, Copy)]
+pub enum StaticTestName<'a> {
+    /// Every result uses exactly this name.
+    Exact(&'a str),
+
+    /// Results use this name, optionally followed by parenthesized parameters.
+    MaybeParametrized(&'a str),
+}
+
+impl Matcher {
+    /// Decides a match for every name the test can report, or `None` when it
+    /// depends on text known only at runtime.
+    fn matches_static(&self, name: StaticTestName<'_>) -> Option<bool> {
+        let function = match name {
+            StaticTestName::Exact(name) => return Some(self.matches(name)),
+            StaticTestName::MaybeParametrized(function) => function,
+        };
+        match self {
+            Self::Exact(pattern) => match pattern.strip_prefix(function) {
+                Some(suffix) if suffix.is_empty() || suffix.starts_with('(') => None,
+                _ => Some(false),
+            },
+            Self::Substring(pattern) if function.contains(pattern.as_str()) => Some(true),
+            Self::Substring(_) | Self::Regex(_) | Self::Glob(_) => None,
+        }
+    }
+}
+
 /// A single predicate in the filter DSL, e.g. `test(~login)` or `tag(slow)`.
 #[derive(Debug, Clone)]
 pub enum Predicate {
@@ -71,6 +100,26 @@ impl Expr {
             Self::Not(inner) => !inner.matches(ctx),
             Self::And(lhs, rhs) => lhs.matches(ctx) && rhs.matches(ctx),
             Self::Or(lhs, rhs) => lhs.matches(ctx) || rhs.matches(ctx),
+        }
+    }
+
+    /// Evaluates with three-valued logic, where `None` means undecidable without
+    /// importing the test. Tags are never known statically.
+    fn matches_static(&self, name: StaticTestName<'_>) -> Option<bool> {
+        match self {
+            Self::Predicate(Predicate::Test(matcher)) => matcher.matches_static(name),
+            Self::Predicate(Predicate::Tag(_)) => None,
+            Self::Not(inner) => inner.matches_static(name).map(|matched| !matched),
+            Self::And(lhs, rhs) => match (lhs.matches_static(name), rhs.matches_static(name)) {
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (Some(true), Some(true)) => Some(true),
+                _ => None,
+            },
+            Self::Or(lhs, rhs) => match (lhs.matches_static(name), rhs.matches_static(name)) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            },
         }
     }
 }
@@ -183,6 +232,15 @@ impl FiltersetSet {
     /// Evaluates OR semantics; an empty set deliberately matches everything.
     pub fn matches(&self, ctx: &EvalContext<'_>) -> bool {
         self.filters.is_empty() || self.filters.iter().any(|f| f.matches(ctx))
+    }
+
+    /// Whether no result reported under `name` can match, whatever its tags or parameters.
+    pub fn excludes(&self, name: StaticTestName<'_>) -> bool {
+        !self.filters.is_empty()
+            && self
+                .filters
+                .iter()
+                .all(|filter| filter.expr.matches_static(name) == Some(false))
     }
 }
 
@@ -595,6 +653,8 @@ impl<'a> Parser<'a> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use super::*;
 
     fn ctx<'a>(test_name: &'a str, tag_list: &'a [&'a str]) -> EvalContext<'a> {
@@ -602,6 +662,68 @@ mod tests {
             test_name,
             tags: tag_list,
         }
+    }
+
+    #[rstest]
+    #[case::exact("test(=mod::test_a)", false)]
+    #[case::other_exact("test(=mod::test_b)", true)]
+    #[case::substring("test(~test_a)", false)]
+    #[case::missing_substring("test(~test_b)", true)]
+    #[case::regex("test(/^mod::/)", false)]
+    #[case::missing_regex("test(/^other::/)", true)]
+    #[case::missing_glob("test(#other::*)", true)]
+    #[case::tag("tag(slow)", false)]
+    #[case::not_tag("not tag(slow)", false)]
+    #[case::not_match("not test(~test_a)", true)]
+    #[case::not_miss("not test(~test_b)", false)]
+    #[case::and_miss("tag(slow) & test(~test_b)", true)]
+    #[case::and_unknown("tag(slow) & test(~test_a)", false)]
+    #[case::or_unknown("tag(slow) | test(~test_b)", false)]
+    #[case::or_miss("test(~test_b) | test(~test_c)", true)]
+    #[case::minus_match("tag(slow) - test(~test_a)", true)]
+    #[case::minus_unknown("test(~test_a) - tag(slow)", false)]
+    #[case::not_and_unknown("not (tag(slow) & test(~test_a))", false)]
+    fn exact_name_exclusion(#[case] filter: &str, #[case] excluded: bool) {
+        let filters = FiltersetSet::new(&[filter.to_owned()]).expect("parse");
+        assert_eq!(
+            filters.excludes(StaticTestName::Exact("mod::test_a")),
+            excluded
+        );
+    }
+
+    #[rstest]
+    #[case::exact("test(=mod::test_a)", false)]
+    #[case::exact_case("test(=\"mod::test_a(x=1)\")", false)]
+    #[case::other_exact("test(=mod::test_b)", true)]
+    #[case::exact_longer_name("test(=mod::test_ab)", true)]
+    #[case::substring("test(~x=1)", false)]
+    #[case::missing_substring("test(~test_b)", false)]
+    #[case::not_match("not test(~test_a)", true)]
+    #[case::regex("test(/^other::/)", false)]
+    #[case::glob("test(#other::*)", false)]
+    #[case::and_miss("test(~x=1) & test(=mod::test_b)", true)]
+    fn parametrized_name_exclusion(#[case] filter: &str, #[case] excluded: bool) {
+        let filters = FiltersetSet::new(&[filter.replace("~x=1", "~\"x=1\"")]).expect("parse");
+        assert_eq!(
+            filters.excludes(StaticTestName::MaybeParametrized("mod::test_a")),
+            excluded
+        );
+    }
+
+    #[test]
+    fn exclusion_requires_every_expression_to_miss() {
+        let name = StaticTestName::Exact("mod::test_a");
+        let excludes = |expressions: &[&str]| {
+            let expressions: Vec<_> = expressions.iter().map(ToString::to_string).collect();
+            FiltersetSet::new(&expressions)
+                .expect("parse")
+                .excludes(name)
+        };
+
+        assert!(!excludes(&[]));
+        assert!(excludes(&["test(~test_b)", "test(~test_c)"]));
+        assert!(!excludes(&["test(~test_b)", "tag(slow)"]));
+        assert!(!excludes(&["test(~test_b)", "test(~test_a)"]));
     }
 
     #[test]

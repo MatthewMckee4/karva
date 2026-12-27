@@ -5,10 +5,11 @@ use indoc::indoc;
 use rstest::rstest;
 
 use karva_cli::PartitionSelection;
+use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 
-use super::super::{Partition, TestOrdering, partition_collected_tests};
-use super::helpers::{collected_package, collected_package_with_files};
+use super::super::{Partition, TestOrdering, partition_tests, select_tests};
+use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 #[test]
@@ -221,5 +222,54 @@ fn cached_case_roots_select_opaque_functions_without_selecting_siblings() {
             format!("{test_path}::test_dynamic"),
             format!("{test_path}::test_value[1]"),
         ]
+    );
+}
+
+/// Balances `files` over eight workers after `filter` excludes tests by name.
+fn filtered_worker_paths<const N: usize>(files: [(&str, &str); N], filter: &str) -> Vec<usize> {
+    let (_directory, _paths, package) = collected_package_with_files(files);
+    let filter = FiltersetSet::new(&[filter.to_owned()]).expect("parse filter");
+    let selected = select_tests(
+        &package,
+        &HashMap::new(),
+        &HashSet::new(),
+        LastFailedSelection::All,
+        None,
+        &filter,
+    );
+    let (partitions, _) = partition_tests(
+        selected,
+        8,
+        &HashMap::new(),
+        &HashSet::new(),
+        FailurePriority::Normal,
+        TestOrdering::Stable,
+        false,
+    );
+    partitions.iter().map(Partition::test_count).collect()
+}
+
+#[test]
+fn one_matching_test_keeps_its_module_on_one_worker() {
+    let source = "def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n";
+    assert_eq!(
+        filtered_worker_paths([("test_one.py", source)], "test(=test_one::test_b)"),
+        [3]
+    );
+}
+
+#[test]
+fn excluded_modules_that_must_load_spread_across_workers() {
+    let source = "def test_a(): pass\ndef test_b(): pass\n";
+    assert_eq!(
+        filtered_worker_paths(
+            [
+                ("test_one.py", source),
+                ("test_two.py", source),
+                ("test_three.py", source),
+            ],
+            "test(=test_one::test_b)",
+        ),
+        [2, 2, 2]
     );
 }

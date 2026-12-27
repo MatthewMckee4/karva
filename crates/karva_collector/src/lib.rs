@@ -17,11 +17,13 @@ mod compatibility;
 mod imports;
 mod models;
 mod parametrize;
+mod static_results;
 
 pub use compatibility::{CompatibilityFinding, check_pytest_file};
 pub use imports::project_import_paths;
 pub use models::{CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType};
 pub use parametrize::count_parametrize_cases_with_bindings;
+use static_results::{StaticExpansion, StaticResults};
 
 /// Detects measurement references before releasing scheduling-only syntax.
 fn uses_benchmark(body: &[Stmt]) -> bool {
@@ -173,6 +175,7 @@ fn collect_source_for_scheduling(
     }
 
     let mut bindings = DecoratorBindings::default();
+    let mut static_results = StaticResults::default();
     for statement in module_body {
         if let Stmt::ClassDef(class) = &statement
             && function_names.is_empty()
@@ -181,14 +184,22 @@ fn collect_source_for_scheduling(
         {
             on_test_class(class.name.as_str());
         }
+        static_results.observe(&statement);
+        let expansion = match &statement {
+            Stmt::FunctionDef(function) => StaticExpansion::new(function, bindings.latest()),
+            _ => StaticExpansion::Unknown,
+        };
+
         let selection = select_function(&statement, settings, &function_names, &mut bindings);
         if let (Some(selection), Stmt::FunctionDef(mut function)) = (selection, statement) {
-            if matches!(selection, CollectedFunction::Test(_)) {
+            if let CollectedFunction::Test(case_count) = selection {
+                static_results.add_test(&function, case_count, expansion);
                 function.body = Vec::new();
             }
             selection.add_to(&mut collected_module, function);
         }
     }
+    collected_module.set_static_results(static_results);
 
     Some(collected_module)
 }
@@ -464,6 +475,7 @@ mod tests {
     use indoc::indoc;
 
     use camino::Utf8PathBuf;
+    use rstest::rstest;
     use ruff_python_ast::PythonVersion;
 
     use super::*;
@@ -614,6 +626,85 @@ async def test_metadata(a: int, b: int) -> None:
         assert_eq!(scheduled.doctests[0].name, "doctest:test_metadata");
         assert_eq!(scheduled.doctests[0].range, full.doctests[0].range);
         assert_eq!(scheduled.fixture_function_defs, full.fixture_function_defs);
+    }
+
+    #[rstest]
+    #[case::plain("def test_a(tmp_path): pass", true, true)]
+    #[case::pytest_mark("@pytest.mark.slow\ndef test_a(): pass", true, true)]
+    #[case::karva_tag("@karva.tags.slow\ndef test_a(): pass", true, true)]
+    #[case::parameters(
+        "@pytest.mark.parametrize('x', [1, (2,)])\ndef test_a(x): pass",
+        true,
+        false
+    )]
+    #[case::skip_in_body("def test_a(): pytest.skip()", true, true)]
+    #[case::nested_generator("def test_a():\n    def inner(): yield", true, true)]
+    #[case::ids(
+        "@pytest.mark.parametrize('x', [1], ids=['one'])\ndef test_a(x): pass",
+        false,
+        false
+    )]
+    #[case::param_object(
+        "@pytest.mark.parametrize('x', [pytest.param(1, id='one')])\ndef test_a(x): pass",
+        false,
+        false
+    )]
+    #[case::no_cases("@pytest.mark.parametrize('x', [])\ndef test_a(x): pass", false, false)]
+    #[case::dynamic_cases(
+        "@pytest.mark.parametrize('x', cases())\ndef test_a(x): pass",
+        false,
+        false
+    )]
+    #[case::unknown_decorator("@decorate\ndef test_a(): pass", false, false)]
+    #[case::module_tags("pytestmark = marks\ndef test_a(): pass", false, false)]
+    #[case::generator("def test_a(): yield", false, true)]
+    #[case::duplicate("def test_a(): pass\ndef test_a(): pass", false, true)]
+    #[case::conditional_duplicate(
+        "def test_a(): pass\nif flag:\n    def test_a(): pass",
+        false,
+        true
+    )]
+    #[case::rebound("def test_a(): pass\ntest_a = wrap(test_a)", false, true)]
+    #[case::deleted("def test_a(): pass\ndel test_a", false, true)]
+    #[case::imported_over("def test_a(): pass\nfrom other import test_a", false, true)]
+    #[case::star_import("def test_a(): pass\nfrom other import *", false, true)]
+    #[case::module_skip(
+        "if flag:\n    pytest.skip(allow_module_level=True)\ndef test_a(): pass",
+        false,
+        true
+    )]
+    #[case::importorskip("np = pytest.importorskip('numpy')\ndef test_a(): pass", false, true)]
+    #[case::renamed_importorskip(
+        "from pytest import importorskip as need\nneed('numpy')\ndef test_a(): pass",
+        false,
+        true
+    )]
+    #[case::doctest("'''\n>>> 1\n1\n'''\ndef test_a(): pass", false, true)]
+    fn scheduling_collection_records_static_results(
+        #[case] source: &str,
+        #[case] predictable: bool,
+        #[case] exact_name: bool,
+    ) {
+        let source = format!("{source}\n");
+        let source = source.strip_prefix("'''").map_or_else(
+            || format!("import karva\nimport pytest\n{source}"),
+            |docstring| format!("'''{docstring}"),
+        );
+        let (_temp_dir, root, path) = python_file("test_sample.py", &source);
+        let settings = CollectionSettings {
+            collect_doctests: true,
+            ..settings()
+        };
+
+        let module = collect_file_for_scheduling(&path, &root, &settings, &[], |_| {})
+            .expect("collect file")
+            .expect("module should collect");
+
+        assert_eq!(module.has_predictable_results(), predictable);
+        assert_eq!(
+            module.has_exact_test_name(&module.test_function_defs[0]),
+            exact_name
+        );
     }
 
     #[test]

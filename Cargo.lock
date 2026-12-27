@@ -1111,6 +1111,7 @@ dependencies = [
  "fs-err",
  "indoc",
  "karva_python_semantic",
+ "rstest",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_source_file",
