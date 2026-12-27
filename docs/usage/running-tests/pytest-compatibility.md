@@ -1,0 +1,23 @@
+# Check pytest compatibility
+
+Use `uv run karva check --pytest` to inspect a suite before switching runners.
+The check is static. It reads Python source without importing project modules or
+executing fixtures.
+
+```sh
+uv run karva check --pytest
+uv run karva check --pytest tests/test_api.py tests/fixtures
+```
+
+Findings include a stable code, source location and an action. The command
+returns exit code 1 when it finds a known compatibility gap, which makes it
+suitable for a migration check in CI.
+
+The first checker reports pytest test classes, indirect parametrization, the
+`request` fixture and attributes, pytest hooks, and `pytest_plugins`. A clean
+result means that no known static patterns were found. It does not prove that a
+suite has identical runtime behaviour, and dynamically generated tests and
+plugins still need a comparison run.
+
+Keep running pytest while migrating. The checker is read-only and leaves source
+files unchanged.

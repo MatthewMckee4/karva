@@ -1014,6 +1014,7 @@ dependencies = [
  "insta-cmd",
  "karva_cache",
  "karva_cli",
+ "karva_collector",
  "karva_coverage",
  "karva_coverage_report",
  "karva_coverage_runtime",
