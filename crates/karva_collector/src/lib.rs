@@ -312,6 +312,14 @@ fn collect_class_methods(
     {
         return;
     }
+    // Class marks can expand the method's case count after import. Scheduling only
+    // the method decorator's indices would silently omit the extra combinations.
+    let dynamic = !class.decorator_list.is_empty()
+        || !class.bases().is_empty()
+        || class
+            .body
+            .iter()
+            .any(|statement| matches!(statement, Stmt::Assign(_) | Stmt::AnnAssign(_)));
     let mut methods = Vec::new();
     collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
     for function in methods {
@@ -326,8 +334,11 @@ fn collect_class_methods(
         if is_fixture_function_with_bindings(function, bindings) {
             continue;
         }
-        let selection =
-            CollectedFunction::Test(count_parametrize_cases_with_bindings(function, bindings));
+        let selection = CollectedFunction::Test(if dynamic {
+            None
+        } else {
+            count_parametrize_cases_with_bindings(function, bindings)
+        });
         let mut function = function.clone();
         if scheduling_only {
             function.body = Vec::new();

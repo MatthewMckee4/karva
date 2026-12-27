@@ -141,29 +141,8 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 .take()
                 .unwrap_or_else(|| self.prepare_retry(&settings));
             self.set_coverage_context(&settings.identity.qualified_name, CoveragePhase::Run);
-            let function = match self.input.test.callable_for_attempt(self.py) {
-                Ok(function) => function,
-                Err(error) => {
-                    let diagnostic = crate::diagnostic::test_failure_diagnostic(
-                        self.py,
-                        self.input.test.definition(),
-                        &crate::runner::FixtureArguments::default(),
-                        &error,
-                        self.package_runner.context.is_verbose(),
-                    );
-                    let outcome = TestExecutionOutcome::error(diagnostic);
-                    break TestLifecycleAttempt {
-                        attempt: attempt_number,
-                        outcome,
-                        duration: Duration::ZERO,
-                        captured_output: None,
-                        benchmarks: Vec::new(),
-                    };
-                }
-            };
             let attempt = self.execute_attempt(
                 &settings,
-                &function,
                 &test_name_env_result,
                 attempt_env_result,
                 prepared,

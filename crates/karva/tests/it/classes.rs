@@ -342,3 +342,88 @@ class TestConstructor:
     ----- stderr -----
     ");
 }
+
+#[test]
+fn retry_constructs_another_instance() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+attempts = []
+class TestRetry:
+    def test_retry(self):
+        assert not hasattr(self, "seen")
+        self.seen = True
+        attempts.append(self)
+        assert len(attempts) == 2
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+      TRY 1 FAIL [TIME] test_classes::TestRetry::test_retry
+      TRY 2 PASS [TIME] test_classes::TestRetry::test_retry
+    ────────────
+         Summary [TIME] 1 test run: 1 passed (1 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test_classes::TestRetry::test_retry
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn overlapping_method_selections_preserve_case_indices() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestSelected:
+    @pytest.mark.parametrize("value", [0, 1, 2])
+    def test_case(self, value):
+        assert value != 1
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "test_classes.py::TestSelected::test_case[0]",
+        "test_classes.py::TestSelected::test_case[2]",
+        "test_classes.py::TestSelected::test_case[0]",
+    ]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestSelected::test_case(value=0)
+            PASS [TIME] test_classes::TestSelected::test_case(value=2)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn combines_class_and_method_parameters_without_dropping_cases() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("a", [1, 2])
+class TestOuter:
+    @pytest.mark.parametrize("b", [1, 2, 3])
+    def test_nested(self, a, b):
+        assert a * b
+"#,
+    );
+    assert_cmd_snapshot!(context.command().args(["--num-workers=2", "--status-level=none"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 6 tests run: 6 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
