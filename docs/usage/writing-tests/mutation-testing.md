@@ -71,6 +71,7 @@ mutant, requested tests, measured baseline, and budget.
 Coverage identifies affected tests, which run first. Karva checks the full suite
 before declaring a survivor when the affected tests pass; incomplete mappings
 also fall back to the full suite. `--full-suite` bypasses affected-test ordering.
+Each mutant stops at its first failing test, after any configured retries.
 
 | Outcome | Meaning |
 | --- | --- |

@@ -523,6 +523,92 @@ fn affected_selection_matches_full_suite_and_dependency_changes_invalidate_resul
 }
 
 #[test]
+fn mutants_stop_at_the_first_failure_that_retries_do_not_recover() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            indoc! {r"
+            [tool.karva.profile.default.mutation]
+            sources = ['app.py']
+            operators = ['literal']
+
+            [tool.karva.profile.default.test]
+            max-fail = 5
+            retry = 1
+        "},
+        ),
+        (
+            "app.py",
+            "def enabled():\n    return True\n\ndef unstable():\n    return False\n",
+        ),
+        (
+            "tests/test_app.py",
+            indoc! {r"
+            from app import enabled, unstable
+
+            attempts = []
+
+            def test_recovers_on_retry():
+                attempts.append(None)
+                assert not unstable() or len(attempts) == 2
+
+            def test_enabled():
+                assert enabled() is True
+
+            def test_enabled_again():
+                assert enabled() is True
+        "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    13a8b7fa20cd7bd176d90f5ed43eb2c5 killed app.py:2 enabled
+      affected tests first; full-suite safety check before survival
+    3828d684289d6861753497c013e28749 survived app.py:5 unstable
+      affected tests first; full-suite safety check before survival
+    killed: 1
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/2
+    Completed mutation 2/2
+    ");
+
+    let results = results(&context);
+    let executed = results
+        .records
+        .values()
+        .map(|record| (record.outcome, &record.selected_tests))
+        .collect::<Vec<_>>();
+    insta::assert_debug_snapshot!(executed, @r#"
+    [
+        (
+            Killed,
+            [
+                "tests.test_app::test_enabled",
+            ],
+        ),
+        (
+            Survived,
+            [
+                "tests.test_app::test_enabled",
+                "tests.test_app::test_enabled_again",
+                "tests.test_app::test_recovers_on_retry",
+            ],
+        ),
+    ]
+    "#);
+}
+
+#[test]
 fn concurrent_mutants_use_independent_interpreters_and_original_source() {
     let context = project();
     let source = "counter = 0 # pragma: no mutate\ndef flags():\n    global counter\n    counter += 1 # pragma: no mutate\n    assert counter == 1 # pragma: no mutate\n    return (True, False)\n";

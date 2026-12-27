@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -12,7 +13,7 @@ use karva_coverage::native::NativeCoverage;
 use karva_diagnostic::AggregatedResults;
 use karva_ipc::MutationSource;
 use karva_logging::{FinalStatusLevel, Printer, StatusLevel};
-use karva_metadata::{RunTimeoutSecs, TerminalOptions};
+use karva_metadata::{MaxFail, RunTimeoutSecs, TerminalOptions};
 use karva_mutation::{MUTATION_RESULTS_PATH, Mutant, MutationRecord, MutationResults, Outcome};
 use karva_project::Project;
 use karva_runner::{ParallelTestConfig, RunOutput};
@@ -245,8 +246,11 @@ impl Execution<'_> {
             final_status_level: Some(FinalStatusLevel::None),
             ..TerminalOptions::default()
         });
-        metadata.options.test.get_or_insert_default().run_timeout =
-            Some(RunTimeoutSecs(self.budget_seconds));
+        let test = metadata.options.test.get_or_insert_default();
+        test.run_timeout = Some(RunTimeoutSecs(self.budget_seconds));
+        // One final failure already kills the mutant, whatever limit the profile sets.
+        test.max_fail = Some(MaxFail::from(NonZeroU32::MIN));
+
         let project = Project::from_metadata(metadata);
         let configuration = config(self.profile.clone());
         let mut args = SubTestCommand::default();
