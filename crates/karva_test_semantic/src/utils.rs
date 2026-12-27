@@ -3,10 +3,12 @@ use std::fmt::Write;
 use camino::Utf8Path;
 use karva_static::WorkerEnvVars;
 use pyo3::exceptions::PyRuntimeError;
+use pyo3::ffi::PyObject;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyAnyMethods, PyBool, PyBytes, PyComplex, PyDict, PyFloat, PyInt, PyNone, PyString,
+    PyAnyMethods, PyBool, PyBytes, PyComplex, PyDict, PyFloat, PyFrozenSet, PyInt, PyList, PyNone,
+    PySet, PySlice, PyString, PyTuple,
 };
 use pyo3::{PyResult, Python};
 use ruff_python_ast::Parameters;
@@ -362,12 +364,18 @@ pub fn display_value(value: &Bound<'_, PyAny>) -> String {
 }
 
 fn truncated_display_value(value: &Bound<'_, PyAny>) -> String {
-    let display = display_value(value);
+    let display = BuiltinReprPrefix::render(value).unwrap_or_else(|| display_value(value));
+    truncate_display(value, display)
+}
+
+/// Truncates a display that is complete or extends past [`TRUNCATE_LENGTH`],
+/// keeping the closing quote of string values.
+fn truncate_display(value: &Bound<'_, PyAny>, display: String) -> String {
     if display.chars().count() <= TRUNCATE_LENGTH {
         return display;
     }
-    if value.is_instance_of::<PyString>()
-        && let Ok(raw_value) = value.extract::<String>()
+    if let Ok(string) = value.cast::<PyString>()
+        && let Ok(raw_value) = string.to_str()
     {
         let mut truncated = raw_value.chars().take(TRUNCATE_LENGTH).collect::<String>();
         loop {
@@ -383,6 +391,178 @@ fn truncated_display_value(value: &Bound<'_, PyAny>) -> String {
         }
     }
     truncate_string(&display)
+}
+
+/// Formats a value with `str()` and truncates it for diagnostics.
+pub fn truncated_str(value: &Bound<'_, PyAny>) -> String {
+    // `str()` and `repr()` agree for every supported builtin except strings.
+    let display = if value.is_instance_of::<PyString>() {
+        None
+    } else {
+        BuiltinReprPrefix::render(value)
+    };
+    truncate_string(&display.unwrap_or_else(|| value.to_string()))
+}
+
+/// The start of a builtin value's `repr()`, long enough for [`truncate_string`]
+/// to produce the same result as it would from the complete text.
+///
+/// Every nested value is still visited, because one that runs user code or
+/// cannot be represented changes the complete result wherever it appears.
+/// Visiting is much cheaper than formatting.
+struct BuiltinReprPrefix {
+    /// Matches the complete `repr()` for more than [`TRUNCATE_LENGTH`]
+    /// characters, or in full when shorter. Later text may differ.
+    text: String,
+
+    /// Addresses of the containers being visited, outermost first. The visit
+    /// keeps each container alive, and addresses are only compared.
+    ancestors: Vec<*mut PyObject>,
+}
+
+impl BuiltinReprPrefix {
+    /// Characters take at most four UTF-8 bytes, so longer text always exceeds
+    /// [`TRUNCATE_LENGTH`] characters.
+    const MAX_BYTES: usize = 4 * TRUNCATE_LENGTH;
+
+    /// Deeper values use the complete `repr()`, which owns recursion errors.
+    ///
+    /// Nested lists first fail to render at depth 998, on Python 3.11.
+    const MAX_DEPTH: usize = 100;
+
+    /// Returns `None` when only the complete `repr()` is certain to be right:
+    /// for other types, subclasses, self-referential containers, and integers
+    /// above Python's digit limit. No user code runs in any case.
+    fn render(value: &Bound<'_, PyAny>) -> Option<String> {
+        let mut prefix = Self {
+            text: String::new(),
+            ancestors: Vec::new(),
+        };
+        prefix.visit(value)?;
+        Some(prefix.text)
+    }
+
+    fn is_full(&self) -> bool {
+        self.text.len() > Self::MAX_BYTES
+    }
+
+    fn push(&mut self, text: &str) {
+        if !self.is_full() {
+            self.text.push_str(text);
+        }
+    }
+
+    fn visit(&mut self, value: &Bound<'_, PyAny>) -> Option<()> {
+        if has_builtin_display(value) {
+            return self.visit_scalar(value);
+        }
+
+        if self.ancestors.len() >= Self::MAX_DEPTH || self.ancestors.contains(&value.as_ptr()) {
+            return None;
+        }
+        self.ancestors.push(value.as_ptr());
+
+        if let Ok(dict) = value.cast_exact::<PyDict>() {
+            self.push("{");
+            for (index, (key, item)) in dict.iter().enumerate() {
+                if index > 0 {
+                    self.push(", ");
+                }
+                self.visit(&key)?;
+                self.push(": ");
+                self.visit(&item)?;
+            }
+            self.push("}");
+        } else if let Ok(list) = value.cast_exact::<PyList>() {
+            self.visit_items("[", list.iter(), "]")?;
+        } else if let Ok(tuple) = value.cast_exact::<PyTuple>() {
+            let close = if tuple.len() == 1 { ",)" } else { ")" };
+            self.visit_items("(", tuple.iter(), close)?;
+        } else if let Ok(set) = value.cast_exact::<PySet>() {
+            if set.is_empty() {
+                self.push("set()");
+            } else {
+                self.visit_items("{", set.iter(), "}")?;
+            }
+        } else if let Ok(set) = value.cast_exact::<PyFrozenSet>() {
+            if set.is_empty() {
+                self.push("frozenset()");
+            } else {
+                self.visit_items("frozenset({", set.iter(), "})")?;
+            }
+        } else {
+            return None;
+        }
+
+        self.ancestors.pop();
+        Some(())
+    }
+
+    fn visit_items<'py>(
+        &mut self,
+        open: &str,
+        items: impl Iterator<Item = Bound<'py, PyAny>>,
+        close: &str,
+    ) -> Option<()> {
+        self.push(open);
+        for (index, item) in items.enumerate() {
+            if index > 0 {
+                self.push(", ");
+            }
+            self.visit(&item)?;
+        }
+        self.push(close);
+        Some(())
+    }
+
+    fn visit_scalar(&mut self, value: &Bound<'_, PyAny>) -> Option<()> {
+        if self.is_full() {
+            // Only integers above the digit limit cannot be represented.
+            let representable = !value.is_exact_instance_of::<PyInt>()
+                || value.extract::<i64>().is_ok()
+                || value.repr().is_ok();
+            return representable.then_some(());
+        }
+
+        let py = value.py();
+        let repr = if value.is_exact_instance_of::<PyString>() {
+            let quotes = ["'", "\""].map(|quote| PyString::new(py, quote).into_any());
+            Self::shorten_quoted(value, quotes).and_then(|value| value.repr())
+        } else if value.is_exact_instance_of::<PyBytes>() {
+            let quotes = [b"'", b"\""].map(|quote| PyBytes::new(py, quote).into_any());
+            Self::shorten_quoted(value, quotes).and_then(|value| value.repr())
+        } else {
+            value.repr()
+        };
+        self.text.push_str(repr.ok()?.to_str().ok()?);
+        Some(())
+    }
+
+    /// Cuts long text or bytes while preserving how `repr()` quotes them.
+    ///
+    /// `repr()` picks and escapes quotes based on which ones occur anywhere in
+    /// the value, so quotes found in the value are appended to the cut value.
+    fn shorten_quoted<'py>(
+        value: &Bound<'py, PyAny>,
+        quotes: [Bound<'py, PyAny>; 2],
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if value.len()? <= TRUNCATE_LENGTH {
+            return Ok(value.clone());
+        }
+
+        let mut shortened = value.get_item(PySlice::new(
+            value.py(),
+            0,
+            TRUNCATE_LENGTH.cast_signed(),
+            1,
+        ))?;
+        for quote in quotes {
+            if value.contains(&quote)? {
+                shortened = shortened.add(quote)?;
+            }
+        }
+        Ok(shortened)
+    }
 }
 
 /// Adds a directory path to Python's sys.path at the specified index.
@@ -443,13 +623,14 @@ fn ordered_test_arguments<'a>(
 }
 
 fn has_builtin_display(value: &Bound<'_, PyAny>) -> bool {
-    value.is_exact_instance_of::<PyInt>()
-        || value.is_exact_instance_of::<PyNone>()
+    // Large values check every nested scalar, so the most common types come first.
+    value.is_exact_instance_of::<PyString>()
+        || value.is_exact_instance_of::<PyInt>()
         || value.is_exact_instance_of::<PyBool>()
         || value.is_exact_instance_of::<PyFloat>()
-        || value.is_exact_instance_of::<PyComplex>()
-        || value.is_exact_instance_of::<PyString>()
+        || value.is_exact_instance_of::<PyNone>()
         || value.is_exact_instance_of::<PyBytes>()
+        || value.is_exact_instance_of::<PyComplex>()
 }
 
 fn render_ordered_test_parameters(
@@ -495,15 +676,271 @@ pub fn truncate_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::CString;
+
     use indoc::indoc;
 
     use pyo3::IntoPyObjectExt;
     use pyo3::prelude::*;
-    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyList};
+    use rstest::rstest;
     use ruff_python_ast::Stmt;
     use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 
-    use super::try_render_builtin_test_parameters;
+    use super::{
+        BuiltinReprPrefix, display_value, truncate_display, truncate_string,
+        truncated_display_value, truncated_str, try_render_builtin_test_parameters,
+    };
+
+    /// Evaluates `values`, a list built by Python source.
+    fn python_values<'py>(py: Python<'py>, source: &str) -> Bound<'py, PyList> {
+        let namespace = PyDict::new(py);
+        let source = CString::new(source).expect("source should not contain NUL");
+        py.run(&source, Some(&namespace), None)
+            .expect("build Python values");
+        namespace
+            .get_item("values")
+            .expect("read namespace")
+            .expect("values should exist")
+            .cast_into()
+            .expect("values should be a list")
+    }
+
+    #[track_caller]
+    fn assert_matches_full_rendering(value: &Bound<'_, PyAny>) {
+        let full = display_value(value);
+        assert_eq!(
+            truncated_display_value(value),
+            truncate_display(value, full.clone()),
+            "test name for {full}"
+        );
+        assert_eq!(
+            truncated_str(value),
+            truncate_string(&value.to_string()),
+            "diagnostic for {full}"
+        );
+    }
+
+    #[test]
+    fn bounded_rendering_matches_full_rendering_for_edge_cases() {
+        Python::initialize();
+        Python::attach(|py| {
+            let values = python_values(
+                py,
+                indoc! {r#"
+                    from collections import OrderedDict, namedtuple
+
+                    class Loud(list):
+                        def __repr__(self):
+                            return "loud\0" * 20
+
+                    class Text(str):
+                        def __repr__(self):
+                            return "text" * 20
+
+                    class Raises:
+                        def __repr__(self):
+                            raise ValueError("no repr")
+
+                    def nested(depth, value):
+                        for _ in range(depth):
+                            value = [value]
+                        return value
+
+                    cycle = [1]
+                    cycle.append(cycle)
+                    late_cycle = {"rows": list(range(100))}
+                    late_cycle["self"] = (late_cycle,)
+                    shared = ["shared"]
+                    huge = 10 ** 5000
+
+                    values = [
+                        [], (), {}, set(), frozenset(), "", b"",
+                        [1], (1,), {1: 2}, {1}, frozenset({1}), (1, 2),
+                        [()], ((),), [set()], (frozenset(),), {(1,): [{}]},
+                        (list(range(100)),), ("x" * 100,), tuple(range(100)),
+                        set(range(100)), frozenset(range(100)),
+                        {"rows": [{"id": i} for i in range(100)]},
+                        cycle, late_cycle, [shared, shared], [shared] * 50,
+                        nested(99, 1), nested(100, 1), nested(101, 1), nested(50_000, 1),
+                        huge, [huge], [*range(100), huge], [*range(100), 10 ** 4000], 10 ** 40,
+                        [None, True, False, 1.5, float("nan"), -float("inf"), 1e300, 2j],
+                        Loud(), [Loud()], [*range(100), Loud()],
+                        Text("a" * 50), [Text("a")], [*range(100), Text("a")],
+                        Raises(), [Raises()], [*range(100), Raises()], {"k" * 50: Raises()},
+                        OrderedDict(a=1), namedtuple("Point", "x")(1), bytearray(b"x" * 50),
+                        "\0" * 40, ["\0" * 40], b"\0" * 40, "\\" * 40, "\n" * 40,
+                        "e\u0301" * 40, ["e\u0301" * 40], "\U0001f600" * 40, ["\U0001f600" * 40],
+                        "\ud800" + "a" * 40, "a" * 40 + "\ud800", ["a" * 40 + "\ud800"],
+                    ]
+                    for quotes in ["'", '"', "'\"", "\"'"]:
+                        for text in [quotes * 40, "a" * 60 + quotes, quotes + "a" * 60,
+                                     "a" * 15 + quotes + "b" * 60 + "'", "'" + "a" * 60 + '"']:
+                            values += [text, [text], text.encode(), [text.encode()]]
+                "#},
+            );
+
+            for value in values.iter() {
+                assert_matches_full_rendering(&value);
+            }
+        });
+    }
+
+    #[rstest]
+    fn bounded_rendering_matches_full_rendering_at_each_length(
+        #[values(
+            "'x' * n",
+            "b'x' * n",
+            "['x' * n]",
+            "('x' * n,)",
+            "{'x' * n: 1}",
+            "10 ** n"
+        )]
+        expression: &str,
+    ) {
+        Python::initialize();
+        Python::attach(|py| {
+            let values = python_values(py, &format!("values = [{expression} for n in range(40)]"));
+
+            let mut lengths = Vec::new();
+            for value in values.iter() {
+                assert_matches_full_rendering(&value);
+                lengths.push(display_value(&value).chars().count());
+            }
+
+            for length in [29, 30, 31] {
+                assert!(lengths.contains(&length), "no value of length {length}");
+            }
+        });
+    }
+
+    #[rstest]
+    fn bounded_rendering_matches_full_rendering_for_generated_values(
+        #[values(1, 2, 3, 4)] seed: u32,
+    ) {
+        Python::initialize();
+        Python::attach(|py| {
+            let source = indoc! {r#"
+                import random
+
+                rng = random.Random(SEED)
+                ALPHABET = ["a", "b", " ", "'", '"', "\\", "\n", "\0", "\x7f", "\u00e9",
+                            "\u0301", "\u200b", "\u4e2d", "\U0001f600", "\ud800"]
+
+                class Custom:
+                    def __init__(self, value):
+                        self.value = value
+                    def __repr__(self):
+                        return f"<custom {self.value}>"
+                    def __hash__(self):
+                        return 0
+
+                def size():
+                    return rng.choice([0, 1, 2, 3, 8, 40])
+
+                def text():
+                    alphabet = rng.sample(ALPHABET, rng.randint(1, 4))
+                    return "".join(rng.choices(alphabet, k=rng.choice([0, 1, 5, 28, 29, 30, 31, 90])))
+
+                def scalar():
+                    return rng.choice([
+                        lambda: None,
+                        lambda: rng.random() < 0.5,
+                        lambda: rng.randint(-1000, 1000),
+                        lambda: rng.getrandbits(200),
+                        lambda: rng.uniform(-1e20, 1e20),
+                        lambda: complex(rng.random(), rng.random()),
+                        text,
+                        lambda: text().encode("utf-8", "surrogatepass"),
+                        lambda: Custom(rng.random()) if rng.random() < 0.1 else 0,
+                    ])()
+
+                def hashable(depth):
+                    if depth and rng.random() < 0.3:
+                        kind = rng.choice([tuple, frozenset])
+                        return kind(hashable(depth - 1) for _ in range(min(size(), 8)))
+                    return scalar()
+
+                def value(depth):
+                    if not depth or rng.random() < 0.3:
+                        return scalar()
+                    count = size() if depth > 2 else min(size(), 8)
+                    kind = rng.choice([list, tuple, dict, set, frozenset])
+                    if kind is dict:
+                        return {hashable(1): value(depth - 1) for _ in range(count)}
+                    if kind in (set, frozenset):
+                        return kind(hashable(depth - 1) for _ in range(count))
+                    return kind(value(depth - 1) for _ in range(count))
+
+                values = [value(3) for _ in range(1500)]
+            "#}
+            .replace("SEED", &seed.to_string());
+            let values = python_values(py, &source);
+
+            let mut bounded = 0;
+            for value in values.iter() {
+                assert_matches_full_rendering(&value);
+                bounded += usize::from(BuiltinReprPrefix::render(&value).is_some());
+            }
+
+            assert!(
+                bounded > 750,
+                "only {bounded} values used bounded rendering"
+            );
+        });
+    }
+
+    #[test]
+    fn bounded_rendering_stops_formatting_large_builtin_values() {
+        Python::initialize();
+        Python::attach(|py| {
+            let values = python_values(
+                py,
+                indoc! {r#"
+                    rows = [{"id": i, "name": f"user{i}", "ok": True} for i in range(10_000)]
+                    values = [rows, {"rows": rows}, "a" * 1_000_000, ["a" * 1_000_000]]
+                "#},
+            );
+
+            for value in values.iter() {
+                let prefix = BuiltinReprPrefix::render(&value).expect("value should be builtin");
+                assert!(prefix.len() < 200, "rendered {} bytes", prefix.len());
+            }
+        });
+    }
+
+    #[test]
+    fn values_with_user_code_are_rendered_completely_once() {
+        Python::initialize();
+        Python::attach(|py| {
+            let values = python_values(
+                py,
+                indoc! {r"
+                    calls = []
+
+                    class Counted:
+                        def __repr__(self):
+                            calls.append(1)
+                            return 'counted'
+
+                    values = [[*range(100), Counted()], calls]
+                "},
+            );
+            let value = values.get_item(0).expect("read value");
+
+            assert_eq!(
+                truncated_display_value(&value),
+                "[0, 1, 2, 3, 4, 5, 6, 7, 8,..."
+            );
+            assert_eq!(
+                values
+                    .get_item(1)
+                    .and_then(|calls| calls.len())
+                    .expect("read calls"),
+                1
+            );
+        });
+    }
 
     #[test]
     fn builtin_parameter_renderer_preserves_display_format() {
