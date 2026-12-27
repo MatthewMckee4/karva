@@ -8,6 +8,7 @@ mod cache;
 mod coverage;
 mod enums;
 mod exit_status;
+mod migrate;
 mod mutation;
 mod partition;
 mod show_config;
@@ -25,6 +26,7 @@ pub use enums::{
     CovContext, CovReport, FlakyResult, NoTests, OutputFormat, ResultFormat, RunIgnored,
 };
 pub use exit_status::ExitStatus;
+pub use migrate::MigrateCommand;
 pub use mutation::{
     MutationAction, MutationCommand, MutationFilters, MutationRetestArgs, MutationRunArgs,
 };
@@ -61,6 +63,9 @@ pub enum Command {
 
     /// Test the strength of a Python suite with source mutations.
     Mutate(MutationCommand),
+
+    /// Preview or apply safe migrations from pytest APIs to Karva APIs.
+    Migrate(MigrateCommand),
 
     /// Manage snapshots created by `karva.assert_snapshot()`.
     Snapshot(SnapshotCommand),

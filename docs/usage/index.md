@@ -16,6 +16,7 @@ New to Karva? Start with the [tutorial](../get-started/tutorial.md).
 | Measure coverage | [Coverage](writing-tests/coverage.md) |
 | Share setup and teardown | [Fixtures](fixtures/fixtures.md) |
 | Test multiple inputs | [Parametrize](tags/parametrize.md) |
+| Migrate from pytest | [Migration](migration.md) |
 
 Karva runs many pytest tests, but full compatibility is not a goal.
 Check the [non-goals](non-goals.md) for unsupported features, or
