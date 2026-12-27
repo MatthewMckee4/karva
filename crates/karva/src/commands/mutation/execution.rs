@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use camino::Utf8Path;
 use crossbeam_channel::{Receiver, unbounded};
 use karva_cli::{CovContext, SubTestCommand};
 use karva_coverage::native::NativeCoverage;
@@ -143,6 +144,25 @@ fn affected_tests(baseline: &Baseline, mutant: &Mutant) -> Option<BTreeSet<Strin
     (!tests.is_empty()).then_some(tests)
 }
 
+/// Locates the files defining `tests`, so workers import no other test modules.
+///
+/// Returns `None` when a dotted module name does not lead back to a file, so the
+/// caller can search the whole suite by test name instead.
+fn test_files(root: &Utf8Path, tests: &BTreeSet<String>) -> Option<Vec<String>> {
+    let modules: BTreeSet<_> = tests
+        .iter()
+        .filter_map(|test| test.split("::").next())
+        .collect();
+
+    modules
+        .into_iter()
+        .map(|module| {
+            let path = root.join(format!("{}.py", module.replace('.', "/")));
+            path.is_file().then(|| path.into_string())
+        })
+        .collect()
+}
+
 fn classify(output: &RunOutput) -> Outcome {
     let diagnostics = output.results.run_diagnostics.iter().chain(
         output
@@ -251,6 +271,7 @@ impl Execution<'_> {
         let configuration = config(self.profile.clone());
         let mut args = SubTestCommand::default();
         let mut requested = self.baseline.tests.clone();
+        let mut affected_project = None;
         let affected = (!self.full_suite)
             .then(|| affected_tests(self.baseline, &record.mutant))
             .flatten();
@@ -259,6 +280,11 @@ impl Execution<'_> {
                 .iter()
                 .map(|test| super::filters::test_filter(test))
                 .collect();
+            affected_project = test_files(project.cwd(), &tests).map(|files| {
+                let mut metadata = project.metadata().clone();
+                metadata.options.src.get_or_insert_default().include = Some(files);
+                Project::from_metadata(metadata)
+            });
             requested = tests;
             record.reason = "affected tests first; full-suite safety check before survival".into();
         } else {
@@ -266,7 +292,7 @@ impl Execution<'_> {
         }
         let start = Instant::now();
         let mut output = karva_runner::run_mutation_tests(
-            &project,
+            affected_project.as_ref().unwrap_or(&project),
             &configuration,
             &args,
             quiet(),
