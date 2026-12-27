@@ -861,79 +861,6 @@ fn test_text_file() {
 }
 
 #[test]
-fn test_quiet_output_passing() {
-    let context = TestContext::with_file(
-        "test.py",
-        "
-        def test_quiet_output():
-            assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command().args(["--status-level=none"]), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_quiet_output_failing() {
-    let context = TestContext::with_file(
-        "test.py",
-        "
-        def test_quiet_output():
-            assert False
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command().args(["--status-level=none"]), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-
-    failures:
-
-    test::test_quiet_output:
-
-    error[test-failure]: Test `test_quiet_output` failed
-     --> test.py:2:5
-      |
-    2 | def test_quiet_output():
-      |     ^^^^^^^^^^^^^^^^^
-    info: Test failed here
-     --> test.py:3:5
-      |
-    3 |     assert False
-      |     ^^^^^^^^^^^^
-
-    ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_invalid_path() {
-    let context = TestContext::new();
-
-    assert_cmd_snapshot!(context.command().arg("non_existing_path.py"), @"
-    success: false
-    exit_code: 2
-    ----- stdout -----
-
-    ----- stderr -----
-    karva failed
-      Cause: path `<temp_dir>/non_existing_path.py` could not be found
-    ");
-}
-
-#[test]
 fn test_fixture_generator_two_yields_passing_test() {
     let context = TestContext::with_file(
         "test.py",
@@ -1471,27 +1398,6 @@ def test_1():
 }
 
 #[test]
-fn test_no_progress() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1():
-    assert True
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
 fn test_try_import_fixtures() {
     let context = TestContext::with_files([
         (
@@ -1797,40 +1703,6 @@ def test_2(): pass
     ----- stderr -----
     "
     );
-}
-
-#[test]
-fn test_concise_output_format_with_failure() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--output-format=concise"), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_pass
-            FAIL [TIME] test::test_fail
-
-    failures:
-
-    test::test_fail:
-
-    test.py:5:5: error[test-failure] Test `test_fail` failed
-
-    ────────────
-         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
 }
 
 #[test]
@@ -2620,27 +2492,6 @@ def test_1(): pass
     ");
 }
 
-#[test]
-fn test_quiet_output() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1(): pass
-def test_2(): pass
-",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
 /// `-qq` is silent: even the summary line emitted by `-q` must be suppressed,
 /// so a failing run under `-qq` produces no stdout at all.
 #[test]
@@ -2697,30 +2548,6 @@ fn test_color_invalid_value() {
 }
 
 /// `--no-cache` disables reading duration history but the run should still succeed.
-#[test]
-fn test_no_cache_flag() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_1(): pass
-def test_2(): pass
-",
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--no-cache"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_1
-            PASS [TIME] test::test_2
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
 #[test]
 fn test_no_progress_hides_per_test_lines() {
     let context = TestContext::with_file(

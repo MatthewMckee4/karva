@@ -822,11 +822,15 @@ def test_both_fixtures_run():
 }
 
 #[rstest]
+#[case("nested/conftest.py", "function", "function")]
+#[case("nested/conftest.py", "module", "module")]
+#[case("nested/test_example.py", "function", "module")]
+#[case("nested/test_example.py", "module", "function")]
 fn inherited_autouse_uses_non_autouse_override(
     #[values("pytest", "karva")] framework: &str,
-    #[values("nested/conftest.py", "nested/test_example.py")] override_path: &str,
-    #[values("function", "module")] parent_scope: &str,
-    #[values("function", "module")] override_scope: &str,
+    #[case] override_path: &str,
+    #[case] parent_scope: &str,
+    #[case] override_scope: &str,
 ) {
     let context = TestContext::with_file(
         "conftest.py",

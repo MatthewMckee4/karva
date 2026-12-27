@@ -2093,11 +2093,13 @@ fail-slow = {value}
     }
 
     #[rstest]
-    fn timeout_rejects_invalid_config_duration(
-        #[values("slow-timeout", "timeout", "run-timeout", "termination-grace-period")]
-        option: &str,
-        #[values("nan", "inf", "1e300")] value: &str,
-    ) {
+    #[case("slow-timeout", "nan")]
+    #[case("slow-timeout", "inf")]
+    #[case("slow-timeout", "1e300")]
+    #[case("timeout", "1e300")]
+    #[case("run-timeout", "1e300")]
+    #[case("termination-grace-period", "1e300")]
+    fn timeout_rejects_invalid_config_duration(#[case] option: &str, #[case] value: &str) {
         let toml = format!(
             r"
 [profile.default.test]

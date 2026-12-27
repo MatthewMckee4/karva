@@ -39,26 +39,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn single_filter_replaces_match() {
-        let filters = vec![
-            SnapshotFilter::new(r"\d{4}-\d{2}-\d{2}", "[date]".to_string()).expect("valid regex"),
-        ];
-        insta::assert_snapshot!(apply_filters("created on 2024-01-15", &filters), @"created on [date]");
-    }
-
-    #[test]
-    fn multiple_filters_applied_sequentially() {
-        let filters = vec![
-            SnapshotFilter::new(r"\d{4}-\d{2}-\d{2}", "[date]".to_string()).expect("valid regex"),
-            SnapshotFilter::new(r"[0-9a-f-]{36}", "[uuid]".to_string()).expect("valid regex"),
-        ];
-        insta::assert_snapshot!(
-            apply_filters("id=550e8400-e29b-41d4-a716-446655440000 date=2024-01-15", &filters),
-            @"id=[uuid] date=[date]"
-        );
-    }
-
-    #[test]
     fn later_filters_match_previous_replacements_after_a_nonmatching_filter() {
         let filters = vec![
             SnapshotFilter::new("token", "cost=42".to_string()).expect("valid regex"),

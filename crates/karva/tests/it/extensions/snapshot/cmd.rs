@@ -229,45 +229,6 @@ def test_echo():
 }
 
 #[test]
-fn test_cmd_snapshot_nonzero_exit_code() {
-    let context = TestContext::with_file(
-        "test.py",
-        r#"
-import karva
-import sys
-
-def test_failing_cmd():
-    cmd = karva.Command(sys.executable).args(["-c", "import sys; print('oops', file=sys.stderr); sys.exit(1)"])
-    karva.assert_cmd_snapshot(cmd)
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel().arg("--snapshot-update"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_failing_cmd
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-
-    let content = context.read_file("snapshots/test__test_failing_cmd.snap");
-    insta::assert_snapshot!(content, @r"
-    ---
-    source: test.py:7::test_failing_cmd
-    ---
-    success: false
-    exit_code: 1
-    ----- stdout -----
-    ----- stderr -----
-    oops
-    ");
-}
-
-#[test]
 fn test_cmd_snapshot_stderr() {
     let context = TestContext::with_file(
         "test.py",

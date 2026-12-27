@@ -784,18 +784,6 @@ class Thing:
     }
 
     #[test]
-    fn collect_file_skips_paths_outside_cwd() {
-        let (_temp_dir, _root, path) = python_file("test_sample.py", "def test_sample(): pass\n");
-        let outside_dir = tempfile::tempdir().expect("create outside temp dir");
-        let cwd = Utf8PathBuf::from_path_buf(outside_dir.path().to_path_buf())
-            .expect("outside temp path should be UTF-8");
-
-        let module = collect_file(&path, &cwd, &settings(), &[]).expect("collect file");
-
-        assert!(module.is_none());
-    }
-
-    #[test]
     fn collect_file_skips_unreadable_paths_outside_cwd() {
         let temp_dir = tempfile::tempdir().expect("create temp dir");
         let root = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf())

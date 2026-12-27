@@ -58,7 +58,8 @@ import time
 
 def test_crash_with_disconnected_child():
     if os.fork() == 0:
-        os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+        # Disconnect output too. The escaped-child test covers open pipes.
+        os.closerange(0, os.sysconf("SC_OPEN_MAX"))
         signal.alarm(30)
         Path("descendant_pid").write_text(str(os.getpid()))
         signal.pause()

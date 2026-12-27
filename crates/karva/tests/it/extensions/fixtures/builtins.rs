@@ -1,28 +1,24 @@
-use insta::allow_duplicates;
 use insta_cmd::assert_cmd_snapshot;
-use rstest::rstest;
 
 use crate::common::TestContext;
 
-#[rstest]
-fn test_temp_directory_fixture(#[values("tmp_path", "temp_path", "temp_dir")] fixture_name: &str) {
+#[test]
+fn test_temp_directory_fixture() {
     let test_context = TestContext::with_file(
         "test.py",
-        format!(
-            r"
-                import pathlib
+        r"
+import pathlib
 
-                def test_temp_directory_fixture({fixture_name}):
-                    assert {fixture_name}.exists()
-                    assert {fixture_name}.is_dir()
-                    assert {fixture_name}.is_absolute()
-                    assert isinstance({fixture_name}, pathlib.Path)
-                "
-        ),
+def test_temp_directory_fixture(tmp_path, temp_path, temp_dir):
+    for path in (tmp_path, temp_path, temp_dir):
+        assert path.exists()
+        assert path.is_dir()
+        assert path.is_absolute()
+        assert isinstance(path, pathlib.Path)
+",
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
+    assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
         success: true
         exit_code: 0
         ----- stdout -----
@@ -31,7 +27,6 @@ fn test_temp_directory_fixture(#[values("tmp_path", "temp_path", "temp_dir")] fi
 
         ----- stderr -----
         ");
-    }
 }
 
 #[test]

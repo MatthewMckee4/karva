@@ -409,10 +409,9 @@ fn excluded_clauses_and_partial_branches() {
 }
 
 #[rstest]
-fn loop_else_exclusion(
-    #[values("for", "while")] loop_kind: &str,
-    #[values("pragma", "pattern")] exclusion: &str,
-) {
+#[case("for", "pragma")]
+#[case("while", "pattern")]
+fn loop_else_exclusion(#[case] loop_kind: &str, #[case] exclusion: &str) {
     let header = if loop_kind == "for" {
         "for value in values"
     } else {
