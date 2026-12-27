@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use indoc::indoc;
+use rstest::rstest;
 
 use karva_python_semantic::TestCacheKey;
 
@@ -84,6 +85,92 @@ fn partial_duration_history_spreads_unmeasured_modules_across_workers() {
             .map(Partition::test_count)
             .collect::<Vec<_>>(),
         [5, 5]
+    );
+}
+
+#[rstest]
+fn sub_microsecond_modules_spread_across_workers(#[values(0, 1, 250, 999)] nanos: u64) {
+    let (_temp_dir, _test_paths, package) = collected_package_with_files([
+        ("test_a.py", "def test_cheap(): pass\n"),
+        ("test_b.py", "def test_cheap(): pass\n"),
+        ("test_c.py", "def test_cheap(): pass\n"),
+        ("test_d.py", "def test_cheap(): pass\n"),
+        ("test_e.py", "def test_cheap(): pass\n"),
+        ("test_f.py", "def test_cheap(): pass\n"),
+    ]);
+    let durations = ['a', 'b', 'c', 'd', 'e', 'f']
+        .into_iter()
+        .map(|module| {
+            (
+                TestCacheKey::function_name(&format!("test_{module}::test_cheap")),
+                Duration::from_nanos(nanos),
+            )
+        })
+        .collect();
+
+    let (partitions, _) = partition_collected_tests(
+        &package,
+        3,
+        &durations,
+        &HashSet::new(),
+        LastFailedSelection::All,
+        FailurePriority::Normal,
+        None,
+        TestOrdering::Stable,
+        false,
+    );
+
+    assert_eq!(
+        partitions
+            .iter()
+            .map(Partition::test_count)
+            .collect::<Vec<_>>(),
+        [2, 2, 2]
+    );
+}
+
+#[test]
+fn sub_microsecond_modules_spread_alongside_a_heavy_module() {
+    let (_temp_dir, _test_paths, package) = collected_package_with_files([
+        ("test_a.py", "def test_cheap(): pass\n"),
+        ("test_b.py", "def test_cheap(): pass\n"),
+        ("test_c.py", "def test_cheap(): pass\n"),
+        ("test_d.py", "def test_cheap(): pass\n"),
+        ("test_e.py", "def test_cheap(): pass\n"),
+        ("test_heavy.py", "def test_heavy(): pass\n"),
+    ]);
+    let mut durations: HashMap<_, _> = ['a', 'b', 'c', 'd', 'e']
+        .into_iter()
+        .map(|module| {
+            (
+                TestCacheKey::function_name(&format!("test_{module}::test_cheap")),
+                Duration::from_nanos(250),
+            )
+        })
+        .collect();
+    durations.insert(
+        TestCacheKey::function_name("test_heavy::test_heavy"),
+        Duration::from_millis(10),
+    );
+
+    let (partitions, _) = partition_collected_tests(
+        &package,
+        3,
+        &durations,
+        &HashSet::new(),
+        LastFailedSelection::All,
+        FailurePriority::Normal,
+        None,
+        TestOrdering::Stable,
+        false,
+    );
+
+    assert_eq!(
+        partitions
+            .iter()
+            .map(Partition::test_count)
+            .collect::<Vec<_>>(),
+        [2, 2, 2]
     );
 }
 
