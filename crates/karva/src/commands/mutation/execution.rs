@@ -1,8 +1,9 @@
 //! Baseline validation, conservative coverage selection, and isolated parallel execution.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -223,6 +224,9 @@ struct Execution<'a> {
     budget_seconds: f64,
     full_suite: bool,
     context: &'a str,
+
+    /// Whether each affected-test selection passes without other test modules imported.
+    standalone: Mutex<BTreeMap<BTreeSet<String>, Arc<OnceLock<bool>>>>,
 }
 
 impl Execution<'_> {
@@ -243,6 +247,56 @@ impl Execution<'_> {
         }
         record.duration_seconds = start.elapsed().as_secs_f64();
         record
+    }
+
+    /// Narrows `project` to the files defining `tests`, if the unmodified code passes there.
+    ///
+    /// A test may rely on another test module being imported. It would then fail
+    /// without its mutant being at fault, so each selection is checked once
+    /// against the original `source` before its failures count as kills.
+    /// Returns `None` when that check fails or no test file would be left out.
+    fn standalone_project(
+        &self,
+        project: &Project,
+        tests: &BTreeSet<String>,
+        args: &SubTestCommand,
+        mutation: &MutationSource,
+        source: &str,
+        shutdown: &Receiver<()>,
+    ) -> Option<Project> {
+        let files = test_files(project.cwd(), tests)?;
+        if test_files(project.cwd(), &self.baseline.tests).as_ref() == Some(&files) {
+            return None;
+        }
+
+        let mut metadata = project.metadata().clone();
+        metadata.options.src.get_or_insert_default().include = Some(files);
+        let narrowed = Project::from_metadata(metadata);
+
+        let checked = self
+            .standalone
+            .lock()
+            .ok()?
+            .entry(tests.clone())
+            .or_default()
+            .clone();
+        let passes = checked.get_or_init(|| {
+            let original = MutationSource {
+                source: source.to_owned(),
+                ..mutation.clone()
+            };
+            karva_runner::run_mutation_tests(
+                &narrowed,
+                &config(self.profile.clone()),
+                args,
+                quiet(),
+                original,
+                shutdown,
+            )
+            .is_ok_and(|output| classify(&output) == Outcome::Survived)
+        });
+
+        passes.then_some(narrowed)
     }
 
     fn run(&self, record: &mut MutationRecord, shutdown: &Receiver<()>) -> Result<()> {
@@ -280,11 +334,8 @@ impl Execution<'_> {
                 .iter()
                 .map(|test| super::filters::test_filter(test))
                 .collect();
-            affected_project = test_files(project.cwd(), &tests).map(|files| {
-                let mut metadata = project.metadata().clone();
-                metadata.options.src.get_or_insert_default().include = Some(files);
-                Project::from_metadata(metadata)
-            });
+            affected_project =
+                self.standalone_project(&project, &tests, &args, &mutation, &source, shutdown);
             requested = tests;
             record.reason = "affected tests first; full-suite safety check before survival".into();
         } else {
@@ -413,6 +464,7 @@ pub(super) fn run(
         budget_seconds,
         full_suite,
         context: &context,
+        standalone: Mutex::default(),
     };
     let (jobs_tx, jobs_rx) = unbounded();
     for mutant in pending {
@@ -454,7 +506,8 @@ pub(super) fn run(
             crossbeam_channel::select! {
                 recv(shutdown) -> _ => {
                     cancelled.store(true, Ordering::Relaxed);
-                    for sender in &cancellation { let _ = sender.send(()); }
+                    // Disconnecting, unlike one message, stops every later stage too.
+                    cancellation.clear();
                 }
                 recv(completed_rx) -> completed => {
                     let Ok(record) = completed else { break };
