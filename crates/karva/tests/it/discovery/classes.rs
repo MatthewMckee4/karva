@@ -427,3 +427,50 @@ class TestOuter:
     ----- stderr -----
     ");
 }
+
+#[test]
+fn inherited_autouse_setup_cannot_be_silently_ignored() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+events = []
+
+class Base:
+    @pytest.fixture(autouse=True)
+    def reset(self):
+        yield
+        events.clear()
+
+class TestAffected(Base):
+    def test_first(self):
+        events.append(1)
+
+    def test_second(self):
+        assert not events
+
+class TestOverride(Base):
+    reset = None
+
+    def test_unaffected(self):
+        assert not events
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestOverride::test_unaffected
+
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestAffected` uses unsupported autouse fixture `reset`. Move it to module scope.
+
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

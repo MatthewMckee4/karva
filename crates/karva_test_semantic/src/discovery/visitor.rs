@@ -48,6 +48,9 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     /// Module-level native tags parsed once and shared by every test.
     module_tags: Tags,
 
+    /// Cache class validation so inherited setup is inspected and reported once.
+    valid_classes: HashMap<String, bool>,
+
     /// Issues produced while discovering this module, in source order.
     issues: Vec<DiscoveryIssue>,
 }
@@ -67,6 +70,7 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
             py,
             tried_to_import_module: false,
             module_tags: Tags::default(),
+            valid_classes: HashMap::new(),
             issues: Vec::new(),
         }
     }
@@ -229,95 +233,78 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             return;
         };
 
-        let (py_function, method) = if let Some((class_name, method_name)) =
-            selector.split_once("::")
-        {
-            let Ok(class) = py_module.getattr(class_name) else {
-                self.issues
+        let (py_function, method) =
+            if let Some((class_name, method_name)) = selector.split_once("::") {
+                let Ok(class) = py_module.getattr(class_name) else {
+                    self.issues
                     .push(DiscoveryIssue::Error(DiscoveryError::Import {
                         module_name: self.module.name().to_string(),
                         reason: format!(
                             "test class `{class_name}` was not found while discovering `{selector}`"
                         ),
                     }));
-                return;
-            };
-            for lifecycle in [
-                "setup_method",
-                "teardown_method",
-                "setup_class",
-                "teardown_class",
-            ] {
-                if class.getattr(lifecycle).is_ok() {
-                    self.issues.push(DiscoveryIssue::Error(DiscoveryError::Import {
-                        module_name: self.module.name().to_string(),
-                        reason: format!(
-                            "test class `{class_name}` uses unsupported xUnit lifecycle method `{lifecycle}`"
-                        ),
-                    }));
+                    return;
+                };
+                if !*self
+                    .valid_classes
+                    .entry(class_name.to_owned())
+                    .or_insert_with(|| {
+                        if let Err(error) = validate_test_class(&class, class_name) {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                    module_name: self.module.name().to_string(),
+                                    reason: error,
+                                }));
+                            return false;
+                        }
+                        true
+                    })
+                {
                     return;
                 }
-            }
-            if let Ok(object) = self
-                .py
-                .import("builtins")
-                .and_then(|module| module.getattr("object"))
-                && ["__init__", "__new__"].iter().any(|name| {
-                    class
-                        .getattr(*name)
-                        .and_then(|value| Ok(!value.is(&object.getattr(*name)?)))
-                        .unwrap_or(true)
-                })
-            {
-                self.issues.push(DiscoveryIssue::Error(DiscoveryError::Import {
-                    module_name: self.module.name().to_string(),
-                    reason: format!("test class `{class_name}` defines a custom constructor. Move setup into fixtures."),
-                }));
-                return;
-            }
-            let py_function = match class.getattr(method_name) {
-                Ok(function) => function,
-                Err(error) => {
-                    self.issues
-                        .push(DiscoveryIssue::Error(DiscoveryError::Import {
-                            module_name: self.module.name().to_string(),
-                            reason: format!(
-                                "test method `{selector}` could not be resolved: {error}"
-                            ),
-                        }));
-                    return;
-                }
-            };
-            let has_receiver = !stmt_function_def.decorator_list.iter().any(|decorator| {
-                matches!(&decorator.expression, Expr::Name(name) if name.id == "staticmethod")
-            });
-            (
-                py_function,
-                Some(Method {
-                    class: class.unbind(),
-                    name: method_name.to_owned(),
-                    has_receiver,
-                }),
-            )
-        } else {
-            (
-                match py_module.getattr(stmt_function_def.name.to_string()) {
+                let py_function = match class.getattr(method_name) {
                     Ok(function) => function,
                     Err(error) => {
                         self.issues
                             .push(DiscoveryIssue::Error(DiscoveryError::Import {
                                 module_name: self.module.name().to_string(),
                                 reason: format!(
-                                    "test function `{}` could not be resolved: {error}",
-                                    stmt_function_def.name
+                                    "test method `{selector}` could not be resolved: {error}"
                                 ),
                             }));
                         return;
                     }
-                },
-                None,
-            )
-        };
+                };
+                let has_receiver = !stmt_function_def.decorator_list.iter().any(|decorator| {
+                matches!(&decorator.expression, Expr::Name(name) if name.id == "staticmethod")
+            });
+                (
+                    py_function,
+                    Some(Method {
+                        class: class.unbind(),
+                        name: method_name.to_owned(),
+                        has_receiver,
+                    }),
+                )
+            } else {
+                (
+                    match py_module.getattr(stmt_function_def.name.to_string()) {
+                        Ok(function) => function,
+                        Err(error) => {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                    module_name: self.module.name().to_string(),
+                                    reason: format!(
+                                        "test function `{}` could not be resolved: {error}",
+                                        stmt_function_def.name
+                                    ),
+                                }));
+                            return;
+                        }
+                    },
+                    None,
+                )
+            };
         match DiscoveredTestFunction::new_function(
             self.py,
             self.module,
@@ -824,6 +811,83 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
         .and_then(|code| code.getattr("co_firstlineno"))
         .and_then(|line| line.extract())
         .ok()
+}
+
+/// Reject setup that would silently change test behavior if skipped.
+fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), String> {
+    for lifecycle in [
+        "setup_method",
+        "teardown_method",
+        "setup_class",
+        "teardown_class",
+    ] {
+        if class.getattr(lifecycle).is_ok() {
+            return Err(format!(
+                "test class `{name}` uses unsupported xUnit lifecycle method `{lifecycle}`"
+            ));
+        }
+    }
+    let object = class.py().get_type::<PyAny>();
+    for key in ["__init__", "__new__"] {
+        if class
+            .getattr(key)
+            .and_then(|value| Ok(!value.is(&object.getattr(key)?)))
+            .unwrap_or(true)
+        {
+            return Err(format!(
+                "test class `{name}` defines a custom constructor. Move setup into fixtures."
+            ));
+        }
+    }
+    if let Some(fixture) = class_autouse_fixture(class)
+        .map_err(|err| format!("could not inspect test class `{name}`: {err}"))?
+    {
+        return Err(format!(
+            "test class `{name}` uses unsupported autouse fixture `{fixture}`. Move it to module scope."
+        ));
+    }
+    Ok(())
+}
+
+/// Inspect raw attributes in resolution order without invoking descriptors.
+fn class_autouse_fixture(class: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let pytest_fixture = loaded_pytest_fixture_type(class.py());
+    let mut seen = HashSet::new();
+    for base in class.getattr("__mro__")?.try_iter()? {
+        let base = base?;
+        if base.is(class.py().get_type::<PyAny>()) {
+            break;
+        }
+        for item in base
+            .getattr("__dict__")?
+            .call_method0("items")?
+            .try_iter()?
+        {
+            let (name, value) = item?.extract::<(String, Bound<'_, PyAny>)>()?;
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let autouse = if let Ok(fixture) = value.cast::<FixtureFunctionDefinition>() {
+                fixture.borrow().auto_use
+            } else if value.is_exact_instance_of::<PyFunction>()
+                || pytest_fixture
+                    .as_ref()
+                    .is_some_and(|ty| value.is_exact_instance(ty))
+            {
+                value
+                    .getattr("_fixture_function_marker")
+                    .or_else(|_| value.getattr("_pytestfixturefunction"))
+                    .and_then(|marker| marker.getattr("autouse")?.is_truthy())
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if autouse {
+                return Ok(Some(name));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.
