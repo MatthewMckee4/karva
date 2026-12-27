@@ -1794,6 +1794,248 @@ def test_flaky():
 }
 
 #[test]
+fn test_cov_context_attributes_repeated_lines_to_every_context() {
+    let context = TestContext::with_files([
+        (
+            "src/app.py",
+            indoc! {r"
+                def total(count):
+                    result = 0
+                    for value in range(count):
+                        result += value
+                    return result
+
+                def batches():
+                    while True:
+                        for value in range(3):
+                            value += 1
+                        yield value
+            "},
+        ),
+        (
+            "test_repeated.py",
+            indoc! {r"
+                import threading
+
+                import karva
+                from src.app import batches, total
+
+                suspended = batches()
+
+                @karva.fixture
+                def lifecycle():
+                    total(3)
+                    yield
+                    total(3)
+
+                @karva.tags.parametrize('count', [50, 1])
+                def test_loop(count):
+                    total(count)
+
+                def test_fixture(lifecycle):
+                    pass
+
+                @karva.tags.parametrize('step', [1, 2])
+                def test_suspended(step):
+                    next(suspended)
+
+                @karva.tags.parametrize('count', [50, 1])
+                def test_thread(count):
+                    thread = threading.Thread(target=total, args=(count,))
+                    thread.start()
+                    thread.join()
+
+                def test_failed():
+                    assert total(3) == 0
+            "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "--cov=src",
+        "--cov-context=test",
+        "--cov-report=json",
+        "--status-level=none",
+        "test_repeated.py",
+    ]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_repeated::test_failed:
+
+    error[test-failure]: Test `test_failed` failed
+      --> test_repeated.py:31:5
+       |
+    31 | def test_failed():
+       |     ^^^^^^^^^^^
+    info: Test failed here
+      --> test_repeated.py:32:5
+       |
+    32 |     assert total(3) == 0
+       |     ^^^^^^^^^^^^^^^^^^^^
+    info: Evaluated values:
+      total(3) = 3
+
+    ────────────
+         Summary [TIME] 8 tests run: 7 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&context.read_file("coverage.json")).expect("coverage report");
+    let contexts = &report["files"]["src/app.py"]["contexts"];
+    let contexts = serde_json::to_string_pretty(contexts).expect("JSON contexts");
+    insta::assert_snapshot!(contexts, @r#"
+    {
+      "1": [
+        "session"
+      ],
+      "10": [
+        "test_repeated::test_suspended(step=1)|run",
+        "test_repeated::test_suspended(step=2)|run"
+      ],
+      "11": [
+        "test_repeated::test_suspended(step=1)|run",
+        "test_repeated::test_suspended(step=2)|run"
+      ],
+      "2": [
+        "test_repeated::test_failed|run",
+        "test_repeated::test_fixture(lifecycle=None)|setup",
+        "test_repeated::test_fixture(lifecycle=None)|teardown",
+        "test_repeated::test_loop(count=1)|run",
+        "test_repeated::test_loop(count=50)|run",
+        "test_repeated::test_thread(count=1)|run",
+        "test_repeated::test_thread(count=50)|run"
+      ],
+      "3": [
+        "test_repeated::test_failed|run",
+        "test_repeated::test_fixture(lifecycle=None)|setup",
+        "test_repeated::test_fixture(lifecycle=None)|teardown",
+        "test_repeated::test_loop(count=1)|run",
+        "test_repeated::test_loop(count=50)|run",
+        "test_repeated::test_thread(count=1)|run",
+        "test_repeated::test_thread(count=50)|run"
+      ],
+      "4": [
+        "test_repeated::test_failed|run",
+        "test_repeated::test_fixture(lifecycle=None)|setup",
+        "test_repeated::test_fixture(lifecycle=None)|teardown",
+        "test_repeated::test_loop(count=1)|run",
+        "test_repeated::test_loop(count=50)|run",
+        "test_repeated::test_thread(count=1)|run",
+        "test_repeated::test_thread(count=50)|run"
+      ],
+      "5": [
+        "test_repeated::test_failed|run",
+        "test_repeated::test_fixture(lifecycle=None)|setup",
+        "test_repeated::test_fixture(lifecycle=None)|teardown",
+        "test_repeated::test_loop(count=1)|run",
+        "test_repeated::test_loop(count=50)|run",
+        "test_repeated::test_thread(count=1)|run",
+        "test_repeated::test_thread(count=50)|run"
+      ],
+      "7": [
+        "session"
+      ],
+      "8": [
+        "test_repeated::test_suspended(step=1)|run",
+        "test_repeated::test_suspended(step=2)|run"
+      ],
+      "9": [
+        "test_repeated::test_suspended(step=1)|run",
+        "test_repeated::test_suspended(step=2)|run"
+      ]
+    }
+    "#);
+}
+
+/// Python 3.13 and later do not report the body of a one-line function, so this
+/// compares tests with each other instead of expecting the line.
+#[test]
+fn test_cov_context_attributes_one_line_functions_consistently() {
+    let context = TestContext::with_files([
+        (
+            "src/app.py",
+            "def one(): return 1\n\ndef two():\n    return one()\n",
+        ),
+        (
+            "test_one_line.py",
+            indoc! {r"
+                from src.app import two
+
+                def test_first():
+                    assert two() == 1
+
+                def test_second():
+                    assert two() == 1
+
+                def test_failed():
+                    assert two() == 2
+            "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "--cov=src",
+        "--cov-context=test",
+        "--cov-report=json",
+        "--status-level=none",
+        "test_one_line.py",
+    ]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_one_line::test_failed:
+
+    error[test-failure]: Test `test_failed` failed
+     --> test_one_line.py:9:5
+      |
+    9 | def test_failed():
+      |     ^^^^^^^^^^^
+    info: Test failed here
+      --> test_one_line.py:10:5
+       |
+    10 |     assert two() == 2
+       |     ^^^^^^^^^^^^^^^^^
+    info: Evaluated values:
+      two() = 1
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&context.read_file("coverage.json")).expect("coverage report");
+    let contexts = &report["files"]["src/app.py"]["contexts"];
+    let all_tests = [
+        "test_one_line::test_failed|run",
+        "test_one_line::test_first|run",
+        "test_one_line::test_second|run",
+    ];
+    assert_eq!(contexts["4"], serde_json::json!(all_tests));
+
+    let one_line: Vec<_> = contexts["1"]
+        .as_array()
+        .expect("line contexts")
+        .iter()
+        .filter(|context| *context != "session")
+        .collect();
+    assert!(
+        one_line.is_empty() || one_line == all_tests,
+        "one-line function attributed inconsistently: {one_line:?}"
+    );
+}
+
+#[test]
 fn test_cov_branch_context_survives_exceptions_through_unmeasured_code() {
     let context = TestContext::with_files([
         (

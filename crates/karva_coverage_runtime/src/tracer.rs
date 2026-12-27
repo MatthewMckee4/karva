@@ -155,6 +155,7 @@ impl CoverageSession {
                 }),
                 monitoring_tool_id: OnceLock::new(),
                 monitoring_disable: OnceLock::new(),
+                local_lines: OnceLock::new(),
             },
         )?;
 
@@ -244,7 +245,7 @@ impl CoverageSession {
 
     /// Starts first-attempt setup before fixture-derived test identity is available.
     pub fn begin_pending_test_setup(&self, py: Python<'_>) {
-        self.tracer.bind(py).borrow().begin_pending_test_setup();
+        self.tracer.bind(py).borrow().begin_pending_test_setup(py);
     }
 
     /// Reattributes first-attempt setup after fixture-derived test identity is available.
@@ -257,12 +258,15 @@ impl CoverageSession {
 
     /// Attributes subsequent observations to one test lifecycle phase.
     pub fn set_test_context(&self, py: Python<'_>, test: &str, phase: CoveragePhase) {
-        self.tracer.bind(py).borrow().set_test_context(test, phase);
+        self.tracer
+            .bind(py)
+            .borrow()
+            .set_test_context(py, test, phase);
     }
 
     /// Restores attribution for execution outside a concrete test lifecycle.
     pub fn clear_test_context(&self, py: Python<'_>) {
-        self.tracer.bind(py).borrow().clear_test_context();
+        self.tracer.bind(py).borrow().clear_test_context(py);
     }
 }
 
@@ -337,6 +341,13 @@ struct TracerState {
     pending_lines: HashMap<TrackedPath, HashSet<u32>>,
     /// Branches observed while [`Self::pending_context`] is active.
     pending_arcs: HashMap<TrackedPath, HashSet<BranchArc>>,
+    /// Code object lines already recorded in the current test context.
+    recorded_lines: HashSet<(usize, u32)>,
+    /// Code objects with lines disabled until the next test context.
+    disabled_codes: HashSet<usize>,
+    /// Lines whose next event Python would not have reported, per code object.
+    /// See [`LocalLineEvents::first_event_is_spurious`].
+    spurious_lines: HashMap<usize, u32>,
     /// Memoized result of [`compute_tracked_path`] per filename string.
     track_cache: HashMap<String, Option<TrackedPath>>,
     /// Memoized result of [`compute_tracked_path`] per live Python code object.
@@ -354,6 +365,39 @@ impl TracerState {
         let from = std::mem::replace(&mut cached.last_line, to);
         cached.transitions.insert((from, to));
         from
+    }
+}
+
+/// `sys.monitoring` LINE events enabled per measured code object.
+///
+/// Global events can only be re-armed all at once, for every code object and
+/// every monitoring tool. Local events can be re-armed for one code object.
+struct LocalLineEvents {
+    set_local_events: Py<PyAny>,
+    tool_id: u8,
+    line_event: u32,
+
+    /// Whether starting a code object hides events on its first line.
+    ///
+    /// Python 3.13 and later never report a line that starts on the same line
+    /// as the function itself, as in `def f(): return 1`, unless `PY_START` is
+    /// active. Our own `PY_START` event would expose the first call only and
+    /// attribute the line to whichever test ran it first.
+    first_event_is_spurious: bool,
+}
+
+impl LocalLineEvents {
+    fn enable(&self, py: Python<'_>, code: &Py<PyAny>) -> PyResult<()> {
+        self.set_local_events
+            .call1(py, (self.tool_id, code, self.line_event))?;
+        Ok(())
+    }
+
+    /// Re-enables lines of `code` that returned `sys.monitoring.DISABLE`.
+    fn rearm(&self, py: Python<'_>, code: &Py<PyAny>) -> PyResult<()> {
+        self.set_local_events
+            .call1(py, (self.tool_id, code, 0u32))?;
+        self.enable(py, code)
     }
 }
 
@@ -401,14 +445,40 @@ struct CoverageTracer {
     /// hot callback, which can re-enter the import system while `CPython`
     /// is mid-import and surface as `KeyError('__import__')`.
     monitoring_disable: OnceLock<Py<PyAny>>,
+    /// Set only for test contexts without branches, where lines are disabled
+    /// and re-armed as the context changes.
+    local_lines: OnceLock<LocalLineEvents>,
 }
 
 #[pymethods]
 impl CoverageTracer {
+    /// `sys.monitoring` `PY_START` event callback, used with [`LocalLineEvents`].
+    /// Enables line events the first time a measured code object runs.
+    fn start_cb(
+        &self,
+        py: Python<'_>,
+        code: &Bound<'_, PyAny>,
+        offset: u32,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        if let Some(info) = self.tracked_code_info(code)?
+            && let Some(local_lines) = self.local_lines.get()
+        {
+            if local_lines.first_event_is_spurious
+                && let Some(line) = line_for_offset(&info.line_ranges, offset)
+                && let Ok(mut state) = self.state.lock()
+            {
+                state.spurious_lines.insert(code.as_ptr() as usize, line);
+            }
+            local_lines.enable(py, code.as_unbound())?;
+        }
+
+        Ok(self.disable_event(py))
+    }
+
     /// `sys.monitoring` LINE event callback. Records lines in tracked files and
     /// returns `sys.monitoring.DISABLE` once later events cannot add data.
-    /// Measured lines stay active for test contexts, which change during the
-    /// run, and for branches, whose arcs need every line transition.
+    /// Branch coverage keeps measured lines active because arcs need every line
+    /// transition. Test contexts disable them only for the current context.
     fn line_cb(
         &self,
         py: Python<'_>,
@@ -421,13 +491,10 @@ impl CoverageTracer {
         let Some(info) = self.tracked_code_info(code)? else {
             return Ok(self.disable_event(py));
         };
-        self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
+        let disable =
+            self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
 
-        if self.test_contexts || self.branches {
-            Ok(None)
-        } else {
-            Ok(self.disable_event(py))
-        }
+        Ok(disable.then(|| self.disable_event(py)).flatten())
     }
 
     fn branch_cb(
@@ -554,6 +621,12 @@ impl CoverageTracer {
 }
 
 impl CoverageTracer {
+    /// Branch coverage needs every line event, and without test contexts lines
+    /// are never re-armed, so only this combination needs local events.
+    fn uses_local_lines(&self) -> bool {
+        self.test_contexts && !self.branches
+    }
+
     /// Returns the sentinel that stops this event at its current code location.
     fn disable_event(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.monitoring_disable
@@ -561,19 +634,46 @@ impl CoverageTracer {
             .map(|disable| disable.clone_ref(py))
     }
 
-    fn begin_pending_test_setup(&self) {
-        if !self.test_contexts {
+    /// Attributes later lines to `context`, then re-arms lines disabled in the
+    /// previous context. Re-arming first would let other threads record and
+    /// disable those lines again under the previous context.
+    fn change_context(&self, py: Python<'_>, context: Option<String>, pending: bool) {
+        let Ok(mut state) = self.state.lock() else {
             return;
-        }
-        if let Ok(mut state) = self.state.lock() {
-            let pending = compose_context(self.static_context.as_deref(), &[PENDING_SETUP_CONTEXT]);
-            state.current_context.clone_from(&pending);
-            state.pending_context = pending;
-            state.pending_lines.clear();
-            state.pending_arcs.clear();
+        };
+        state.pending_context = if pending { context.clone() } else { None };
+        state.pending_lines.clear();
+        state.pending_arcs.clear();
+        state.recorded_lines.clear();
+        state.current_context = context;
+        let disabled_codes: Vec<_> = std::mem::take(&mut state.disabled_codes)
+            .iter()
+            .filter_map(|code_id| state.code_cache.get(code_id))
+            .map(|cached| cached.code.clone_ref(py))
+            .collect();
+        drop(state);
+
+        if let Some(local_lines) = self.local_lines.get() {
+            for code in disabled_codes {
+                if let Err(error) = local_lines.rearm(py, &code) {
+                    tracing::warn!(
+                        "failed to re-arm coverage lines; test contexts will be incomplete: {error}"
+                    );
+                }
+            }
         }
     }
 
+    fn begin_pending_test_setup(&self, py: Python<'_>) {
+        if !self.test_contexts {
+            return;
+        }
+        let pending = compose_context(self.static_context.as_deref(), &[PENDING_SETUP_CONTEXT]);
+        self.change_context(py, pending, true);
+    }
+
+    /// Renames the pending context in place. Lines disabled while it was active
+    /// stay disabled because their observations are renamed too.
     fn resolve_pending_test_setup(&self, test: &str) {
         if !self.test_contexts {
             return;
@@ -596,30 +696,20 @@ impl CoverageTracer {
         }
     }
 
-    fn set_test_context(&self, test: &str, phase: CoveragePhase) {
+    fn set_test_context(&self, py: Python<'_>, test: &str, phase: CoveragePhase) {
         if !self.test_contexts {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            state.pending_context = None;
-            state.pending_lines.clear();
-            state.pending_arcs.clear();
-            state.current_context =
-                compose_context(self.static_context.as_deref(), &[test, phase.as_str()]);
-        }
+        let context = compose_context(self.static_context.as_deref(), &[test, phase.as_str()]);
+        self.change_context(py, context, false);
     }
 
-    fn clear_test_context(&self) {
+    fn clear_test_context(&self, py: Python<'_>) {
         if !self.test_contexts {
             return;
         }
-        if let Ok(mut state) = self.state.lock() {
-            state.pending_context = None;
-            state.pending_lines.clear();
-            state.pending_arcs.clear();
-            state.current_context =
-                compose_context(self.static_context.as_deref(), &[SESSION_CONTEXT]);
-        }
+        let context = compose_context(self.static_context.as_deref(), &[SESSION_CONTEXT]);
+        self.change_context(py, context, false);
     }
 
     /// Advances past a transition that this code object already recorded. `None`
@@ -647,14 +737,26 @@ impl CoverageTracer {
         true
     }
 
+    /// Records one line event and returns whether its location can be disabled.
+    ///
+    /// The caller must return to Python without releasing the GIL. A context
+    /// change in between would re-arm the line before it is disabled, and the
+    /// new context would lose it.
     fn record_monitoring_line(
         &self,
         code_id: usize,
         path: TrackedPath,
         first_line: i32,
         lineno: u32,
-    ) {
+    ) -> bool {
         if let Ok(mut state) = self.state.lock() {
+            if state.spurious_lines.remove(&code_id) == Some(lineno) {
+                return false;
+            }
+            if self.uses_local_lines() && !state.recorded_lines.insert((code_id, lineno)) {
+                state.disabled_codes.insert(code_id);
+                return true;
+            }
             if self.branches {
                 let arc = state.advance_code(code_id, Some(lineno)).map_or_else(
                     || BranchArc {
@@ -669,6 +771,10 @@ impl CoverageTracer {
                 record_arc_in_state(&mut state, self.contexts, path.clone(), arc);
             }
             record_line_in_state(&mut state, self.contexts, path, lineno);
+
+            !self.branches && !self.test_contexts
+        } else {
+            false
         }
     }
 
@@ -1020,6 +1126,25 @@ fn install_monitoring(py: Python<'_>, tracer: &Py<CoverageTracer>) -> PyResult<(
         mon.call_method1("register_callback", (tool_id, &line_event, callback))?;
 
         let mut event_mask = line_event_value;
+        if tracer_bound.borrow().uses_local_lines() {
+            event_mask = events.getattr("PY_START")?.extract()?;
+            let start_callback = tracer_bound.getattr("start_cb")?;
+            mon.call_method1("register_callback", (tool_id, event_mask, start_callback))?;
+            tracer_bound
+                .borrow()
+                .local_lines
+                .set(LocalLineEvents {
+                    set_local_events: mon.getattr("set_local_events")?.unbind(),
+                    tool_id,
+                    line_event: line_event_value,
+                    first_event_is_spurious: py_version_at_least(py, 3, 13)?,
+                })
+                .map_err(|_| {
+                    pyo3::exceptions::PyRuntimeError::new_err(
+                        "coverage local line events were already initialized",
+                    )
+                })?;
+        }
         if tracer_bound.borrow().branches {
             let branch_callback = tracer_bound.getattr("branch_cb")?;
             for event in branch_events(&events)? {
@@ -1298,6 +1423,7 @@ mod tests {
                 state: Mutex::new(TracerState::default()),
                 monitoring_tool_id: OnceLock::new(),
                 monitoring_disable: OnceLock::new(),
+                local_lines: OnceLock::new(),
             };
             let locals = PyDict::new(py);
             locals.set_item("filename", source.to_string_lossy().as_ref())?;
@@ -1383,6 +1509,7 @@ code = Code()
                 state: Mutex::new(TracerState::default()),
                 monitoring_tool_id: OnceLock::new(),
                 monitoring_disable: OnceLock::new(),
+                local_lines: OnceLock::new(),
             };
             let locals = PyDict::new(py);
             py.run(
@@ -1438,6 +1565,7 @@ code = Code()
                 monitoring_disable: OnceLock::from(
                     PyString::new(py, "DISABLE").into_any().unbind(),
                 ),
+                local_lines: OnceLock::new(),
             };
             let compile = py.import("builtins")?.getattr("compile")?;
             let measured = compile.call1(("x = 1", source.to_string_lossy().as_ref(), "exec"))?;
@@ -1452,6 +1580,7 @@ code = Code()
                 tracer.line_cb(py, &measured, 1)?.is_some(),
                 !branches && !test_contexts
             );
+            assert_eq!(tracer.line_cb(py, &measured, 1)?.is_some(), !branches);
             assert!(tracer.return_cb(py, &measured, 0, &value)?.is_none());
 
             Ok(())
