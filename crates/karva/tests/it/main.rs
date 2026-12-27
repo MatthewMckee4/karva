@@ -7,6 +7,7 @@ mod benchmarks;
 mod cache;
 mod cancel;
 mod capture;
+mod check;
 mod configuration;
 mod coverage;
 mod coverage_command;

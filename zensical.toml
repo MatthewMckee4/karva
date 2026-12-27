@@ -29,6 +29,7 @@ nav = [
             { "Watch Mode" = "usage/running-tests/watch.md"},
             { "Cache" = "usage/running-tests/cache.md"},
             { "Test Reports" = "usage/running-tests/reports.md"},
+            { "Pytest Compatibility" = "usage/running-tests/pytest-compatibility.md"},
         ]},
         { "Failure Handling" = [
             { "Failing Fast" = "usage/failure-handling/fail-fast.md"},

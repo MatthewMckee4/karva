@@ -14,7 +14,8 @@ karva <COMMAND>
 
 <h3 class="cli-reference">Commands</h3>
 
-<dl class="cli-reference"><dt><a href="#karva-test"><code>karva test</code></a></dt><dd><p>Run tests</p></dd>
+<dl class="cli-reference"><dt><a href="#karva-check"><code>karva check</code></a></dt><dd><p>Check a test suite for compatibility issues</p></dd>
+<dt><a href="#karva-test"><code>karva test</code></a></dt><dd><p>Run tests</p></dd>
 <dt><a href="#karva-mutate"><code>karva mutate</code></a></dt><dd><p>Test the strength of a Python suite with source mutations</p></dd>
 <dt><a href="#karva-snapshot"><code>karva snapshot</code></a></dt><dd><p>Manage snapshots created by <code>karva.assert_snapshot()</code></p></dd>
 <dt><a href="#karva-coverage"><code>karva coverage</code></a></dt><dd><p>Read and report native Karva coverage data</p></dd>
@@ -24,6 +25,27 @@ karva <COMMAND>
 <dt><a href="#karva-version"><code>karva version</code></a></dt><dd><p>Display Karva's version</p></dd>
 <dt><a href="#karva-help"><code>karva help</code></a></dt><dd><p>Print this message or the help of the given subcommand(s)</p></dd>
 </dl>
+
+## karva check
+
+Check a test suite for compatibility issues
+
+<h3 class="cli-reference">Usage</h3>
+
+```
+karva check [OPTIONS] [PATHS]...
+```
+
+<h3 class="cli-reference">Arguments</h3>
+
+<dl class="cli-reference"><dt id="karva-check--paths"><a href="#karva-check--paths"><code>PATHS</code></a></dt><dd><p>Files or directories to inspect. Defaults to the current directory</p>
+</dd></dl>
+
+<h3 class="cli-reference">Options</h3>
+
+<dl class="cli-reference"><dt id="karva-check--help"><a href="#karva-check--help"><code>--help</code></a>, <code>-h</code></dt><dd><p>Print help</p>
+</dd><dt id="karva-check--pytest"><a href="#karva-check--pytest"><code>--pytest</code></a></dt><dd><p>Check compatibility with pytest conventions</p>
+</dd></dl>
 
 ## karva test
 
