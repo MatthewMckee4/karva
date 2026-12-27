@@ -1,6 +1,5 @@
 use std::fs;
 
-
 use indoc::indoc;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
