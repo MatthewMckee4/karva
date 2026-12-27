@@ -29,7 +29,7 @@ use crate::runner::{
     FixtureResolutionError,
 };
 use crate::unhandled_exceptions::{UnhandledExceptionEvent, UnhandledExceptionKind};
-use crate::utils::truncate_string;
+use crate::utils::{truncate_string, truncated_str};
 
 #[derive(Clone, Copy)]
 struct FailedFunctionCallOptions {
@@ -946,8 +946,7 @@ fn handle_failed_function_call(
     }
 
     for (name, value) in arguments.iter_in_signature_order(parameters) {
-        let value_str = value.bind(py).to_string();
-        let truncated_value = truncate_string(&value_str);
+        let truncated_value = truncated_str(value.bind(py));
         let truncated_name = truncate_string(name);
         let argument = SubDiagnostic::new(
             Severity::Info,
