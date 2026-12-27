@@ -348,8 +348,7 @@ impl Combine for TerminationGracePeriodSecs {
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct CovFailUnder(
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))]
-    pub f64,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 100.0)))] pub f64,
 );
 
 impl<'de> Deserialize<'de> for CovFailUnder {
