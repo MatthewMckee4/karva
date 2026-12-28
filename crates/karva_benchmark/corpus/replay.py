@@ -97,6 +97,19 @@ def classify(payload, imports):
         payload["reason"] = f"Karva exited with {payload['karva_exit']}"
 
 
+class ReplayTimeout(TimeoutError):
+    """The shared time budget expired while running a release."""
+
+
+def timeout_reason(lines, timeout):
+    """Retain the last comparison phase without copying suite output into reports."""
+    phase = "startup"
+    for line in lines:
+        if match := re.fullmatch(rb"karva-replay: (Karva|pytest|comparison)\n", line):
+            phase = match[1].decode("ascii")
+    return f"Exceeded {timeout}s suite timeout during {phase}"
+
+
 def run_offline(command, project, work, venv, timeout):
     """Restrict writes to this release and allow only local Unix socket IPC."""
     interpreter = (venv / "bin/python").resolve()
@@ -139,9 +152,13 @@ def run_offline(command, project, work, venv, timeout):
         ) as process:
             try:
                 code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                code = None
             finally:
                 stop_session(process.pid)
         log.seek(0)
+        if code is None:
+            raise ReplayTimeout(timeout_reason(log, timeout))
         if code:
             raise subprocess.CalledProcessError(code, command, stderr=log.read())
         return missing_imports(log)
@@ -208,8 +225,8 @@ def replay(project, args):
                 raise ValueError("Wrong project or revision")
             classify(payload, imports)
             result.update(payload)
-    except subprocess.TimeoutExpired:
-        result.update(verdict="timeout", reason=f"Exceeded {args.timeout}s")
+    except ReplayTimeout as error:
+        result.update(verdict="timeout", reason=str(error))
     except subprocess.CalledProcessError as error:
         if stage == "runner":
             result.update(runner_failure(error.stderr))
