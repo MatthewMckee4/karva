@@ -139,7 +139,6 @@ impl FixtureRequestState {
     fn add_finalizer(&self, finalizer: Py<PyAny>) {
         self.finalizers.borrow_mut().push(finalizer);
     }
-
 }
 
 fn request_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
