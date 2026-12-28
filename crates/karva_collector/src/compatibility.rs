@@ -1,6 +1,6 @@
 //! Static checks for pytest features that Karva does not yet support.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
@@ -29,38 +29,131 @@ pub struct CompatibilityFinding {
     pub action: String,
 }
 
-/// Inspect a Python source file without importing or executing it.
-pub fn check_pytest_file(
-    path: &Utf8Path,
-    source: &str,
-    python_version: PythonVersion,
-) -> Vec<CompatibilityFinding> {
-    let lines = LineIndex::from_source_text(source);
-    let parsed = parse_unchecked(
-        source,
-        ParseOptions::from(Mode::Module).with_target_version(python_version),
-    );
-    if let Some(error) = parsed.errors().first() {
-        return vec![finding(
-            path,
-            "pytest-compatibility-syntax",
-            error.range(),
-            format!("Karva could not parse this file: {error}"),
-            "Fix the syntax error or run the file with pytest to investigate it.",
-            &lines,
-        )];
-    }
-    let Some(module) = parsed.try_into_module() else {
-        return Vec::new();
-    };
+/// Collects static findings and literal option references across a suite.
+/// Resolve after scanning so the order of test files and conftests is irrelevant.
+#[derive(Default)]
+pub struct PytestCompatibility {
+    findings: BTreeSet<CompatibilityFinding>,
+    declarations: BTreeMap<String, BTreeSet<(Utf8PathBuf, usize)>>,
+    reads: Vec<(String, CompatibilityFinding)>,
+}
 
-    let mut findings = BTreeSet::new();
-    let mut bindings = DecoratorBindings::default();
-    for statement in module.suite() {
-        inspect_statement(path, &bindings, &lines, statement, &mut findings);
-        bindings.update(statement);
+impl PytestCompatibility {
+    /// Report possible providers without assuming pytest loaded a hook or plugin.
+    pub fn findings(mut self, cwd: &Utf8Path) -> BTreeSet<CompatibilityFinding> {
+        for (name, mut finding) in self.reads {
+            let mut providers = Vec::new();
+            for (path, line) in self.declarations.get(&name).into_iter().flatten() {
+                let kind = if path.file_name() == Some("conftest.py") {
+                    if !path
+                        .parent()
+                        .is_some_and(|dir| finding.path.starts_with(dir))
+                    {
+                        continue;
+                    }
+                    "conftest"
+                } else {
+                    "possible plugin"
+                };
+                let relative = path.strip_prefix(cwd).unwrap_or(path);
+                providers.push(format!("{kind} `{relative}:{line}`"));
+            }
+            if !providers.is_empty() {
+                finding.action = format!(
+                    "Review matching pytest_addoption calls in {}. Karva does not run these hooks.",
+                    providers.join(", ")
+                );
+            }
+            self.findings.insert(finding);
+        }
+        self.findings
     }
-    findings.into_iter().collect()
+
+    fn record_hook(&mut self, path: &Utf8Path, lines: &LineIndex, hook: &StmtFunctionDef) {
+        for statement in &hook.body {
+            let Stmt::Expr(stmt) = statement else {
+                continue;
+            };
+            let Expr::Call(call) = stmt.value.as_ref() else {
+                continue;
+            };
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                continue;
+            };
+            if method.attr.as_str() != "addoption"
+                || !matches!(method.value.as_ref(), Expr::Name(owner) if owner.id == "parser")
+            {
+                continue;
+            }
+            let location = (path.to_path_buf(), lines.line_index(call.start()).get());
+            let mut flags = call.arguments.args.iter().filter_map(literal);
+            for flag in flags.clone() {
+                self.declarations
+                    .entry(flag.to_owned())
+                    .or_default()
+                    .insert(location.clone());
+            }
+            // pytest uses the first long flag, falling back to the first short flag.
+            let destination = if let Some(dest) = call.arguments.find_keyword("dest") {
+                literal(&dest.value).map(str::to_owned)
+            } else if call.arguments.args.iter().all(|arg| literal(arg).is_some())
+                && call.arguments.keywords.iter().all(|kw| kw.arg.is_some())
+            {
+                flags
+                    .clone()
+                    .find(|flag| flag.starts_with("--"))
+                    .or_else(|| flags.next())
+                    .map(|flag| flag.trim_start_matches('-').replace('-', "_"))
+            } else {
+                None
+            };
+            if let Some(dest) = destination {
+                self.declarations.entry(dest).or_default().insert(location);
+            }
+        }
+    }
+
+    /// Inspect a Python source file without importing or executing it.
+    pub fn check_file(&mut self, path: &Utf8Path, source: &str, python_version: PythonVersion) {
+        let lines = LineIndex::from_source_text(source);
+        let parsed = parse_unchecked(
+            source,
+            ParseOptions::from(Mode::Module).with_target_version(python_version),
+        );
+        if let Some(error) = parsed.errors().first() {
+            self.findings.insert(finding(
+                path,
+                "pytest-compatibility-syntax",
+                error.range(),
+                format!("Karva could not parse this file: {error}"),
+                "Fix the syntax error or run the file with pytest to investigate it.",
+                &lines,
+            ));
+            return;
+        }
+        let Some(module) = parsed.try_into_module() else {
+            return;
+        };
+
+        let mut bindings = DecoratorBindings::default();
+        for statement in module.suite() {
+            if let Stmt::FunctionDef(hook) = statement
+                && hook.name.as_str() == "pytest_addoption"
+                && has_parameter(hook, "parser")
+            {
+                self.record_hook(path, &lines, hook);
+            }
+            inspect_statement(path, &bindings, &lines, statement, self);
+            bindings.update(statement);
+        }
+    }
+}
+
+fn literal(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::StringLiteral(value) => Some(value.value.to_str()),
+        _ => None,
+    }
 }
 
 fn inspect_statement(
@@ -68,16 +161,16 @@ fn inspect_statement(
     bindings: &DecoratorBindings,
     lines: &LineIndex,
     statement: &Stmt,
-    findings: &mut BTreeSet<CompatibilityFinding>,
+    report: &mut PytestCompatibility,
 ) {
     match statement {
         Stmt::ClassDef(class) if class.name.starts_with("Test") && !is_disabled_class(class) => {
             let mut local = bindings.clone();
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
-                    inspect_statement(path, &local, lines, member, findings);
+                    inspect_statement(path, &local, lines, member, report);
                     if matches!(method.name.as_str(), "__init__" | "__new__") {
-                        findings.insert(finding(
+                        report.findings.insert(finding(
                             path,
                             "pytest-test-class",
                             method.range(),
@@ -97,7 +190,7 @@ fn inspect_statement(
             if function.name.starts_with("pytest_")
                 && function.name.as_str() != "pytest_generate_tests"
             {
-                findings.insert(finding(
+                report.findings.insert(finding(
                     path,
                     "pytest-hook",
                     function.range(),
@@ -113,13 +206,13 @@ fn inspect_statement(
                 RequestVisitor {
                     path,
                     lines,
-                    findings,
+                    report,
                 }
                 .visit_body(&function.body);
             }
         }
         Stmt::Assign(assign) if assign.targets.iter().any(is_pytest_plugins) => {
-            findings.insert(finding(
+            report.findings.insert(finding(
                 path,
                 "pytest-plugin",
                 assign.range(),
@@ -176,16 +269,39 @@ fn finding(
 struct RequestVisitor<'a> {
     path: &'a Utf8Path,
     lines: &'a LineIndex,
-    findings: &'a mut BTreeSet<CompatibilityFinding>,
+    report: &'a mut PytestCompatibility,
 }
 
 impl<'a> Visitor<'a> for RequestVisitor<'a> {
     fn visit_expr(&mut self, expression: &'a Expr) {
+        if let Expr::Call(call) = expression
+            && let Expr::Attribute(method) = call.func.as_ref()
+            && method.attr.as_str() == "getoption"
+            && let Expr::Attribute(config) = method.value.as_ref()
+            && config.attr.as_str() == "config"
+            && request_owner(&config.value) == Some("request")
+            && let Some(name) = call
+                .arguments
+                .find_argument_value("name", 0)
+                .and_then(literal)
+        {
+            let read = finding(
+                self.path,
+                "pytest-option",
+                call.range(),
+                format!("Karva does not support `request.config.getoption` for `{name}`."),
+                "No matching declaration found in the scanned files. Check pytest plugins and other conftests.",
+                self.lines,
+            );
+            self.report.reads.push((name.to_owned(), read));
+            self.visit_arguments(&call.arguments);
+            return;
+        }
         if let Expr::Attribute(attribute) = expression
             && let Some(owner) = request_owner(&attribute.value)
             && !supported_attribute(owner, attribute.attr.as_str())
         {
-            self.findings.insert(finding(
+            self.report.findings.insert(finding(
                 self.path,
                 "pytest-request-attribute",
                 expression.range(),
@@ -233,6 +349,104 @@ fn supported_attribute(owner: &str, attr: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_pytest_file(
+        path: &Utf8Path,
+        source: &str,
+        version: PythonVersion,
+    ) -> Vec<CompatibilityFinding> {
+        let mut report = PytestCompatibility::default();
+        report.check_file(path, source, version);
+        report.findings(Utf8Path::new("")).into_iter().collect()
+    }
+
+    #[test]
+    fn matches_flags_and_destinations_across_scanned_files() {
+        let mut report = PytestCompatibility::default();
+        report.check_file(
+            Utf8Path::new("tests/sub/test_api.py"),
+            r#"
+import pytest
+
+@pytest.fixture
+def client(request):
+    request.config.getoption("update_mypy")
+    request.config.getoption(name="--update-mypy")
+    request.config.getoption("mode")
+    request.config.getoption("--http-record")
+    request.config.getoption("record_mode")
+"#,
+            PythonVersion::PY312,
+        );
+        report.check_file(
+            Utf8Path::new("tests/conftest.py"),
+            "def pytest_addoption(parser):\n    parser.addoption('--update-mypy', action='store_true')",
+            PythonVersion::PY312,
+        );
+        report.check_file(
+            Utf8Path::new("other/conftest.py"),
+            "def pytest_addoption(parser):\n    parser.addoption('--http-record')",
+            PythonVersion::PY312,
+        );
+        report.check_file(
+            Utf8Path::new("plugin.py"),
+            "def pytest_addoption(parser):\n    parser.addoption('-R', '--record-mode', dest='mode')",
+            PythonVersion::PY312,
+        );
+        let reads: Vec<_> = report
+            .findings(Utf8Path::new(""))
+            .into_iter()
+            .filter(|f| f.code == "pytest-option")
+            .collect();
+        assert_eq!(reads.len(), 5);
+        assert_eq!(reads[0].line, 6);
+        assert!(reads[0].message.contains("update_mypy"));
+        assert!(reads[0].action.contains("conftest `tests/conftest.py:2`"));
+        assert_eq!(reads[0].action, reads[1].action);
+        assert!(reads[2].action.contains("possible plugin `plugin.py:2`"));
+        assert!(reads[3].action.contains("No matching declaration"));
+        assert_eq!(reads[3].action, reads[4].action);
+    }
+
+    #[test]
+    fn does_not_infer_a_destination_from_dynamic_keywords() {
+        let findings = check_pytest_file(
+            Utf8Path::new("conftest.py"),
+            r#"
+def pytest_addoption(parser):
+    parser.addoption("--test-images", **settings)
+
+def test_images(request):
+    request.config.getoption("test_images")
+    request.config.getoption("--test-images")
+"#,
+            PythonVersion::PY312,
+        );
+        let mut reads = findings.iter().filter(|f| f.code == "pytest-option");
+        assert!(
+            reads
+                .next()
+                .is_some_and(|f| f.action.contains("No matching declaration"))
+        );
+        assert!(
+            reads
+                .next()
+                .is_some_and(|f| f.action.contains("conftest.py:3"))
+        );
+    }
+
+    #[test]
+    fn option_reads_preserve_dynamic_and_nested_diagnostics() {
+        assert_eq!(
+            codes("def test_api(request): request.config.getoption(flag)"),
+            ["pytest-request-attribute"]
+        );
+        assert_eq!(
+            codes("def test_api(request): request.config.getoption('--mode', request.session)"),
+            ["pytest-option", "pytest-request-attribute"]
+        );
+        assert!(codes("def test_api(request): request.param.getoption('--mode')").is_empty());
+    }
 
     fn codes(source: &str) -> Vec<&'static str> {
         check_pytest_file(

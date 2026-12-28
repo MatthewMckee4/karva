@@ -17,6 +17,11 @@ The checker reports unsupported class members and `request` attributes,
 pytest hooks and `pytest_plugins`. It flags files it cannot parse or decode as UTF-8 and
 keeps checking the remaining files.
 
+For literal `request.config.getoption` calls, the checker points to matching
+`parser.addoption` declarations in scanned parent or local conftests and possible
+plugin modules. Include these files in the scan. Karva does not run
+`pytest_addoption` or infer option values.
+
 A clean result means no known static patterns were found. It does not prove a
 suite has identical runtime behaviour, and dynamically generated tests and
 plugins still need a comparison run.
