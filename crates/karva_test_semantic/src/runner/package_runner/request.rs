@@ -133,7 +133,7 @@ impl RequestContext {
                 context: Rc::clone(self),
                 owner,
                 scope,
-                guard: Rc::clone(&guard),
+                guard: Rc::downgrade(&guard),
             },
         )?;
         let request = request_module(py)?
@@ -184,7 +184,7 @@ pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
-    guard: Rc<RequestGuard>,
+    guard: Weak<RequestGuard>,
 }
 
 #[pymethods]
@@ -207,6 +207,9 @@ impl FixtureRequestState {
     }
 
     fn getfixturevalue(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        let guard = self.guard.upgrade().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("fixture request is no longer active")
+        })?;
         self.context.getfixturevalue(
             py,
             name,
@@ -214,7 +217,7 @@ impl FixtureRequestState {
                 .as_ref()
                 .map(|owner| owner.name().function_name()),
             self.scope,
-            &self.guard,
+            &guard,
         )
     }
 }

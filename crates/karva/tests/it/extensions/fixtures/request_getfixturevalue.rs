@@ -389,3 +389,76 @@ fn escaped_request_is_invalid_after_its_test_finishes() {
     "#
     );
 }
+
+#[test]
+fn escaped_request_is_invalid_after_fixture_setup_fails() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            requests = []
+
+            @karva.fixture
+            def failed(request):
+                requests.append(request)
+                raise RuntimeError("setup failed")
+
+            @karva.fixture
+            def value():
+                return 42
+
+            def test_failed(failed):
+                pass
+
+            def test_escaped_request():
+                requests[0].getfixturevalue("value")
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+           ERROR [TIME] test::test_failed
+            FAIL [TIME] test::test_escaped_request
+
+    failures:
+
+    test::test_escaped_request:
+
+    error[test-failure]: Test `test_escaped_request` failed
+      --> test.py:17:5
+       |
+    17 | def test_escaped_request():
+       |     ^^^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:18:5
+       |
+    18 |     requests[0].getfixturevalue("value")
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: fixture request is no longer active
+
+    test::test_failed (requires fixture `failed`):
+
+    error[fixture-failure]: Fixture `failed` failed
+     --> test.py:6:5
+      |
+    6 | def failed(request):
+      |     ^^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'failed'>`
+    info: Fixture failed here
+     --> test.py:8:5
+      |
+    8 |     raise RuntimeError("setup failed")
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: setup failed
+
+    ────────────
+         Summary [TIME] 2 tests run: 0 passed, 1 failed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#
+    );
+}
