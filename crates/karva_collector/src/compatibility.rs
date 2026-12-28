@@ -347,7 +347,7 @@ def pytest_collection_modifyitems(items):
 
     #[test]
     fn accepts_pytest_prefixed_fixtures_and_local_generation() {
-        assert!(
+        assert_eq!(
             codes(
                 r"
 import pytest as pt
@@ -359,7 +359,8 @@ def pytest_generate_tests(metafunc):
     metafunc.parametrize('case', [1, 2])
 "
             )
-            .is_empty()
+            .len(),
+            0
         );
     }
 
