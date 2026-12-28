@@ -9,6 +9,7 @@ use pyo3::prelude::*;
 use crate::diagnostic::unhandled_exception_diagnostic;
 use crate::discovery::models::function::MethodAttempt;
 use crate::extensions::functions::snapshot::set_snapshot_context;
+use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use crate::utils::{run_async_test_with_timeout, run_coroutine};
 use crate::warnings::{WarningCapture, warning_capture_error};
 
@@ -65,17 +66,26 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let benchmark_active = benchmark_setup.is_some();
         let mut finalizer_diagnostics = Vec::new();
         let body = match (method_setup_error, setup_result) {
-            (Some(error), _) => AttemptBody {
-                outcome: TestExecutionOutcome::error(crate::diagnostic::test_failure_diagnostic(
-                    self.py,
-                    self.input.test.definition(),
-                    &FixtureArguments::default(),
-                    &error,
-                    self.package_runner.context.is_verbose(),
-                )),
-                call_duration: Duration::ZERO,
-                retryable: true,
-            },
+            (Some(error), _) => {
+                let outcome = if is_skip_exception(self.py, &error) {
+                    TestExecutionOutcome::Skipped {
+                        reason: extract_skip_reason(self.py, &error),
+                    }
+                } else {
+                    TestExecutionOutcome::error(crate::diagnostic::test_failure_diagnostic(
+                        self.py,
+                        self.input.test.definition(),
+                        &FixtureArguments::default(),
+                        &error,
+                        self.package_runner.context.is_verbose(),
+                    ))
+                };
+                AttemptBody {
+                    outcome,
+                    call_duration: Duration::ZERO,
+                    retryable: false,
+                }
+            }
             (None, Ok(())) => self.execute_test_body(
                 settings,
                 test_name_env_result,

@@ -215,29 +215,31 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 Ok(method) => (Some(method), None),
                 Err(error) => (None, Some(error)),
             };
-        if method_setup_error.is_none() {
-            method_setup_error = method_attempt.as_mut().and_then(|method| {
-                method.setup.as_ref().and_then(|setup| {
-                    attempt::call_xunit_hook(self.py, setup, &method.callable).err()
-                })
-            });
-        }
-        if let Some(error) = &method_setup_error
-            && let Some(method) = &mut method_attempt
+        let fixtures = if method_setup_error.is_none()
+            && benchmark_setup.as_ref().is_none_or(Result::is_ok)
         {
-            method.setup_error = Some(error.clone_ref(self.py));
-        }
-        let fixtures =
-            if method_setup_error.is_none() && benchmark_setup.as_ref().is_none_or(Result::is_ok) {
-                self.package_runner
-                    .prepare_test_fixtures(self.py, &self.input)
-            } else {
-                super::fixture::PreparedFixtures {
-                    function_arguments: crate::runner::FixtureArguments::default(),
-                    setup_result: Ok(()),
-                    skipped_setup: None,
+            let mut run_method_setup = || {
+                method_setup_error = method_attempt.as_mut().and_then(|method| {
+                    method.setup.as_ref().and_then(|setup| {
+                        attempt::call_xunit_hook(self.py, setup, &method.callable).err()
+                    })
+                });
+                if let Some(error) = &method_setup_error
+                    && let Some(method) = &mut method_attempt
+                {
+                    method.setup_error = Some(error.clone_ref(self.py));
                 }
+                method_setup_error.is_none()
             };
+            self.package_runner
+                .prepare_test_fixtures(self.py, &self.input, &mut run_method_setup)
+        } else {
+            super::fixture::PreparedFixtures {
+                function_arguments: crate::runner::FixtureArguments::default(),
+                setup_result: Ok(()),
+                skipped_setup: None,
+            }
+        };
         PreparedTestAttempt {
             benchmark_setup,
             fixtures,

@@ -324,9 +324,16 @@ import pytest
 
 events = []
 
+@pytest.fixture(scope='module')
+def module_value():
+    events.append('module_setup')
+    yield 1
+    assert events[-1] == 'method_teardown'
+    events.append('module_teardown')
+
 @pytest.fixture
-def value():
-    assert events == ["method_setup"]
+def function_value():
+    assert events == ['module_setup', 'method_setup']
     events.append("fixture_setup")
     yield 1
     events.append("fixture_teardown")
@@ -336,12 +343,15 @@ class TestSetup:
         events.append("method_setup")
         self.ready = True
     def teardown_method(self):
-        assert events == ["method_setup", "fixture_setup", "body", "fixture_teardown"]
+        assert events == [
+            'module_setup', 'method_setup', 'fixture_setup', 'body', 'fixture_teardown'
+        ]
         events.append("method_teardown")
         self.ready = False
-    def test_flag(self, value):
+    def test_flag(self, module_value, function_value):
         assert self.ready
-        assert value == 1
+        assert module_value == 1
+        assert function_value == 1
         events.append("body")
 "#,
     );
@@ -350,7 +360,7 @@ class TestSetup:
     exit_code: 0
     ----- stdout -----
         Starting 1 test across 1 worker
-            PASS [TIME] test_classes::TestSetup::test_flag(value=1)
+            PASS [TIME] test_classes::TestSetup::test_flag(module_value=1, function_value=1)
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
 
@@ -511,6 +521,34 @@ class TestSkipped:
         raise AssertionError('setup must not run')
     def teardown_method(self):
         raise AssertionError('teardown must not run')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_skip_from_setup_method_skips_the_test() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestSkipped:
+    def setup_method(self):
+        pytest.skip('environment unavailable')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+    def test_skipped(self):
+        raise AssertionError('body must not run')
 "#,
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
