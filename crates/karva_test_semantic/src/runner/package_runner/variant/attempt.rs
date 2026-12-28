@@ -40,6 +40,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     function_arguments,
                     setup_result,
                     skipped_setup,
+                    function_finalizers,
                 },
             setup_duration,
             output_capture,
@@ -114,7 +115,10 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let skipped = body.outcome.is_skipped();
         self.set_coverage_context(&settings.identity.qualified_name, CoveragePhase::Teardown);
         let teardown_start = Instant::now();
-        finalizer_diagnostics.extend(self.package_runner.clean_up_test_attempt(self.py));
+        finalizer_diagnostics.extend(
+            self.package_runner
+                .clean_up_test_attempt(self.py, function_finalizers.as_ref()),
+        );
         if let Some(method) = method_attempt
             && method_setup_ran
             && method_setup_succeeded
