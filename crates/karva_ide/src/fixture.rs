@@ -427,6 +427,12 @@ const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
         docstring: "Measure a synchronous callable, or decorate one to run it immediately.",
     },
     BuiltinFixture {
+        name: "doctest_namespace",
+        scope: FixtureScope::Session,
+        signature: "doctest_namespace() -> dict[str, object]",
+        docstring: "Provide names to inject into each doctest in this session.",
+    },
+    BuiltinFixture {
         name: "tmp_path",
         scope: FixtureScope::Function,
         signature: "tmp_path(tmp_path_factory: TempPathFactory) -> Path",
@@ -1594,7 +1600,7 @@ mod tests {
                 @fixture
                 def database(): pass
 
-                def test_example(database, tmp_path, mocker, class_mocker, module_mocker, package_mocker, session_mocker, request): pass
+                def test_example(database, tmp_path, doctest_namespace, mocker, class_mocker, module_mocker, package_mocker, session_mocker, request): pass
             "})
             .diagnostics
             .as_slice(),

@@ -8,6 +8,13 @@ The `benchmark` fixture measures a synchronous callable and returns its result.
 See [Benchmarks](../benchmarks.md) for sampling controls, groups, reports, and
 correctness-only execution.
 
+## Doctest namespace
+
+Use an autouse fixture to add names to the session-scoped `doctest_namespace`
+dictionary. Each [doctest](../writing-tests/doctests.md) starts with a copy of
+the module globals updated with these names. Reassigning a name in one
+docstring leaves other docstrings unchanged.
+
 ## Temporary Directory
 
 This fixture provides the user with a `pathlib.Path` object that points to a temporary directory.

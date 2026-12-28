@@ -74,8 +74,8 @@ pub struct DiscoveredTestFunction {
     /// Parametrize cases requested by the user or assigned by the controller.
     pub(crate) cases: SelectedCases,
 
-    /// Effective callable parameter names when a decorator replaced the
-    /// source function. `None` keeps the source signature as the authority.
+    /// Effective callable parameter names for doctests and decorated functions
+    /// with a replacement signature. `None` keeps the source signature as the authority.
     runtime_parameters: Option<Vec<String>>,
 }
 
@@ -217,7 +217,7 @@ impl DiscoveredTestFunction {
             class_fixtures: Rc::from([]),
             tags,
             cases: SelectedCases::default(),
-            runtime_parameters: None,
+            runtime_parameters: Some(vec!["doctest_namespace".to_owned()]),
         })
     }
 
