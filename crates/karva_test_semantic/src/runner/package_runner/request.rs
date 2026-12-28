@@ -5,12 +5,12 @@ use crate::extensions::fixtures::{
     FixtureDependency, FixtureIdentity, FixtureScope, NormalizedFixture,
 };
 use crate::extensions::tags::parametrize::FixtureParameter;
+use camino::Utf8Path;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyModule};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use camino::Utf8PathBuf;
 
 /// Shared metadata for one invocation, including all indirect parameter values.
 pub(super) struct RequestContext {
@@ -19,12 +19,17 @@ pub(super) struct RequestContext {
     node_name: String,
     nodeid: String,
     node_markers: Vec<Py<PyAny>>,
-    module_path: Utf8PathBuf,
+    module_nodeid: String,
+    package_nodeid: String,
     module_markers: Vec<Py<PyAny>>,
 }
 
 impl RequestContext {
-    pub(super) fn new(py: Python<'_>, input: &VariantInput<'_>) -> PyResult<Rc<Self>> {
+    pub(super) fn new(
+        py: Python<'_>,
+        input: &VariantInput<'_>,
+        cwd: &Utf8Path,
+    ) -> PyResult<Rc<Self>> {
         let plan = &input.fixtures.plan;
         let test = input.test;
         let mut names = input.params.keys().cloned().collect::<Vec<_>>();
@@ -68,15 +73,22 @@ impl RequestContext {
             .to_owned();
         let node_name = input
             .identity
-            .id
+            .node_id
             .as_ref()
             .map_or_else(|| node_name.clone(), |id| format!("{node_name}[{id}]"));
+        let module_path = input.test.name().module_path().path().clone();
+        let relative_module_path = module_path.strip_prefix(cwd).unwrap_or(&module_path);
+        let module_nodeid = relative_module_path.as_str().replace('\\', "/");
+        let package_nodeid = relative_module_path
+            .parent()
+            .filter(|parent| !parent.as_str().is_empty())
+            .map_or_else(String::new, |parent| parent.as_str().replace('\\', "/"));
         let nodeid = format!(
             "{}::{selector}{}",
-            input.test.name().module_path().path(),
+            module_nodeid,
             input
                 .identity
-                .id
+                .node_id
                 .as_ref()
                 .map_or(String::new(), |id| format!("[{id}]"))
         );
@@ -91,7 +103,8 @@ impl RequestContext {
                 .into_iter()
                 .chain(input.test.markers(py))
                 .collect(),
-            module_path: input.test.name().module_path().path().clone(),
+            module_nodeid,
+            package_nodeid,
             module_markers: input.test.module_markers(py),
         }))
     }
@@ -139,27 +152,26 @@ impl RequestContext {
                     .collect(),
             ),
             FixtureScope::Module => (
-                self.module_path
-                    .file_name()
+                self.module_nodeid
+                    .rsplit('/')
+                    .next()
                     .unwrap_or_default()
                     .to_owned(),
-                self.module_path.to_string(),
+                self.module_nodeid.clone(),
                 self.module_markers
                     .iter()
                     .map(|marker| marker.clone_ref(py))
                     .collect(),
             ),
-            FixtureScope::Package => {
-                let path = self
-                    .module_path
-                    .parent()
-                    .unwrap_or(self.module_path.as_path());
-                (
-                    path.file_name().unwrap_or_default().to_owned(),
-                    path.to_string(),
-                    Vec::new(),
-                )
-            }
+            FixtureScope::Package => (
+                self.package_nodeid
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                self.package_nodeid.clone(),
+                Vec::new(),
+            ),
             FixtureScope::Session => (String::new(), String::new(), Vec::new()),
         }
     }

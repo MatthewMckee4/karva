@@ -42,10 +42,8 @@ impl CustomTag {
 
     /// Builds the read-only marker value exposed through ``request.node``.
     pub(crate) fn marker_object(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let args = pyo3::types::PyTuple::new(
-            py,
-            self.args.iter().map(|value| value.clone_ref(py)),
-        )?;
+        let args =
+            pyo3::types::PyTuple::new(py, self.args.iter().map(|value| value.clone_ref(py)))?;
         let kwargs = pyo3::types::PyDict::new(py);
         for (key, value) in &self.kwargs {
             kwargs.set_item(key, value.bind(py))?;

@@ -43,6 +43,9 @@ pub(super) struct TestVariant<'a> {
 
     pub id: Option<String>,
 
+    /// Display ID used by pytest's request node, including implicit IDs.
+    pub node_id: Option<String>,
+
     /// Zero-based declaration index of each parametrized argument, independent of execution order.
     pub parameter_indices: BTreeMap<String, usize>,
 
@@ -345,6 +348,7 @@ impl<'a> TestVariantIterator<'a> {
             fixture_error: self.fixture_error.clone(),
             test: self.test,
             id: param_args.id().map(str::to_string),
+            node_id: param_args.display_id().map(str::to_string),
             parameter_indices: param_args.parameter_indices,
             params: param_args.values,
             indirect: param_args.indirect,

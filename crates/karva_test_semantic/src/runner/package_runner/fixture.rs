@@ -132,7 +132,7 @@ impl PackageRunner<'_, '_> {
                 .chain(&*input.fixtures.auto_use)
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
         let request = if uses_request {
-            match RequestContext::new(py, input) {
+            match RequestContext::new(py, input, self.context.cwd()) {
                 Ok(request) => Some(request),
                 Err(error) => {
                     return PreparedFixtures {
