@@ -14,7 +14,7 @@ pub(super) enum ScopeKey<'a> {
     Function,
 }
 
-/// Storage for session, package, module, and function fixture state.
+/// Storage for session, package, module, class, and function fixture state.
 ///
 /// Package state is keyed by defining package. Nested package cleanup therefore
 /// cannot clear values owned by an ancestor package.
