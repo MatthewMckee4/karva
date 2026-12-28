@@ -95,7 +95,16 @@ fn standalone_test_modules_import_siblings_by_basename() {
     let context = TestContext::with_files([
         (
             "tests/test_standalone.py",
-            "def test_standalone_import():\n    from test_utils import VALUE\n    assert VALUE == 42\n",
+            r"
+import sys
+
+def test_standalone_import():
+    from test_utils import VALUE
+    assert VALUE == 42
+    assert __name__ == 'test_standalone'
+    assert sys.modules[__name__].test_standalone_import is test_standalone_import
+    assert 'tests.test_standalone' not in sys.modules
+",
         ),
         ("tests/test_utils.py", "VALUE = 42\n"),
     ]);

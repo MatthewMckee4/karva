@@ -301,7 +301,8 @@ fn standalone_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBuf)> {
 }
 
 /// Imports a standalone module while rejecting a basename already bound to a
-/// different file. The alias preserves Karva's project-relative result names.
+/// different file. Keep the selector separate from Python’s module registry.
+/// Warning capture scans each entry twice per test, including aliases.
 fn import_standalone<'py>(
     py: Python<'py>,
     original_name: &str,
@@ -318,9 +319,6 @@ fn import_standalone<'py>(
         return Ok(existing);
     }
     if let Some(existing) = existing_module_at_path(&modules, import_name, module_path, "Module")? {
-        if original_name != import_name {
-            modules.set_item(original_name, &existing)?;
-        }
         return Ok(existing);
     }
 
@@ -348,9 +346,6 @@ fn import_standalone<'py>(
         return Err(pyo3::exceptions::PyImportError::new_err(format!(
             "Module `{import_name}` resolved to another path"
         )));
-    }
-    if original_name != import_name {
-        modules.set_item(original_name, &imported)?;
     }
     Ok(imported)
 }
@@ -487,6 +482,15 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         }
     }
 
+    /// Python records the actual import name on functions and classes, while
+    /// selectors always use the project-relative path. Confusing these names
+    /// sends local fixtures through the external provider parser a second time.
+    fn is_local_module(&self, name: &str) -> bool {
+        self.py_module
+            .as_ref()
+            .is_some_and(|module| module.name().is_ok_and(|actual| actual == name))
+    }
+
     /// Detects a replacement callable while leaving duplicate fixture declarations to validation.
     fn is_other_fixture_definition(
         &self,
@@ -506,7 +510,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             || function
                 .getattr("__module__")
                 .and_then(|value| value.extract::<String>())
-                .is_ok_and(|module| module != self.module.name())
+                .is_ok_and(|module| !self.is_local_module(&module))
         {
             return true;
         }
@@ -711,7 +715,8 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     .ok()
                     .and_then(|value| value.extract::<String>().ok())
                     .unwrap_or_default();
-                let (provider_path, source_file, statement) = if module_name == self.module.name() {
+                let (provider_path, source_file, statement) = if self.is_local_module(&module_name)
+                {
                     let Some(statement) =
                         find_class_method_statement(&self.module_body, &class_name, &name)
                     else {
