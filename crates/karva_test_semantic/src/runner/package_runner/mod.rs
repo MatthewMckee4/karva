@@ -399,7 +399,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     parents: parents.to_vec(),
                     module,
                     test,
-                    class_owner: class_owner_for_test(test, module),
+                    class_owner: class_owner_for_test(test),
                     case_index: None,
                     order: contexts.len(),
                     rounds: 1,
@@ -718,10 +718,10 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     }
 }
 
-fn class_owner_for_test(
-    test: &DiscoveredTestFunction,
-    module: &DiscoveredModule,
-) -> Option<Utf8PathBuf> {
+fn class_owner_for_test(test: &DiscoveredTestFunction) -> Option<Utf8PathBuf> {
     let (class, _) = test.name().function_name().split_once("::")?;
-    Some(Utf8PathBuf::from(format!("{}::{class}", module.path())))
+    Some(Utf8PathBuf::from(format!(
+        "{}::{class}",
+        test.name().module_path().path()
+    )))
 }

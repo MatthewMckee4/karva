@@ -133,10 +133,9 @@ impl PackageRunner<'_, '_> {
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
         let request = uses_request.then(|| RequestContext::new(input));
         let active_request = request.as_ref();
-        let class_owner = class_owner_for_test(input.test);
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
-            class_owner: class_owner.as_deref(),
+            class_owner: input.class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
         };
@@ -165,7 +164,7 @@ impl PackageRunner<'_, '_> {
         let mut setup_scopes_by_fixture = HashMap::new();
 
         // Run broader dependencies before function-scoped autouse fixtures.
-        let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
+        let has_scoped_auto_use = input.fixtures.auto_use.iter().any(|&id| {
             fixture_setup_order(
                 fixture_plan,
                 id,
@@ -173,9 +172,9 @@ impl PackageRunner<'_, '_> {
                 &mut setup_scopes_by_fixture,
             )
             .scope
-                == FixtureScope::Function
+                != FixtureScope::Function
         });
-        let setup_scopes = if has_function_auto_use {
+        let setup_scopes = if has_scoped_auto_use {
             FixtureScope::Function.scopes_above()
         } else {
             &[FixtureScope::Function]
@@ -732,20 +731,11 @@ fn scope_key<'a>(
         FixtureScope::Session => ScopeKey::Session,
         FixtureScope::Package => ScopeKey::Package(package_owner),
         FixtureScope::Module => ScopeKey::Module(module_owner.map_or(package_owner, |path| path)),
-        FixtureScope::Class => ScopeKey::Class(class_owner.map_or(
-            module_owner.map_or(package_owner, |path| path),
-            |path| path,
-        )),
+        FixtureScope::Class => {
+            ScopeKey::Class(class_owner.or(module_owner).unwrap_or(package_owner))
+        }
         FixtureScope::Function => ScopeKey::Function,
     }
-}
-
-fn class_owner_for_test(test: &crate::discovery::DiscoveredTestFunction) -> Option<Utf8PathBuf> {
-    let (class, _) = test.name().function_name().split_once("::")?;
-    Some(Utf8PathBuf::from(format!(
-        "{}::{class}",
-        test.name().module_path().path()
-    )))
 }
 
 /// Fixture state prepared for one test attempt.
