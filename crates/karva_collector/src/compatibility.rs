@@ -273,7 +273,7 @@ def other(request): return request.config
 
     #[test]
     fn accepts_supported_classes_and_request_attributes() {
-        assert!(
+        assert_eq!(
             codes(
                 r#"
 import pytest
@@ -291,7 +291,8 @@ class TestGroup:
     def test_two(self, dep, y): pass
 "#
             )
-            .is_empty()
+            .len(),
+            0
         );
     }
 
