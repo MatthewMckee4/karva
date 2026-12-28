@@ -84,8 +84,8 @@ impl<'test> VariantInput<'test> {
             indirect,
             identity: VariantIdentity {
                 id,
-                case,
                 parameter_indices,
+                case,
             },
             fixtures: VariantFixtures {
                 plan: fixture_plan,
