@@ -85,7 +85,7 @@ repos:
         priority: 2
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.7
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
