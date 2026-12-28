@@ -123,7 +123,7 @@ impl<'a> StaticFilter<'a> {
         let own = if path.exists() {
             match collect_file_for_scheduling(&path, self.root, &self.settings, &[]) {
                 Ok(Some(module)) => {
-                    may_generate_tests = module.may_generate_tests;
+                    may_generate_tests = module.may_generate_tests();
                     self.own_evidence(&module)
                 }
                 Ok(None) | Err(_) => NameEvidence::Unknown,

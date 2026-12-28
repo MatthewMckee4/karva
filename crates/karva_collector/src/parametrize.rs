@@ -128,7 +128,7 @@ pub(super) fn literal_sequence_len(expr: &Expr) -> Option<usize> {
 }
 
 /// Runtime bindings that can add dimensions beyond a test's decorators.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ModuleParameters {
     pub(super) tags: bool,
     pub(super) hook: bool,

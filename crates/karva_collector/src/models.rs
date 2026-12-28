@@ -69,17 +69,14 @@ pub struct CollectedModule {
     /// Complete module statements retained for source-aware semantic checks.
     pub module_body: Box<[Stmt]>,
 
-    /// Runtime module marks may add parameter cases beyond function decorators.
-    has_module_tags: bool,
+    /// Runtime bindings that can add cases beyond function decorators.
+    parameters: ModuleParameters,
 
     /// Evidence retained before scheduling collection discards function bodies.
     uses_benchmark: bool,
 
     /// Keep unittest class and module lifecycle in one worker.
     pub has_unittest: bool,
-
-    /// Scheduling must leave generated dimensions to the worker.
-    pub may_generate_tests: bool,
 
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
@@ -106,24 +103,26 @@ impl CollectedModule {
         self.uses_benchmark
     }
 
+    /// Scheduling must leave hook-generated dimensions to the worker.
+    pub fn may_generate_tests(&self) -> bool {
+        self.parameters.hook
+    }
+
     pub(super) fn new(
         path: ModulePath,
         module_type: ModuleType,
         module_body: &[Stmt],
         source_text: String,
     ) -> Self {
-        let parameters = ModuleParameters::collect(module_body);
         Self {
             path,
             module_type,
-            has_module_tags: parameters.tags,
+            parameters: ModuleParameters::collect(module_body),
             uses_benchmark: crate::uses_benchmark(module_body),
             has_unittest: module_body.iter().any(|stmt| {
                 matches!(stmt, Stmt::FunctionDef(function)
                 if matches!(function.name.as_str(), "setUpModule" | "tearDownModule"))
             }),
-
-            may_generate_tests: parameters.hook,
             source_text,
             module_body: Box::default(),
             test_function_defs: Vec::new(),
@@ -139,7 +138,7 @@ impl CollectedModule {
     ///
     /// Unknown counts keep the whole function in one worker assignment.
     pub fn count_parametrize_cases(&self, function: &StmtFunctionDef) -> Option<usize> {
-        if self.has_module_tags || self.may_generate_tests {
+        if self.parameters.tags || self.parameters.hook {
             None
         } else {
             self.parametrize_case_counts
@@ -196,7 +195,7 @@ impl CollectedModule {
     pub fn name_evidence(&self) -> NameEvidence {
         match &self.static_results {
             Some(results)
-                if !self.has_module_tags
+                if !self.parameters.tags
                     && self.doctests.is_empty()
                     && self
                         .test_function_defs
@@ -219,7 +218,7 @@ impl CollectedModule {
 
     /// Whether decorators leave `function` with its bare `module::function` name.
     pub fn has_exact_test_name(&self, function: &StmtFunctionDef) -> bool {
-        !self.has_module_tags
+        !self.parameters.tags
             && self
                 .static_results
                 .as_ref()
@@ -235,7 +234,7 @@ impl CollectedModule {
         function_def: StmtFunctionDef,
         case_count: Option<usize>,
     ) {
-        if !self.has_module_tags
+        if !self.parameters.tags
             && let Some(case_count) = case_count
         {
             self.parametrize_case_counts
@@ -457,8 +456,9 @@ impl CollectedModule {
     /// Merges function definitions from the other module into this one.
     fn update(&mut self, module: Self) {
         if self.path == module.path {
-            self.has_module_tags |= module.has_module_tags;
-            self.may_generate_tests |= module.may_generate_tests;
+            self.parameters.tags |= module.parameters.tags;
+            self.parameters.hook |= module.parameters.hook;
+            self.has_unittest |= module.has_unittest;
             self.uses_benchmark |= module.uses_benchmark;
             self.static_results = self.static_results.take().zip(module.static_results).map(
                 |(mut results, other)| {
