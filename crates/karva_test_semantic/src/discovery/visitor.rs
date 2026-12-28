@@ -10,6 +10,7 @@ use karva_python_semantic::ModulePath;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFunction, PyModule};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
+use ruff_python_ast::visitor::{Visitor, walk_stmt};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_source_file::{SourceFile, SourceFileBuilder};
@@ -156,6 +157,7 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
         self.tried_to_import_module = true;
 
         let package_import = package_relative_import(self.module.path());
+        let has_relative_imports = has_explicit_relative_imports(&self.module_body);
         if let Some((import_name, import_root)) = package_import.as_ref()
             && import_name != self.module.name()
         {
@@ -176,6 +178,7 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
         // without `__init__.py` under its basename. Import that name from the
         // file's directory while retaining Karva's project-relative selector.
         if package_import.is_none()
+            && !has_relative_imports
             && self.module.path().file_stem() != Some("conftest")
             && let Some((import_name, import_root)) = standalone_import(self.module.path())
         {
@@ -236,6 +239,27 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
                 })),
         }
     }
+}
+
+/// Reports whether a module contains a relative import at any syntax depth.
+/// Relative imports require the project-relative module name to provide the
+/// package context that Python uses to resolve the import.
+fn has_explicit_relative_imports(body: &[Stmt]) -> bool {
+    struct RelativeImportVisitor(bool);
+
+    impl<'a> Visitor<'a> for RelativeImportVisitor {
+        fn visit_stmt(&mut self, statement: &'a Stmt) {
+            if matches!(statement, Stmt::ImportFrom(import) if import.level > 0) {
+                self.0 = true;
+            } else {
+                walk_stmt(self, statement);
+            }
+        }
+    }
+
+    let mut visitor = RelativeImportVisitor(false);
+    visitor.visit_body(body);
+    visitor.0
 }
 
 /// Returns the normal import name and its temporary `sys.path` parent for a
