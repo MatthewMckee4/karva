@@ -15,7 +15,11 @@ use std::rc::Rc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    pub(super) function_finalizers: FinalizerCallbacks,
 }
+
+/// Callbacks registered through the function-level `request` object.
+pub(super) type FinalizerCallbacks = Rc<RefCell<Vec<Py<PyAny>>>>;
 
 impl RequestContext {
     pub(super) fn new(input: &VariantInput<'_>) -> Rc<Self> {
@@ -58,6 +62,7 @@ impl RequestContext {
         Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
+            function_finalizers: Rc::new(RefCell::new(Vec::new())),
         })
     }
 
@@ -67,13 +72,16 @@ impl RequestContext {
         owner: Option<FixtureIdentity>,
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+        callbacks: Option<FinalizerCallbacks>,
+    ) -> PyResult<(Py<PyAny>, FinalizerCallbacks)> {
+        let finalizers = callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new())));
         let state = Py::new(
             py,
             FixtureRequestState {
                 context: Rc::clone(self),
                 owner,
                 scope,
+                finalizers: Rc::clone(&finalizers),
             },
         )?;
         let request = request_module(py)?
@@ -82,7 +90,7 @@ impl RequestContext {
         if let Some(param) = param {
             request.setattr("param", param)?;
         }
-        Ok(request.unbind())
+        Ok((request.unbind(), finalizers))
     }
 
     pub(super) fn fixture_scope(&self, fixture: &NormalizedFixture) -> FixtureScope {
@@ -106,6 +114,7 @@ pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
+    finalizers: FinalizerCallbacks,
 }
 
 #[pymethods]
@@ -125,6 +134,18 @@ impl FixtureRequestState {
     #[getter]
     fn fixturenames(&self) -> Vec<String> {
         self.context.names.borrow().clone()
+    }
+
+    fn add_finalizer(&self, finalizer: Py<PyAny>) {
+        self.finalizers.borrow_mut().push(finalizer);
+    }
+
+    fn take_finalizers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.finalizers
+            .borrow_mut()
+            .drain(..)
+            .map(|finalizer| finalizer.clone_ref(py))
+            .collect()
     }
 }
 

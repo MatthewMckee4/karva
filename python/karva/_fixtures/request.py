@@ -8,9 +8,9 @@ from karva._karva import _FixtureRequestState
 class FixtureRequest:
     """The supported context for a running test or parametrized fixture.
 
-    Karva currently exposes fixture identity and the active parameter. Dynamic
-    fixture lookup, node mutation, configuration access, and finalizer
-    registration remain unsupported compatibility features.
+    Karva exposes fixture identity, the active parameter, and fixture cleanup
+    registration through this object. Dynamic fixture lookup, node mutation,
+    and configuration access remain unsupported compatibility features.
     """
 
     param: Any
@@ -33,3 +33,9 @@ class FixtureRequest:
     @property
     def fixturenames(self) -> list[str]:
         return self._state.fixturenames
+
+    def addfinalizer(self, finalizer: Any) -> None:
+        """Register a zero-argument callback for the owning scope."""
+        if not callable(finalizer):
+            raise TypeError("finalizer must be callable")
+        self._state.add_finalizer(finalizer)

@@ -1,4 +1,5 @@
 use indoc::indoc;
+use insta::allow_duplicates;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 
@@ -452,6 +453,151 @@ fn autouse_parameterized_fixture_is_cached_for_derived_fixtures() {
             PASS [TIME] test::test_two(four)
     ────────────
          Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_addfinalizer_runs_callbacks_in_reverse_order(
+    #[values("karva", "pytest")] framework: &str,
+) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            events = []
+
+            @{framework}.fixture
+            def resource(request):
+                request.addfinalizer(lambda: events.append("first"))
+                request.addfinalizer(lambda: events.append("second"))
+                return "resource"
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_after(resource):
+                assert events == ["second", "first"]
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_after(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    }
+}
+
+#[test]
+fn request_addfinalizer_on_test_request_runs_after_test() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            def test_register(request):
+                request.addfinalizer(lambda: events.append("cleaned"))
+                assert events == []
+
+            def test_observe():
+                assert events == ["cleaned"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_register
+            PASS [TIME] test::test_observe
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_runs_callbacks_registered_after_yield() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def resource(request):
+                request.addfinalizer(lambda: events.append("setup"))
+                yield "resource"
+                request.addfinalizer(lambda: events.append("after-yield"))
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_observe(resource):
+                assert events == ["after-yield", "setup"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_observe(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_allows_callbacks_to_register_more_cleanup() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def resource(request):
+                def first():
+                    events.append("first")
+                    request.addfinalizer(lambda: events.append("nested"))
+                request.addfinalizer(first)
+                return "resource"
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_observe(resource):
+                assert events == ["first", "nested"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_observe(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
 
     ----- stderr -----
     ");
