@@ -288,6 +288,47 @@ class TestChild(Base):
 }
 
 #[test]
+fn imported_base_methods_are_collected_and_overrides_are_stable() {
+    let context = TestContext::with_files([
+        (
+            "base.py",
+            r#"
+class Base:
+    def test_inherited(self):
+        assert True
+    def test_override(self):
+        assert False
+"#,
+        ),
+        (
+            "test_classes.py",
+            r#"
+from base import Base
+
+class TestChild(Base):
+    def test_override(self):
+        assert True
+    def test_local(self):
+        assert True
+"#,
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestChild::test_inherited
+            PASS [TIME] test_classes::TestChild::test_override
+            PASS [TIME] test_classes::TestChild::test_local
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn unsupported_lifecycle_is_reported() {
     let context = TestContext::with_file(
         "test_classes.py",
