@@ -3,10 +3,11 @@
 ## Default scheduling
 
 By default, Karva uses cached test durations as weights. It keeps small modules
-together, splits large modules, and assigns each group or test to the lightest
-worker. Tests without duration history have equal weight and are randomized
-before assignment, so their worker buckets can vary between runs. This default
-optimizes for load balance, not reproducibility.
+together and splits larger ones only where a worker is full, so imports and
+fixtures run on few workers. Modules that need many workers, or have no duration
+history, are spread over all of them. Tests without duration history have equal
+weight and are randomized before assignment, so their worker buckets can vary
+between runs. This default optimizes for load balance, not reproducibility.
 
 Use `--shuffle` to replace that scheduler with fully seeded randomized
 ordering:

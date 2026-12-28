@@ -379,3 +379,57 @@ def test_resource(resource):
         ["setup", "teardown", "setup", "teardown"]
     );
 }
+
+/// Two workers have room for two whole modules each, so none is set up twice
+/// once the first run has recorded durations.
+#[test]
+fn module_fixtures_run_once_when_whole_modules_balance_workers() {
+    let module = r"
+        import time
+
+        import karva
+
+        @karva.fixture(scope='module')
+        def database():
+            time.sleep(0.2)
+            with open('setups.log', 'a') as log:
+                log.write(__name__ + '\n')
+            return True
+
+        def test_1(database): assert database
+        def test_2(database): assert database
+        def test_3(database): assert database
+        def test_4(database): assert database
+    ";
+    let context = TestContext::with_files([
+        ("test_a.py", module),
+        ("test_b.py", module),
+        ("test_c.py", module),
+        ("test_d.py", module),
+    ]);
+
+    assert_cmd_snapshot!(context.command().args(["--num-workers=2", "--status-level=none"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 16 tests run: 16 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    context.write_file("setups.log", "");
+    assert_cmd_snapshot!(context.command().args(["--num-workers=2", "--status-level=none"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 16 tests run: 16 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let log = context.read_file("setups.log");
+    let mut setups: Vec<_> = log.lines().collect();
+    setups.sort_unstable();
+    assert_eq!(setups, ["test_a", "test_b", "test_c", "test_d"]);
+}

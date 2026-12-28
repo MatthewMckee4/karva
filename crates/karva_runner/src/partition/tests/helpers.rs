@@ -58,6 +58,29 @@ pub(super) fn settings() -> CollectionSettings<'static> {
     }
 }
 
+/// Builds one module's tests from per-test durations.
+pub(super) fn module_tests(module: &str, durations: &[Option<Duration>]) -> Vec<TestInfo> {
+    durations
+        .iter()
+        .enumerate()
+        .map(|(index, &duration)| {
+            let function_root: Arc<str> = format!("{module}::test_{index}").into();
+            TestInfo {
+                qualified_name: function_root.to_string(),
+                identity: Arc::new(TestIdentity {
+                    benchmark: false,
+                    module_name: Arc::from(module),
+                    selector: Arc::clone(&function_root),
+                    function_root,
+                    excluded: false,
+                }),
+                duration,
+                case_index: None,
+            }
+        })
+        .collect()
+}
+
 pub(super) fn test_info(qualified_name: &str) -> TestInfo {
     test_info_with_duration(qualified_name, None)
 }

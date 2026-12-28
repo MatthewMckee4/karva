@@ -6,8 +6,11 @@ use rstest::rstest;
 
 use karva_python_semantic::TestCacheKey;
 
-use super::super::{Partition, TestOrdering, scheduled_test_count};
-use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
+use super::super::collection::TestInfo;
+use super::super::{Partition, TestOrdering, partition_tests, scheduled_test_count};
+use super::helpers::{
+    collected_package, collected_package_with_files, module_tests, partition_collected_tests,
+};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 #[test]
@@ -626,4 +629,106 @@ fn module_marks_keep_function_parametrize_atomic() {
             .collect::<Vec<_>>(),
         [format!("{test_path}::test_value")],
     );
+}
+
+fn partition_modules(tests: Vec<TestInfo>, workers: usize) -> Vec<Partition> {
+    let (partitions, _) = partition_tests(
+        tests,
+        workers,
+        &HashMap::new(),
+        &HashSet::new(),
+        FailurePriority::Normal,
+        TestOrdering::Stable,
+        false,
+    );
+    partitions
+}
+
+/// Counts how often any module is loaded across all workers.
+fn module_loads(partitions: &[Partition]) -> usize {
+    partitions
+        .iter()
+        .map(|partition| {
+            partition
+                .function_roots()
+                .filter_map(|root| root.split_once("::"))
+                .map(|(module, _)| module)
+                .collect::<HashSet<_>>()
+                .len()
+        })
+        .sum()
+}
+
+#[rstest]
+fn modules_split_only_where_a_worker_is_full(
+    #[values(2, 3, 5, 8, 13, 14, 16)] workers: usize,
+    #[values(1, 2, 7, 13, 14, 15, 28, 29, 40)] modules: usize,
+) {
+    let tests = (0..modules)
+        .flat_map(|module| {
+            module_tests(
+                &format!("m{module:02}"),
+                &[Some(Duration::from_millis(3)); 20],
+            )
+        })
+        .collect();
+
+    let partitions = partition_modules(tests, workers);
+
+    assert_eq!(
+        partitions.iter().map(Partition::test_count).sum::<usize>(),
+        modules * 20
+    );
+    if modules * 2 >= workers {
+        // Each worker adds at most one split where it fills up and one leftover
+        // test where an equal share is not a whole number of tests.
+        assert!(module_loads(&partitions) <= modules + 2 * workers);
+    }
+    if modules <= workers * 2 {
+        // An equal share, the allowance, and one indivisible test. Smaller
+        // modules are never split, so they can exceed this.
+        let heaviest = partitions.iter().map(Partition::test_count).max();
+        assert!(heaviest <= Some((modules * 20).div_ceil(workers) * 11 / 10 + 1));
+    }
+}
+
+#[test]
+fn setup_time_in_recorded_durations_does_not_split_modules() {
+    // The first test of each module carries a fixture setup that varies by 5%.
+    let tests = (0..14)
+        .flat_map(|module| {
+            let mut durations = [Some(Duration::from_micros(300)); 20];
+            durations[0] = Some(Duration::from_millis(500 + module % 5 * 6));
+            module_tests(&format!("m{module:02}"), &durations)
+        })
+        .collect();
+
+    assert_eq!(module_loads(&partition_modules(tests, 14)), 14);
+}
+
+/// Half the tests need a recorded duration before a module is kept together.
+#[rstest]
+#[case(0, 16)]
+#[case(9, 16)]
+#[case(10, 4)]
+fn unmeasured_modules_spread_out(#[case] measured: usize, #[case] expected_loads: usize) {
+    let mut durations = [None; 20];
+    durations[..measured].fill(Some(Duration::from_millis(3)));
+    let tests = (0..4)
+        .flat_map(|module| module_tests(&format!("m{module}"), &durations))
+        .collect();
+
+    assert_eq!(module_loads(&partition_modules(tests, 4)), expected_loads);
+}
+
+#[test]
+fn one_large_module_still_reaches_every_worker() {
+    let tests = module_tests("big", &[Some(Duration::from_millis(5)); 140]);
+
+    let counts: Vec<_> = partition_modules(tests, 14)
+        .iter()
+        .map(Partition::test_count)
+        .collect();
+
+    assert_eq!(counts, [10; 14]);
 }

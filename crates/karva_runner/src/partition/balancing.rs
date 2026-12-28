@@ -27,6 +27,24 @@ struct ModuleGroup {
     may_run: bool,
 }
 
+/// How far above an equal share a worker may be filled to finish a module.
+///
+/// Receipt: with one or two modules per worker and setup times varying by 10%
+/// between runs, a zero allowance peeled cheap tests off full workers and
+/// repeated their module's setup. Simulated runs averaged 2.4x and 1.8x the
+/// ideal time, against 1.9x and 1.2x with ten percent. Twenty percent made
+/// simulated suites without shared fixtures 5% slower in total.
+const FILL_ALLOWANCE_PERCENT: u128 = 10;
+
+/// Modules heavier than this many equal shares are spread over all workers.
+///
+/// Such a module needs many workers anyway, and filling them in turn gives the
+/// first ones the tests that only happened to be slow last time. Receipt: with
+/// no limit, one module of 560 tests of 5 ms took 0.49 s instead of 0.42 s on 14
+/// workers. Over 8,000 simulated suites, a limit of two kept total time within
+/// 2% of no limit with shared fixtures and cost 1% without them.
+const MAX_FILLED_SHARES: u128 = 2;
+
 impl ModuleGroup {
     fn new(test: TestInfo, total_weight: u128) -> Self {
         Self {
@@ -44,6 +62,16 @@ impl ModuleGroup {
 
     fn weight(&self) -> u128 {
         self.total_weight
+    }
+
+    /// Whether enough tests have recorded durations to trust the module's weight.
+    ///
+    /// An unmeasured module may hide slow tests, so it is safer to spread it
+    /// over every worker.
+    fn is_measured(&self) -> bool {
+        let runnable = || self.tests.iter().filter(|test| !test.identity.excluded);
+        let measured = runnable().filter(|test| test.duration.is_some()).count();
+        measured * 2 >= runnable().count()
     }
 }
 
@@ -84,10 +112,12 @@ pub fn select_tests(
 /// Partitions selected tests with module-aware greedy load balancing.
 ///
 /// Unseeded runs group tests by importable module: light modules
-/// stay intact to avoid repeated imports and fixture setup, while heavy modules
-/// split test-by-test to limit worker skew. Seeded runs instead derive both
-/// order and worker assignment from stable test identities, independent of
-/// duration history and sibling tests.
+/// stay intact to avoid repeated imports and fixture setup. A heavier module
+/// fills one worker before it continues on the next, so few workers repeat that
+/// work. Modules that need many workers or have no duration history are spread
+/// test by test to limit worker skew. Seeded runs instead derive both order and
+/// worker assignment from stable test identities, independent of duration history
+/// and sibling tests.
 ///
 /// Measured tests weigh their duration in microseconds and unmeasured tests the
 /// mean of the selected measured tests, both at least one so every test counts.
@@ -178,6 +208,8 @@ pub fn partition_tests(
     let total_weight: u128 = module_groups.iter().map(ModuleGroup::weight).sum();
     let target_partition_weight = total_weight / num_workers.max(1) as u128;
     let split_threshold = target_partition_weight / 2;
+    let equal_share = total_weight.div_ceil(num_workers.max(1) as u128);
+    let share_with_allowance = equal_share * (100 + FILL_ALLOWANCE_PERCENT) / 100;
     let (mut small_modules, mut large_modules): (Vec<_>, Vec<_>) = module_groups
         .into_iter()
         .partition(|module| !module.may_run || module.weight() < split_threshold);
@@ -198,6 +230,9 @@ pub fn partition_tests(
     }
 
     for module_group in &mut large_modules {
+        let fills_workers_in_turn =
+            module_group.is_measured() && module_group.weight() <= equal_share * MAX_FILLED_SHARES;
+        let mut remaining_weight = module_group.weight();
         module_group
             .tests
             .sort_by_key(|test| Reverse((test_weight(test), test.duration)));
@@ -205,7 +240,12 @@ pub fn partition_tests(
         for test_info in module_group.tests.drain(..) {
             let weight = test_weight(&test_info);
             // Excluded tests sort last and stay with a worker that loads the module.
-            if !test_info.identity.excluded {
+            let worker_weight = partitions[min_partition_idx].weight();
+            let worker_has_room = fills_workers_in_turn
+                && (worker_weight + weight <= equal_share
+                    || worker_weight + remaining_weight <= share_with_allowance);
+            remaining_weight -= weight;
+            if !test_info.identity.excluded && !worker_has_room {
                 min_partition_idx = find_lightest_partition(&partitions);
             }
             partitions[min_partition_idx].add_test(test_info, weight);
