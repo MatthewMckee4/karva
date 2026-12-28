@@ -355,7 +355,16 @@ impl<'a> FixturePlanCompiler<'a> {
         let mut required_fixtures =
             required_keyword_parameter_names(fixture.stmt_function_def().parameters.as_ref());
         if fixture.is_method() {
-            required_fixtures.retain(|name| *name != "self");
+            let receiver = fixture
+                .stmt_function_def()
+                .parameters
+                .posonlyargs
+                .first()
+                .or_else(|| fixture.stmt_function_def().parameters.args.first())
+                .map(|parameter| parameter.name().as_str());
+            if let Some(receiver) = receiver {
+                required_fixtures.retain(|name| *name != receiver);
+            }
         }
         let takes_request = required_fixtures.contains(&"request");
         let dependent_fixtures = path.enter(fixture, |path| {

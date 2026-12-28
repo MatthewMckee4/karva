@@ -122,7 +122,7 @@ pub struct DiscoveredFixture {
     /// Whether this fixture is a generator (uses yield for teardown).
     is_generator: bool,
 
-    /// Whether the fixture is declared on a test class and needs the test instance.
+    /// Whether the fixture is declared on a test class and needs a receiver.
     is_method: bool,
 
     /// Fixture-controlled case dimension, evaluated during discovery.
@@ -249,6 +249,20 @@ impl DiscoveredFixture {
         self.identity.set_owner(class_name);
         self.method_class = Some(Rc::new(class));
         self.method_instance = Some(instance);
+    }
+
+    /// Bind the underlying function to the concrete test class, including
+    /// inherited fixtures. No test instance is needed at any fixture scope.
+    pub(crate) fn mark_class_method(
+        &mut self,
+        class: Py<PyAny>,
+        class_name: &str,
+        function: Py<PyAny>,
+    ) {
+        self.is_method = true;
+        self.identity.set_owner(class_name);
+        self.method_class = Some(Rc::new(class));
+        self.function = Rc::new(function);
     }
 
     pub(crate) fn method_class(&self) -> Option<&Py<PyAny>> {

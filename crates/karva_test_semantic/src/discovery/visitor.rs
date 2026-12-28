@@ -586,7 +586,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 if !seen.insert(name.clone()) || !is_fixture_value(fixture_value) {
                     continue;
                 }
-                let Ok(_source) = DiscoveredFixture::source_function(fixture_value) else {
+                let Ok(source) = DiscoveredFixture::source_function(fixture_value) else {
                     continue;
                 };
                 let Some(class_name) = base
@@ -658,7 +658,23 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 ) else {
                     continue;
                 };
-                if static_value.is_none() {
+                // Either decorator can be outermost. Inspect the raw class
+                // dictionary and the fixture source without invoking __get__.
+                let Ok(classmethod) = self
+                    .py
+                    .import("builtins")
+                    .and_then(|m| m.getattr("classmethod"))
+                else {
+                    continue;
+                };
+                let class_function = if source.is_instance(&classmethod).unwrap_or(false) {
+                    source.getattr("__func__").ok()
+                } else if value.is_instance(&classmethod).unwrap_or(false) {
+                    Some(source)
+                } else {
+                    None
+                };
+                if static_value.is_none() || class_function.is_some() {
                     let Some(owner_name) = class
                         .getattr("__name__")
                         .ok()
@@ -666,11 +682,19 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     else {
                         continue;
                     };
-                    fixture.mark_method(
-                        class.clone().unbind(),
-                        &owner_name,
-                        Rc::clone(&class_instance),
-                    );
+                    if let Some(function) = class_function {
+                        fixture.mark_class_method(
+                            class.clone().unbind(),
+                            &owner_name,
+                            function.unbind(),
+                        );
+                    } else {
+                        fixture.mark_method(
+                            class.clone().unbind(),
+                            &owner_name,
+                            Rc::clone(&class_instance),
+                        );
+                    }
                 }
                 fixtures.push(fixture);
             }
