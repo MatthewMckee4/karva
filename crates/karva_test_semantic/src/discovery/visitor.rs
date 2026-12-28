@@ -32,6 +32,9 @@ pub struct ModuleDefinitions {
     /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
     pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
 
+    /// Source files for inherited test methods collected from project-local base classes.
+    pub test_sources: Vec<Option<SourceFile>>,
+
     pub doctests: Vec<CollectedDoctest>,
 
     pub fixtures: Vec<StmtFunctionDef>,
@@ -288,6 +291,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         stmt_function_def: StmtFunctionDef,
         case_filter: Option<Vec<usize>>,
         selector: String,
+        source_file: Option<SourceFile>,
     ) {
         self.try_import_module();
 
@@ -379,6 +383,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 method,
             },
             case_filter,
+            source_file,
         ) {
             Ok(test_function) => {
                 if self.context.settings().test().strict_tags {
@@ -708,6 +713,7 @@ pub fn discover(
     let ModuleDefinitions {
         body,
         tests: test_function_defs,
+        test_sources,
         doctests,
         fixtures: fixture_function_defs,
     } = definitions;
@@ -752,7 +758,12 @@ pub fn discover(
             continue;
         }
 
-        visitor.process_test_function(test_function_def, case_filter, selector);
+        visitor.process_test_function(
+            test_function_def,
+            case_filter,
+            selector,
+            test_sources.get(index).and_then(Clone::clone),
+        );
     }
 
     visitor.process_doctests(doctests);

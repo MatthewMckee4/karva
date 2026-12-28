@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use camino::Utf8PathBuf;
 use karva_python_semantic::ModulePath;
 use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_source_file::SourceFile;
 use ruff_text_size::{TextRange, TextSize};
 
 use crate::parametrize::has_module_tags;
@@ -71,6 +72,10 @@ pub struct CollectedModule {
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
 
+    /// Source files for definitions inherited from project-local base classes.
+    /// `None` means the definition belongs to this module's source file.
+    pub test_function_sources: Vec<Option<SourceFile>>,
+
     /// Qualified class selectors aligned with `test_function_defs`.
     pub test_function_selectors: Option<Box<Selectors>>,
 
@@ -107,6 +112,7 @@ impl CollectedModule {
             uses_benchmark: crate::uses_benchmark(module_body),
             module_body: Box::default(),
             test_function_defs: Vec::new(),
+            test_function_sources: Vec::new(),
             test_function_selectors: None,
             parametrize_case_counts: BTreeMap::new(),
             static_results: None,
@@ -222,6 +228,13 @@ impl CollectedModule {
                 .insert(function_def.range.start(), case_count);
         }
         self.test_function_defs.push(function_def);
+        self.test_function_sources.push(None);
+    }
+
+    pub(super) fn set_test_function_source(&mut self, index: usize, source: SourceFile) {
+        if let Some(slot) = self.test_function_sources.get_mut(index) {
+            *slot = Some(source);
+        }
     }
 
     pub(super) fn set_test_function_selector(&mut self, index: usize, selector: String) {
@@ -439,6 +452,7 @@ impl CollectedModule {
                 },
             );
             let selectors = module.test_function_selectors;
+            let sources = module.test_function_sources;
             for (source_index, function) in module.test_function_defs.into_iter().enumerate() {
                 let selector = selectors.as_ref().and_then(|names| names.get(source_index));
                 let present = self.test_function_defs.iter().enumerate().position(
@@ -453,6 +467,9 @@ impl CollectedModule {
                 );
                 let incoming = selectors.as_ref().and_then(|s| s.cases.get(&source_index));
                 if let Some(index) = present {
+                    if let Some(source) = sources.get(source_index).and_then(Clone::clone) {
+                        self.set_test_function_source(index, source);
+                    }
                     if let Some(selectors) = self.test_function_selectors.as_mut() {
                         let cases = &mut selectors.cases;
                         if let Some(incoming) = incoming {
@@ -477,6 +494,9 @@ impl CollectedModule {
                         .get(&function.range.start())
                         .copied();
                     self.add_test_function_def(function, count);
+                    if let Some(source) = sources.get(source_index).and_then(Clone::clone) {
+                        self.set_test_function_source(self.test_function_defs.len() - 1, source);
+                    }
                     if let Some(selector) = selector {
                         let index = self.test_function_defs.len() - 1;
                         self.set_test_function_selector(index, selector.clone());

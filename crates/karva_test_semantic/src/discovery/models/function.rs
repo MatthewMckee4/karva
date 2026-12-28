@@ -58,6 +58,7 @@ impl DiscoveredTestFunction {
         stmt_function_def: Rc<StmtFunctionDef>,
         binding: Binding,
         case_filter: Option<Vec<usize>>,
+        source_file: Option<SourceFile>,
     ) -> PyResult<Self> {
         let Binding {
             selector,
@@ -87,7 +88,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::function(
                 name,
                 stmt_function_def,
-                module.source_file(),
+                source_file.unwrap_or_else(|| module.source_file()),
             )),
             py_function,
             method,
