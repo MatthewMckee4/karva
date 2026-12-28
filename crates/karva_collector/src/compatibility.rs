@@ -16,6 +16,9 @@ pub struct CompatibilityFinding {
     /// Stable machine-readable diagnostic code.
     pub code: &'static str,
 
+    /// Guidance is informational and does not fail the check.
+    pub is_guidance: bool,
+
     /// File containing the finding.
     pub path: Utf8PathBuf,
 
@@ -143,7 +146,7 @@ impl PytestCompatibility {
             {
                 self.record_hook(path, &lines, hook);
             }
-            inspect_statement(path, &bindings, &lines, statement, self);
+            inspect_statement(path, &bindings, &lines, statement, false, self);
             bindings.update(statement);
         }
     }
@@ -161,6 +164,7 @@ fn inspect_statement(
     bindings: &DecoratorBindings,
     lines: &LineIndex,
     statement: &Stmt,
+    in_class: bool,
     report: &mut PytestCompatibility,
 ) {
     match statement {
@@ -168,7 +172,7 @@ fn inspect_statement(
             let mut local = bindings.clone();
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
-                    inspect_statement(path, &local, lines, member, report);
+                    inspect_statement(path, &local, lines, member, true, report);
                     if matches!(method.name.as_str(), "__init__" | "__new__") {
                         report.findings.insert(finding(
                             path,
@@ -187,21 +191,40 @@ fn inspect_statement(
             }
         }
         Stmt::FunctionDef(function) => {
-            if function.name.starts_with("pytest_")
-                && function.name.as_str() != "pytest_generate_tests"
+            let fixture = is_fixture_function_with_bindings(function, bindings.latest());
+            if function.name.as_str() == "pytest_generate_tests" && !in_class && !function.is_async
             {
+                if has_parameter(function, "metafunc") {
+                    MetafuncVisitor {
+                        path,
+                        lines,
+                        findings: &mut report.findings,
+                    }
+                    .visit_body(&function.body);
+                }
+            } else if function.name.starts_with("pytest_") && !fixture {
+                let (message, action) = if function.name.as_str() == "pytest_generate_tests" {
+                    (
+                        "Karva only runs synchronous module-level `pytest_generate_tests` hooks."
+                            .into(),
+                        "Define a synchronous hook in a test module or conftest.py.",
+                    )
+                } else {
+                    (
+                        format!("Karva does not run pytest hook `{}`.", function.name),
+                        "Replace the hook with a supported Karva feature or keep this suite on pytest.",
+                    )
+                };
                 report.findings.insert(finding(
                     path,
                     "pytest-hook",
                     function.range(),
-                    format!("Karva does not run pytest hook `{}`.", function.name),
-                    "Replace the hook with a supported Karva feature or keep this suite on pytest.",
+                    message,
+                    action,
                     lines,
                 ));
             }
-            if has_parameter(function, "request")
-                && (function.name.starts_with("test")
-                    || is_fixture_function_with_bindings(function, bindings.latest()))
+            if has_parameter(function, "request") && (function.name.starts_with("test") || fixture)
             {
                 RequestVisitor {
                     path,
@@ -212,16 +235,65 @@ fn inspect_statement(
             }
         }
         Stmt::Assign(assign) if assign.targets.iter().any(is_pytest_plugins) => {
-            report.findings.insert(finding(
-                path,
-                "pytest-plugin",
-                assign.range(),
-                "Karva only loads fixtures from explicitly declared pytest plugins; plugin hooks are not run.",
-                "Keep plugin fixtures explicit and replace unsupported plugin hooks or run this suite with pytest.",
-                lines,
-            ));
+            report
+                .findings
+                .insert(plugin_finding(path, lines, assign.range()));
+        }
+        Stmt::AnnAssign(assign) if assign.value.is_some() && is_pytest_plugins(&assign.target) => {
+            report
+                .findings
+                .insert(plugin_finding(path, lines, assign.range()));
         }
         _ => {}
+    }
+}
+
+fn plugin_finding(path: &Utf8Path, lines: &LineIndex, range: TextRange) -> CompatibilityFinding {
+    if path.file_name() == Some("conftest.py") {
+        let mut note = finding(
+            path,
+            "pytest-plugin",
+            range,
+            "Karva loads fixtures from `pytest_plugins` in conftest.py.",
+            "Check whether the suite also needs plugin hooks. Karva does not run them.",
+            lines,
+        );
+        note.is_guidance = true;
+        note
+    } else {
+        finding(
+            path,
+            "pytest-plugin",
+            range,
+            "Karva only reads `pytest_plugins` in conftest.py.",
+            "For fixtures, move the declaration to conftest.py or pass `--fixture-provider MODULE` to `uv run karva test`. Plugin hooks are unsupported.",
+            lines,
+        )
+    }
+}
+
+struct MetafuncVisitor<'a> {
+    path: &'a Utf8Path,
+    lines: &'a LineIndex,
+    findings: &'a mut BTreeSet<CompatibilityFinding>,
+}
+
+impl<'a> Visitor<'a> for MetafuncVisitor<'a> {
+    fn visit_expr(&mut self, expression: &'a Expr) {
+        if let Expr::Attribute(attribute) = expression
+            && attribute.attr.as_str() == "config"
+            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id == "metafunc")
+        {
+            self.findings.insert(finding(
+                self.path,
+                "pytest-hook",
+                expression.range(),
+                "Karva does not provide `metafunc.config` in `pytest_generate_tests`.",
+                "Generate cases without pytest configuration or run this suite with pytest.",
+                self.lines,
+            ));
+        }
+        walk_expr(self, expression);
     }
 }
 
@@ -259,6 +331,7 @@ fn finding(
 ) -> CompatibilityFinding {
     CompatibilityFinding {
         code,
+        is_guidance: false,
         path: path.to_path_buf(),
         line: lines.line_index(range.start()).get(),
         message: message.into(),
@@ -490,6 +563,40 @@ def pytest_collection_modifyitems(items):
                 "pytest-request-attribute",
                 "pytest-test-class",
             ]
+        );
+    }
+
+    #[test]
+    fn accepts_pytest_prefixed_fixtures_and_local_generation() {
+        assert_eq!(
+            codes(
+                r"
+import pytest as pt
+
+@pt.fixture
+def pytest_data(): return 1
+
+def pytest_generate_tests(metafunc):
+    metafunc.parametrize('case', [1, 2])
+"
+            )
+            .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn reports_async_and_class_generation_hooks() {
+        assert_eq!(
+            codes(
+                r"
+async def pytest_generate_tests(metafunc): pass
+
+class TestCases:
+    def pytest_generate_tests(self, metafunc): pass
+"
+            ),
+            vec!["pytest-hook", "pytest-hook"]
         );
     }
 

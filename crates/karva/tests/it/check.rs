@@ -62,9 +62,43 @@ fn pytest_check_continues_after_non_utf8_source() {
     ----- stdout -----
     test_other.py:1: warning[pytest-compatibility-encoding]: Karva could not inspect this non-UTF-8 file.
       help: Review the file manually or convert it to UTF-8.
-    test_more.py:1: warning[pytest-plugin]: Karva only loads fixtures from explicitly declared pytest plugins; plugin hooks are not run.
-      help: Keep plugin fixtures explicit and replace unsupported plugin hooks or run this suite with pytest.
+    test_more.py:1: warning[pytest-plugin]: Karva only reads `pytest_plugins` in conftest.py.
+      help: For fixtures, move the declaration to conftest.py or pass `--fixture-provider MODULE` to `uv run karva test`. Plugin hooks are unsupported.
     2 pytest compatibility finding(s)
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_check_distinguishes_plugin_guidance_from_unsupported_hooks() {
+    let context = TestContext::with_file(
+        "conftest.py",
+        "pytest_plugins: tuple[str, ...] = ('tests.fixtures',)\nraise RuntimeError('must not import')\n",
+    );
+    assert_cmd_snapshot!(context.karva_command_in(context.root()).args(["check", "--pytest"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    conftest.py:1: note[pytest-plugin]: Karva loads fixtures from `pytest_plugins` in conftest.py.
+      help: Check whether the suite also needs plugin hooks. Karva does not run them.
+    pytest compatibility check passed
+
+    ----- stderr -----
+    ");
+    context.write_file(
+        "test_cases.py",
+        "def pytest_generate_tests(metafunc):\n    metafunc.config.getoption('backend')\n",
+    );
+    assert_cmd_snapshot!(context.karva_command_in(context.root()).args(["check", "--pytest"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    test_cases.py:2: warning[pytest-hook]: Karva does not provide `metafunc.config` in `pytest_generate_tests`.
+      help: Generate cases without pytest configuration or run this suite with pytest.
+    conftest.py:1: note[pytest-plugin]: Karva loads fixtures from `pytest_plugins` in conftest.py.
+      help: Check whether the suite also needs plugin hooks. Karva does not run them.
+    1 pytest compatibility finding(s)
 
     ----- stderr -----
     ");
