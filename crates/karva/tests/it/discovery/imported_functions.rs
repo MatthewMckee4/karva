@@ -66,14 +66,14 @@ fn imported_functions_respect_shadowing() {
         ("helpers.py", "def test_case(missing):\n    assert False\n"),
         (
             "test_importer.py",
-            r#"
+            r"
 from helpers import test_case, test_case as test_removed
 
 test_removed = None
 
 def test_case():
     pass
-"#,
+",
         ),
     ]);
     assert_cmd_snapshot!(context.command_no_parallel().arg("test_importer.py"), @"
@@ -157,13 +157,13 @@ fn imported_functions_expand_anyio_backends() {
         ("pyproject.toml", ENABLED),
         (
             "docs_src/app/test_main.py",
-            r#"
+            r"
 import pytest
 
 @pytest.mark.anyio
 async def test_root():
     pass
-"#,
+",
         ),
         (
             "test_tutorial.py",
