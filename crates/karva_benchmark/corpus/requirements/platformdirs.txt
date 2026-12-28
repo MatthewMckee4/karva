@@ -1,0 +1,3 @@
+appdirs==1.4.4
+coverage==7.18.1
+pytest-mock==3.17.0

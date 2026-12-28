@@ -47,6 +47,25 @@ runner through teardown. Give `anyio_backend` at least the scope of the
 longest-lived async fixture that uses it. Karva uses AnyIO's runner directly
 and does not run pytest plugin hooks or enable AnyIO auto mode.
 
+## Use fixtures from an installed plugin
+
+Install the plugin in your test environment, then pass its Python module name.
+For example, to use fixtures from `pytest-httpbin` without editing the suite, run
+
+```sh
+uv run karva test --fixture-provider pytest_httpbin.plugin
+```
+
+Repeat `--fixture-provider` for additional modules or set
+`fixture-providers` under `[profile.default.test]` in `karva.toml`. Command-line
+providers replace the configured list. The first provider defining a name wins.
+Local fixtures take precedence and can request the same name to wrap a provider
+fixture.
+
+Karva imports the named modules in test workers. It also reads `pytest_plugins`
+from `conftest.py`. It does not automatically load installed pytest entry points
+or run plugin hooks.
+
 ## Generate parameter cases
 
 Define a synchronous `pytest_generate_tests(metafunc)` in a test module or

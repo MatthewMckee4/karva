@@ -1240,6 +1240,33 @@ this only changes scheduling priority.
 
 ---
 
+#### `fixture-providers`
+
+Python modules that provide fixtures across the suite. Local fixtures
+take precedence. CLI providers replace this list.
+
+**Default value**: `[]`
+
+**Type**: `list[string]`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    fixture-providers = ["pytest_httpbin.plugin"]
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    fixture-providers = ["pytest_httpbin.plugin"]
+    ```
+
+---
+
 #### `flaky-result`
 
 Whether tests that pass only after a retry should fail the run.
@@ -1354,6 +1381,61 @@ passes silently when filters were given. Use `fail` to always fail,
     ```toml
     [tool.karva.profile.default.test]
     no-tests = "warn"
+    ```
+
+---
+
+#### `pytest-discovery`
+
+Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
+when no explicit filename patterns are configured.
+
+**Default value**: `false`
+
+**Type**: `true | false`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    pytest-discovery = true
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    pytest-discovery = true
+    ```
+
+---
+
+#### `python-files`
+
+Limit directory discovery to Python files matching these glob patterns.
+Overrides pytest's `python_files`. An empty list selects no test files.
+Explicit file selectors and `conftest.py` are unaffected.
+
+**Default value**: `["*.py"]`
+
+**Type**: `list[str]`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    python-files = ["spec_*.py", "*_spec.py"]
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    python-files = ["spec_*.py", "*_spec.py"]
     ```
 
 ---

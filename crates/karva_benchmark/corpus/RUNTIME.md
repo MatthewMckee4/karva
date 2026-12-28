@@ -26,3 +26,26 @@ own tests. The comparison clears pytest addopts and runs a single Karva
 worker. Projects needing native builds, services or additional plugins may
 be blocked. Inspect the individual JSON reports before attributing differences
 to Karva. Keep logs local because test output can contain sensitive data.
+
+## Retry a blocked baseline
+
+The report identifies missing imports and collection failures. Import names
+can differ from distribution names. Check the project's test dependencies
+before adding packages.
+
+The optional `requirements/` directory contains direct test requirements
+verified against pinned releases on macOS arm64 with Python 3.13 and pytest
+9.0.2. These files pin the added packages only. Each JSON report records
+the resolved environment, including transitive dependencies.
+
+To repeat the comparison for httpx-sse from this directory, run
+
+```sh
+uv run --no-project replay.py "$WHEEL" baseline --timeout "$SECONDS_PER_SUITE" httpx-sse
+uv run --no-project replay.py "$WHEEL" retry --timeout "$SECONDS_PER_SUITE" --requirements requirements httpx-sse
+uv run --no-project report.py retry --previous baseline
+```
+
+Only retry releases with a blocked baseline. Changing dependencies can change
+the selected tests. Inspect the case counts before attributing a change to
+Karva. Successful collection can still expose failures in either runner.

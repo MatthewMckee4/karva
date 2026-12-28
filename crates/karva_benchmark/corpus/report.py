@@ -27,6 +27,9 @@ def read_results(directory, projects):
             not data["pytest_cases"]
             or data["pytest_cases"] != data["karva_cases"]
             or data.get("counts")
+            or data.get("pytest_collection_errors")
+            or data.get("module_skip_differences")
+            or data.get("karva_module_errors")
             or data.get("run_diagnostics")
             or data["pytest_exit"] != data["karva_exit"]
             or data["pytest_exit"] not in (0, 1)
@@ -64,6 +67,10 @@ def render(results, previous, title):
             f"{kind} {count}"
             for kind, count in sorted(result.get("counts", {}).items())
         )
+        if modules := result.get("module_skip_differences"):
+            differences = ", ".join(
+                filter(None, [differences, f"module differences {len(modules)}"])
+            )
         fields = (
             name,
             state,

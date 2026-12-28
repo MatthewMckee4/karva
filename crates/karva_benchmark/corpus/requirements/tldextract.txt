@@ -1,0 +1,4 @@
+pytest-mock==3.17.0
+responses==0.26.3
+sybil==10.2.0
+syrupy==8.0.1

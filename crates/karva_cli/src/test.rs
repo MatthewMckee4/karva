@@ -21,6 +21,10 @@ pub struct SubTestCommand {
     #[arg(long, default_missing_value = "true", require_equals = true, num_args = 0..=1)]
     pub benchmark_disable: Option<bool>,
 
+    /// Import fixtures from a Python module. Repeat to enable multiple providers.
+    #[arg(long = "fixture-provider", value_name = "MODULE")]
+    pub fixture_providers: Option<Vec<String>>,
+
     /// Python warning filter; repeat to add ordered rules. Later rules win.
     /// CLI rules replace configured warning-filters. Test-local tags win over CLI.
     #[arg(short = 'W', long = "warning-filter", action = clap::ArgAction::Append)]
@@ -45,6 +49,10 @@ pub struct SubTestCommand {
     /// Repeatable verbosity flags shared by controller and worker invocations.
     #[clap(flatten)]
     pub verbosity: Verbosity,
+
+    /// Use pytest's test_*.py and *_test.py defaults unless filename patterns are configured.
+    #[clap(long, default_missing_value = "true", require_equals = true, num_args=0..=1, help_heading = "Filter options")]
+    pub pytest_discovery: Option<bool>,
 
     /// The prefix of the test functions.
     #[clap(long, help_heading = "Filter options")]
@@ -515,6 +523,8 @@ impl SubTestCommand {
                 warning_filters: (!self.warning_filters.is_empty()).then_some(self.warning_filters),
                 max_warnings: self.max_warnings,
                 test_function_prefix: self.test_prefix,
+                python_files: None,
+                pytest_discovery: self.pytest_discovery,
                 collect_imported_tests: None,
                 strict_tags: None,
                 fail_fast,
@@ -522,6 +532,7 @@ impl SubTestCommand {
                 try_import_fixtures: self.try_import_fixtures,
                 doctest_modules: self.doctest_modules,
                 retry: self.retry,
+                fixture_providers: self.fixture_providers,
                 failed_first: None,
                 shuffle: None,
                 random_seed: None,

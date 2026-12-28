@@ -56,7 +56,7 @@ pub struct Tool {
     /// coverage.py-compatible settings Karva can consume without coverage.py.
     pub coverage: Option<CoveragePyOptions>,
 
-    /// pytest settings imported when no native Karva warning policy is set.
+    /// pytest settings imported when no native Karva override is set.
     pytest: Option<PytestOptions>,
 }
 
@@ -83,13 +83,14 @@ impl PyProject {
             .and_then(|tool| tool.karva.clone())
             .unwrap_or_default();
         self.apply_coverage_exclusions(&mut config);
-        self.apply_pytest_warning_filters(&mut config);
+        self.apply_pytest_settings(&mut config);
         config
     }
 
     /// Applies supported pytest settings from the discovered project.
-    pub(super) fn apply_pytest_warning_filters(&self, config: &mut Config) {
+    pub(super) fn apply_pytest_settings(&self, config: &mut Config) {
         if let Some(pytest) = self.tool.as_ref().and_then(|tool| tool.pytest.as_ref()) {
+            pytest.apply_python_files(config);
             pytest.apply_warning_filters(config);
             pytest.apply_imported_test_collection(config);
         }

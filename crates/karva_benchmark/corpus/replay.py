@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -46,6 +47,37 @@ def stop_session(leader):
         with contextlib.suppress(ProcessLookupError):
             if os.getsid(pid) == leader:
                 os.kill(pid, signal.SIGKILL)
+
+
+def missing_imports(lines):
+    """Extract import names from pytest output without installing inferred packages."""
+    pattern = re.compile(
+        rb"(?:ModuleNotFoundError: No module named|Failed to import filter module) "
+        rb"'([a-zA-Z_][a-zA-Z_0-9.]*)'"
+    )
+    return sorted(
+        {match[1].decode("ascii") for line in lines if (match := pattern.search(line))}
+    )
+
+
+def classify(payload, imports):
+    """Keep collection failures distinct from differences in completed runs."""
+    if (
+        payload["pytest_exit"] not in (0, 1)
+        or not payload["pytest_cases"]
+        or payload.get("pytest_collection_errors")
+    ):
+        payload["verdict"] = "pytest blocked"
+        payload["missing_imports"] = imports
+        if imports:
+            payload["reason"] = "Missing imports: " + ", ".join(imports)
+        elif errors := payload.get("pytest_collection_errors"):
+            payload["reason"] = "Collection errors: " + ", ".join(errors)
+        else:
+            payload["reason"] = f"pytest exited with {payload['pytest_exit']}"
+    elif payload["karva_exit"] not in (0, 1) or not payload["karva_cases"]:
+        payload["verdict"] = "karva blocked"
+        payload["reason"] = f"Karva exited with {payload['karva_exit']}"
 
 
 def run_offline(command, project, work, venv, timeout):
@@ -92,9 +124,10 @@ def run_offline(command, project, work, venv, timeout):
                 code = process.wait(timeout=timeout)
             finally:
                 stop_session(process.pid)
+        log.seek(0)
         if code:
-            log.seek(0)
             raise ValueError(log.read().decode(errors="replace"))
+        return missing_imports(log)
 
 
 def replay(project, args):
@@ -144,7 +177,7 @@ def replay(project, args):
             shutil.copyfile(HERE.parent / "scripts/compatibility.py", script)
             output = work / "result.json"
             stage = "runner"
-            run_offline(
+            imports = run_offline(
                 [python, script, name, revision, output, "default"],
                 source,
                 work,
@@ -156,10 +189,7 @@ def replay(project, args):
             payload = json.loads(output.read_bytes())
             if payload["project"] != name or payload["revision"] != revision:
                 raise ValueError("Wrong project or revision")
-            if payload["pytest_exit"] not in (0, 1) or not payload["pytest_cases"]:
-                payload["verdict"] = "pytest blocked"
-            elif payload["karva_exit"] not in (0, 1) or not payload["karva_cases"]:
-                payload["verdict"] = "karva blocked"
+            classify(payload, imports)
             result.update(payload)
     except subprocess.TimeoutExpired:
         result.update(verdict="timeout", reason=f"Exceeded {args.timeout}s")

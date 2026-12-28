@@ -783,6 +783,10 @@ pub struct TestSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_warnings: Option<usize>,
 
+    /// Effective directory discovery globs. Absent when all Python files are eligible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_files: Option<Vec<String>>,
+
     /// Prefix identifying Python test functions during syntax collection.
     pub test_function_prefix: String,
 
@@ -806,6 +810,10 @@ pub struct TestSettings {
 
     /// Additional attempts permitted after first failure.
     pub retry: u32,
+
+    /// Suite-wide fixture modules in lookup order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixture_providers: Vec<String>,
 
     /// Whether tests that failed in the previous run are scheduled first.
     pub failed_first: bool,
