@@ -372,13 +372,13 @@ class TestSetup:
 fn setup_method_failure_skips_test_body() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestSetup:
     def setup_method(self):
         raise RuntimeError('setup failed')
     def test_flag(self):
         raise AssertionError('body must not run')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -414,13 +414,13 @@ class TestSetup:
 fn teardown_method_failure_fails_a_passing_test() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestTeardown:
     def teardown_method(self):
         raise RuntimeError('teardown failed')
     def test_passes(self):
         assert True
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -456,13 +456,13 @@ class TestTeardown:
 fn body_and_teardown_failures_are_both_reported() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestTeardown:
     def teardown_method(self):
         raise RuntimeError('teardown failed')
     def test_fails(self):
         raise AssertionError('body failed')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -510,7 +510,7 @@ class TestTeardown:
 fn skipped_class_tests_do_not_run_method_hooks() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 class TestSkipped:
@@ -521,7 +521,7 @@ class TestSkipped:
         raise AssertionError('setup must not run')
     def teardown_method(self):
         raise AssertionError('teardown must not run')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
@@ -539,7 +539,7 @@ class TestSkipped:
 fn pytest_skip_from_setup_method_skips_the_test() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 class TestSkipped:
@@ -549,7 +549,7 @@ class TestSkipped:
         raise AssertionError('teardown must not run')
     def test_skipped(self):
         raise AssertionError('body must not run')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
@@ -567,7 +567,7 @@ class TestSkipped:
 fn broader_fixture_failure_skips_method_hooks() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 @pytest.fixture(scope='module')
@@ -581,7 +581,7 @@ class TestFailure:
         raise AssertionError('teardown must not run')
     def test_value(self, module_value):
         raise AssertionError('body must not run')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -617,7 +617,7 @@ class TestFailure:
 fn function_fixture_failure_still_runs_method_teardown() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 @pytest.fixture
@@ -632,7 +632,7 @@ class TestFailure:
         raise RuntimeError('teardown ran')
     def test_value(self, function_value):
         raise AssertionError('body must not run')
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
@@ -680,7 +680,7 @@ class TestFailure:
 fn inherited_and_overridden_method_hooks_use_the_selected_class() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class Base:
     def setup_method(self):
         self.value = 'base'
@@ -698,7 +698,7 @@ class TestChild(Base):
         self.value = 'child'
     def test_overridden_hook(self):
         assert self.value == 'child'
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
@@ -719,7 +719,7 @@ class TestChild(Base):
 fn method_hooks_run_for_parameter_cases_and_retries() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 import pytest
 
 attempts = {}
@@ -734,7 +734,7 @@ class TestRetry:
         assert self.ready
         attempts[value] = attempts.get(value, 0) + 1
         assert attempts[value] == 2
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
     success: true
@@ -758,14 +758,14 @@ class TestRetry:
 fn setup_class_lifecycle_remains_rejected() {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        r"
 class TestSetup:
     @classmethod
     def setup_class(cls):
         cls.ready = True
     def test_flag(self):
         assert self.ready
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
