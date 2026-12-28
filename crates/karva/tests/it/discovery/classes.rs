@@ -369,6 +369,66 @@ class TestSetup:
 }
 
 #[test]
+fn method_hooks_are_between_autouse_fixture_scopes() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+events = []
+
+@pytest.fixture(scope='module', autouse=True)
+def module_value():
+    events.append('module_setup')
+    yield
+    assert events[-1] == 'class_teardown'
+    events.append('module_teardown')
+
+@pytest.fixture(scope='class', autouse=True)
+def class_value():
+    assert events == ['module_setup']
+    events.append('class_setup')
+    yield
+    assert events[-1] == 'method_teardown'
+    events.append('class_teardown')
+
+@pytest.fixture(autouse=True)
+def function_value():
+    assert events[-1] == 'method_setup'
+    events.append('function_setup')
+    yield
+    assert events[-1] == 'body'
+    events.append('function_teardown')
+
+class TestSetup:
+    def setup_method(self):
+        assert events == ['module_setup', 'class_setup']
+        events.append('method_setup')
+    def teardown_method(self):
+        assert events == [
+            'module_setup', 'class_setup', 'method_setup', 'function_setup', 'body',
+            'function_teardown'
+        ]
+        events.append('method_teardown')
+    def test_order(self):
+        assert events == ['module_setup', 'class_setup', 'method_setup', 'function_setup']
+        events.append('body')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestSetup::test_order
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn setup_method_failure_skips_test_body() {
     let context = TestContext::with_file(
         "test_classes.py",
