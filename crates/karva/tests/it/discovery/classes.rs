@@ -1766,7 +1766,7 @@ fn configured_class_patterns(
         ("pyproject.toml", config),
         (
             "test/ext/test_classes.py",
-            r#"
+            r"
 class Base:
     def test_inherited(self): pass
 
@@ -1777,7 +1777,7 @@ class SpecParser:
 
 class TestIgnored:
     def test_default(self): assert False
-"#,
+",
         ),
     ]);
     insta::allow_duplicates! {
@@ -1821,7 +1821,7 @@ fn empty_class_patterns_keep_unittest_and_functions() {
         ),
         (
             "test_classes.py",
-            r#"
+            r"
 import unittest
 
 class TestIgnored:
@@ -1831,7 +1831,7 @@ class Parser(unittest.TestCase):
     def test_case(self): pass
 
 def test_function(): pass
-"#,
+",
         ),
     ]);
     assert_cmd_snapshot!(context.command_no_parallel().arg("."), @"
