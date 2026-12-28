@@ -11,8 +11,9 @@ fn request_getoption_in_pytest_fixture_and_test() {
         import pytest
 
         @pytest.fixture(scope="session")
-        def browser(request):
-            return request.config.getoption("--browser")
+        def browser(request, pytestconfig):
+            assert pytestconfig is request.config
+            return pytestconfig.getoption("--browser")
 
         def test_options(browser, request):
             assert browser == "firefox"
@@ -21,8 +22,8 @@ fn request_getoption_in_pytest_fixture_and_test() {
             assert request.config.getoption("empty", default=True) is None
             assert request.config.getoption("missing", default=None, skip=True) is None
 
-        def test_optional(request):
-            request.config.getoption("empty", skip=True)
+        def test_optional(pytestconfig):
+            pytestconfig.getoption("empty", skip=True)
             assert False
         "#,
     );
@@ -50,7 +51,7 @@ fn request_getoption_missing() {
         "test.py",
         r#"
         def test_missing(request):
-            request.config.getoption("--browser")
+            request.getfixturevalue("pytestconfig").getoption("--browser")
         "#,
     );
     let mut command = context.command_no_parallel();
@@ -76,8 +77,8 @@ fn request_getoption_missing() {
     info: Test failed here
      --> test.py:3:5
       |
-    3 |     request.config.getoption("--browser")
-      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    3 |     request.getfixturevalue("pytestconfig").getoption("--browser")
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     info: no option named '--browser'
 
     ────────────

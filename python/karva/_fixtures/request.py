@@ -34,7 +34,7 @@ def _options() -> dict[str, Any]:
     return options
 
 
-class _Config:
+class PytestConfig:
     __slots__ = ()
 
     def getoption(self, name: str, default: Any = _MISSING, skip: bool = False) -> Any:
@@ -49,7 +49,7 @@ class _Config:
         raise ValueError(f"no option named {name!r}")
 
 
-_CONFIG = _Config()
+_CONFIG = PytestConfig()
 
 
 class _Marker:
@@ -139,7 +139,7 @@ class FixtureRequest:
         return self._state.fixturenames
 
     @property
-    def config(self) -> _Config:
+    def config(self) -> PytestConfig:
         return _CONFIG
 
     @property

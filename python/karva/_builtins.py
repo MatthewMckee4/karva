@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
     from karva._benchmark import Benchmark
     from karva._fixtures.mocker import MockerFixture
-    from karva._fixtures.request import FixtureRequest
+    from karva._fixtures.request import FixtureRequest, PytestConfig
 from karva._fixtures.monkeypatch import MockEnv
 from karva._fixtures.recwarn import WarningsRecorder
 from karva._fixtures.tmpdir import LegacyPath, TempPathFactory
@@ -53,6 +53,7 @@ __all__ = [
     "module_mocker",
     "monkeypatch",
     "package_mocker",
+    "pytestconfig",
     "recwarn",
     "session_mocker",
     "temp_dir",
@@ -620,3 +621,9 @@ def anyio_backend_options(anyio_backend: object) -> dict[str, object]:
 def doctest_namespace() -> dict[str, object]:
     """Provide names to inject into each doctest in this session."""
     return {}
+
+
+@fixture(scope="session")
+def pytestconfig(request: FixtureRequest) -> PytestConfig:
+    """Provide the same explicit option lookup as request.config."""
+    return request.config

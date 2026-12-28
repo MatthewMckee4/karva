@@ -427,6 +427,12 @@ const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
         docstring: "Measure a synchronous callable, or decorate one to run it immediately.",
     },
     BuiltinFixture {
+        name: "pytestconfig",
+        scope: FixtureScope::Session,
+        signature: "pytestconfig(request: FixtureRequest) -> PytestConfig",
+        docstring: "Provide the same explicit option lookup as request.config.",
+    },
+    BuiltinFixture {
         name: "doctest_namespace",
         scope: FixtureScope::Session,
         signature: "doctest_namespace() -> dict[str, object]",
@@ -1600,7 +1606,7 @@ mod tests {
                 @fixture
                 def database(): pass
 
-                def test_example(database, tmp_path, doctest_namespace, mocker, class_mocker, module_mocker, package_mocker, session_mocker, request): pass
+                def test_example(database, tmp_path, doctest_namespace, pytestconfig, mocker, class_mocker, module_mocker, package_mocker, session_mocker, request): pass
             "})
             .diagnostics
             .as_slice(),
