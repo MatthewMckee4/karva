@@ -10,6 +10,7 @@ use pyo3::types::{PyAnyMethods, PyModule};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use camino::Utf8PathBuf;
 
 /// Shared metadata for one invocation, including all indirect parameter values.
 pub(super) struct RequestContext {
@@ -18,6 +19,8 @@ pub(super) struct RequestContext {
     node_name: String,
     nodeid: String,
     node_markers: Vec<Py<PyAny>>,
+    module_path: Utf8PathBuf,
+    module_markers: Vec<Py<PyAny>>,
 }
 
 impl RequestContext {
@@ -63,9 +66,11 @@ impl RequestContext {
             .rsplit_once("::")
             .map_or(selector, |(_, method)| method)
             .to_owned();
-        let node_name = input.identity.id.as_ref().map_or(node_name.clone(), |id| {
-            format!("{node_name}[{id}]")
-        });
+        let node_name = input
+            .identity
+            .id
+            .as_ref()
+            .map_or_else(|| node_name.clone(), |id| format!("{node_name}[{id}]"));
         let nodeid = format!(
             "{}::{selector}{}",
             input.test.name().module_path().path(),
@@ -84,8 +89,10 @@ impl RequestContext {
                 .tags
                 .marker_objects(py)?
                 .into_iter()
-                .chain(input.test.markers(py)?)
+                .chain(input.test.markers(py))
                 .collect(),
+            module_path: input.test.name().module_path().path().clone(),
+            module_markers: input.test.module_markers(py),
         }))
     }
 
@@ -96,19 +103,16 @@ impl RequestContext {
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
+        let (node_name, nodeid, node_markers) = self.node_for_scope(py, scope);
         let state = Py::new(
             py,
             FixtureRequestState {
                 context: Rc::clone(self),
                 owner,
                 scope,
-                node_name: self.node_name.clone(),
-                nodeid: self.nodeid.clone(),
-                node_markers: self
-                    .node_markers
-                    .iter()
-                    .map(|marker| marker.clone_ref(py))
-                    .collect(),
+                node_name,
+                nodeid,
+                node_markers,
             },
         )?;
         let request = request_module(py)?
@@ -118,6 +122,46 @@ impl RequestContext {
             request.setattr("param", param)?;
         }
         Ok(request.unbind())
+    }
+
+    fn node_for_scope(
+        &self,
+        py: Python<'_>,
+        scope: FixtureScope,
+    ) -> (String, String, Vec<Py<PyAny>>) {
+        match scope {
+            FixtureScope::Function => (
+                self.node_name.clone(),
+                self.nodeid.clone(),
+                self.node_markers
+                    .iter()
+                    .map(|marker| marker.clone_ref(py))
+                    .collect(),
+            ),
+            FixtureScope::Module => (
+                self.module_path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_owned(),
+                self.module_path.to_string(),
+                self.module_markers
+                    .iter()
+                    .map(|marker| marker.clone_ref(py))
+                    .collect(),
+            ),
+            FixtureScope::Package => {
+                let path = self
+                    .module_path
+                    .parent()
+                    .unwrap_or(self.module_path.as_path());
+                (
+                    path.file_name().unwrap_or_default().to_owned(),
+                    path.to_string(),
+                    Vec::new(),
+                )
+            }
+            FixtureScope::Session => (String::new(), String::new(), Vec::new()),
+        }
     }
 
     pub(super) fn fixture_scope(&self, fixture: &NormalizedFixture) -> FixtureScope {

@@ -111,6 +111,36 @@ fn request_node_uses_parameter_identity_and_case_marker() {
 }
 
 #[rstest]
+fn request_node_uses_scope_node_for_module_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture(scope="module")
+            def inspect_node(request):
+                assert request.node.name == "test_node.py"
+                assert request.node.nodeid.endswith("test_node.py")
+                return True
+
+            def test_node(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
 fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framework: &str) {
     let source = format!(
         r"
