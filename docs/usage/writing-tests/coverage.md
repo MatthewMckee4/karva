@@ -54,13 +54,19 @@ TOTAL                6      1        2        1     75%
 
 Branch coverage records line-to-line arcs for conditional control flow and compares them with statically possible branch destinations. The `Cover` percentage includes both statement and branch opportunities, matching coverage.py's branch coverage model. JSON, XML, and HTML reports include branch data when branch mode is enabled.
 
-Equivalent configuration:
+## Migrating from coverage.py
+
+Karva ignores `.coveragerc` and `[tool.coverage]`. To migrate `[tool.coverage.run]` settings in `pyproject.toml`, rename `source` to `sources` and keep `branch`:
 
 ```toml
 [tool.karva.profile.default.coverage]
 sources = ["src"]
 branch = true
 ```
+
+In `karva.toml`, use `[profile.default.coverage]` instead. Command-line options override the selected profile.
+
+If you run both tools, keep their settings in sync when you change source roots or exclusions.
 
 ## Reports
 
@@ -166,11 +172,15 @@ Prefer Cobertura XML unless an integration specifically expects LCOV. Both expor
 
 Cobertura `<source>` is `.` and each `<class filename>` is repository-relative. LCOV `SF` paths are also repository-relative. This keeps reports portable when CI generates and consumes artifacts in different checkout directories.
 
-Combine native artifacts from CI shards before reporting:
+### Combine coverage from CI shards
+
+After each shard runs `uv run karva test --cov=src`, save `.karva/coverage/data.json` under a unique name such as `shard-a.json`. The exported `coverage.json` report cannot be combined.
+
+Download the native files into `artifacts/` in a checkout of the same revision, then generate a single report:
 
 ```bash
 uv run karva coverage combine artifacts/
-uv run karva coverage combine shard-a.json shard-b.json
+uv run karva coverage xml
 ```
 
 With no paths, `combine` discovers artifacts under `.karva/coverage/pending/`. Successfully consumed inputs are removed after the combined artifact is atomically replaced. Pass `--keep` to retain them or `--append` to include the existing combined artifact.

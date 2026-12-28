@@ -134,10 +134,22 @@ fixture or indirect parametrization.
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
 | `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+| `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
-Dynamic fixture lookup, finalizer registration through `request`, marker
-mutation, node and configuration emulation, and other pytest request internals
-remain unsupported. Use explicit fixture dependencies and generator fixtures.
+Dynamic fixture lookup, marker mutation, node and configuration emulation, and
+other pytest request internals remain unsupported. Use explicit fixture
+dependencies and generator fixtures when those features are sufficient.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture
+def temporary_file(request: karva.FixtureRequest, tmp_path):
+    path = tmp_path / "result.txt"
+    request.addfinalizer(lambda: path.unlink(missing_ok=True))
+    return path
+```
 
 ### Parametrized fixtures
 

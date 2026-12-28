@@ -219,6 +219,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 test_instance: None,
                 setup_result: Ok(()),
                 skipped_setup: None,
+                function_finalizers: None,
             }
         };
         PreparedTestAttempt {
