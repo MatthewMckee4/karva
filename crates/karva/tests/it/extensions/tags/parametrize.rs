@@ -3147,3 +3147,251 @@ def test_one(input):
     ----- stderr -----
     ");
 }
+
+#[test]
+fn pytest_generate_tests_local_dimensions() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            r#"
+def pytest_generate_tests(metafunc):
+    if "backend" in metafunc.fixturenames:
+        metafunc.parametrize("backend", ["a", "b"], indirect=True)
+"#,
+        ),
+        (
+            "nested/conftest.py",
+            r#"
+def pytest_generate_tests(metafunc):
+    assert metafunc.function.__name__ == "test_matrix"
+    metafunc.parametrize("offset", [3], ids=["nested"])
+"#,
+        ),
+        (
+            "nested/test_matrix.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def backend(request):
+    return request.param.upper()
+
+def pytest_generate_tests(metafunc):
+    assert metafunc.module.TestMatrix is metafunc.cls
+    assert metafunc.definition.get_closest_marker("parametrize").args[0] == "z"
+    assert list(metafunc.definition.iter_markers("missing")) == []
+    assert "self" not in metafunc.fixturenames
+    metafunc.parametrize(("x", "y"), [
+        pytest.param(1, 2, id="pair"),
+        pytest.param(0, 0, marks=pytest.mark.skip(reason="unused"), id="skip"),
+    ])
+
+class TestMatrix:
+    @pytest.mark.parametrize("z", [4, 5])
+    def test_matrix(self, x, y, offset, backend, z):
+        assert x + y == offset
+        assert backend in ("A", "B")
+        assert z in (4, 5)
+"#,
+        ),
+        ("test_sibling.py", "def test_sibling(): pass"),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_sibling::test_sibling
+            PASS [TIME] nested.test_matrix::TestMatrix::test_matrix(pair-nested-'a'-4)
+            PASS [TIME] nested.test_matrix::TestMatrix::test_matrix(pair-nested-'a'-5)
+            PASS [TIME] nested.test_matrix::TestMatrix::test_matrix(pair-nested-'b'-4)
+            PASS [TIME] nested.test_matrix::TestMatrix::test_matrix(pair-nested-'b'-5)
+    ────────────
+         Summary [TIME] 9 tests run: 5 passed, 4 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command().args(["--num-workers=2", "--status-level=none"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 9 tests run: 5 passed, 4 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command().arg("nested/test_matrix.py::TestMatrix::test_matrix[2]"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] nested.test_matrix::TestMatrix::test_matrix(pair-nested-'b'-4)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_generate_tests_invalid() {
+    let context = TestContext::with_file(
+        "test_generate.py",
+        r#"
+def pytest_generate_tests(metafunc):
+    metafunc.parametrize("x", metafunc.config.getoption("values"))
+
+def test_example(x): pass
+"#,
+    );
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[invalid-parametrize]: pytest_generate_tests failed: AttributeError: 'Metafunc' object has no attribute 'config'
+     --> test_generate.py:5:5
+      |
+    5 | def test_example(x): pass
+      |     ^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_generate_tests_duplicate() {
+    let context = TestContext::with_file(
+        "test_generate.py",
+        r#"
+import pytest
+
+def pytest_generate_tests(metafunc):
+    metafunc.parametrize("x", [1, 2])
+
+@pytest.mark.parametrize("x", [3, 4])
+def test_example(x): pass
+"#,
+    );
+    assert_cmd_snapshot!(context.command(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_generate::test_example
+
+    failures:
+
+    test_generate::test_example:
+
+    error[invalid-parametrize]: Parameter `x` is parametrized more than once
+     --> test_generate.py:7:26
+      |
+    7 | @pytest.mark.parametrize("x", [3, 4])
+      |                          ^^^ duplicate parameter
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn pytest_generate_tests_conftest_selection() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            r#"
+def pytest_generate_tests(metafunc):
+    if "value" in metafunc.fixturenames:
+        metafunc.parametrize("value", (v for v in [1, 2]), ids=lambda v: f"v{v}")
+"#,
+        ),
+        (
+            "test_generated.py",
+            r#"
+import pytest
+
+@pytest.mark.parametrize("factor", [3, 4])
+def test_product(value, factor, request):
+    assert request.node.nodeid == f"test_generated.py::test_product[v{value}-{factor}]"
+    assert value * factor != 8
+"#,
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command().arg("test_generated.py"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_generated::test_product(v1-3)
+            PASS [TIME] test_generated::test_product(v1-4)
+            PASS [TIME] test_generated::test_product(v2-3)
+            FAIL [TIME] test_generated::test_product(v2-4)
+
+    failures:
+
+    test_generated::test_product(v2-4):
+
+    error[test-failure]: Test `test_product` failed
+     --> test_generated.py:5:5
+      |
+    5 | def test_product(value, factor, request):
+      |     ^^^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `value`: `2`
+    info:   `factor`: `4`
+    info:   `request`: `<FixtureRequest None>`
+    info: Test failed here
+     --> test_generated.py:7:5
+      |
+    7 |     assert value * factor != 8
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: Evaluated values:
+      value * factor = 8
+
+    ────────────
+         Summary [TIME] 4 tests run: 3 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command().arg("test_generated.py::test_product[3]"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_generated::test_product(v2-4)
+
+    failures:
+
+    test_generated::test_product(v2-4):
+
+    error[test-failure]: Test `test_product` failed
+     --> test_generated.py:5:5
+      |
+    5 | def test_product(value, factor, request):
+      |     ^^^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `value`: `2`
+    info:   `factor`: `4`
+    info:   `request`: `<FixtureRequest None>`
+    info: Test failed here
+     --> test_generated.py:7:5
+      |
+    7 |     assert value * factor != 8
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: Evaluated values:
+      value * factor = 8
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

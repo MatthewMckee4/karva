@@ -44,6 +44,9 @@ pub struct StandardDiscoverer<'ctx, 'a> {
 
     /// Parsed modules that provide fixtures imported by other modules.
     fixture_providers: FixtureProviders,
+
+    /// Active conftest hooks, outermost first. Sibling packages never share local hooks.
+    generation_hooks: Vec<Py<PyAny>>,
 }
 
 impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
@@ -52,6 +55,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             context,
             issues: Vec::new(),
             fixture_providers: FixtureProviders::default(),
+            generation_hooks: Vec::new(),
         }
     }
 
@@ -144,6 +148,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             configuration_module,
         } = collected_package;
 
+        let inherited_hooks = self.generation_hooks.len();
         let mut discovered_package = DiscoveredPackage::new(path);
 
         if let Some(collected_module) = configuration_module {
@@ -173,6 +178,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             ));
         }
 
+        self.generation_hooks.truncate(inherited_hooks);
         discovered_package
     }
 
@@ -283,6 +289,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             py,
             &mut module,
             &mut self.fixture_providers,
+            &mut self.generation_hooks,
             ModuleDefinitions {
                 body: module_body,
                 tests: test_function_defs,

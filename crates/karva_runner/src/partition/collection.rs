@@ -151,7 +151,7 @@ fn collect_with_benchmark_policy(
             } else {
                 module
                     .count_parametrize_cases(test_fn_def)
-                    .filter(|count| *count > 0)
+                    .filter(|count| *count > 0 && !filter.may_generate_tests(module_path))
             };
             let identity = Arc::new(TestIdentity {
                 benchmark,
