@@ -6,7 +6,7 @@ use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{TextRange, TextSize};
 
 use crate::parametrize::has_module_tags;
-use crate::static_results::StaticResults;
+use crate::static_results::{NameEvidence, StaticResults};
 
 /// The Python object whose docstring defines a doctest case.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,21 +169,35 @@ impl CollectedModule {
             .unwrap_or_else(|| function.name.to_string())
     }
 
-    /// Whether every test here reports one unnamed result per scheduled case,
-    /// however the module behaves on import.
+    /// What source establishes about the names of the tests this module reports,
+    /// ignoring the configuration modules it inherits fixtures from.
     ///
-    /// False for doctests, module tags, and any source that could skip the module,
-    /// rebind a test, name a parameter case, or expand one at runtime.
-    pub fn has_predictable_results(&self) -> bool {
-        !self.has_module_tags
-            && self.doctests.is_empty()
-            && self
-                .static_results
-                .as_ref()
-                .is_some_and(|results| !results.is_unpredictable())
+    /// Doctests, module tags, and any test without recorded evidence are unknown.
+    pub fn name_evidence(&self) -> NameEvidence {
+        match &self.static_results {
+            Some(results)
+                if !self.has_module_tags
+                    && self.doctests.is_empty()
+                    && self
+                        .test_function_defs
+                        .iter()
+                        .all(|function| results.has_test(function)) =>
+            {
+                results.evidence()
+            }
+            _ => NameEvidence::Unknown,
+        }
     }
 
-    /// Whether `function` always reports under its bare `module::function` name.
+    /// Top-level modules [`Self::name_evidence`] assumes come from outside the
+    /// project. A project file of the same name would invalidate it.
+    pub fn trusted_modules(&self) -> impl Iterator<Item = &str> {
+        self.static_results
+            .iter()
+            .flat_map(|results| results.trusted_modules())
+    }
+
+    /// Whether decorators leave `function` with its bare `module::function` name.
     pub fn has_exact_test_name(&self, function: &StmtFunctionDef) -> bool {
         !self.has_module_tags
             && self

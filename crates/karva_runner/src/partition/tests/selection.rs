@@ -8,8 +8,10 @@ use karva_cli::PartitionSelection;
 use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 
-use super::super::{Partition, TestOrdering, partition_tests, select_tests};
-use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
+use super::super::{Partition, StaticFilter, TestOrdering, partition_tests, select_tests};
+use super::helpers::{
+    collected_package, collected_package_with_files, partition_collected_tests, settings,
+};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 #[test]
@@ -235,7 +237,7 @@ fn filtered_worker_paths<const N: usize>(files: [(&str, &str); N], filter: &str)
         &HashSet::new(),
         LastFailedSelection::All,
         None,
-        &filter,
+        &mut StaticFilter::new(&filter, &package.path, settings()),
     );
     let (partitions, _) = partition_tests(
         selected,

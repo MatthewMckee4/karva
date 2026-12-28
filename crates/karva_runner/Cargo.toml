@@ -34,6 +34,7 @@ fastrand = { workspace = true }
 fs-err = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }
+ruff_python_ast = { workspace = true }
 serde_json = { workspace = true }
 siphasher = { workspace = true }
 tempfile = { workspace = true }
@@ -46,7 +47,6 @@ subc-jobobject = { version = "0.2.0" }
 [dev-dependencies]
 indoc = { workspace = true }
 rstest = { workspace = true }
-ruff_python_ast = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
