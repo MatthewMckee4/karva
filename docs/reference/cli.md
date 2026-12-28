@@ -135,7 +135,8 @@ karva test [OPTIONS] [PATH]...
 <li><code>pass</code>:  Always display the summary line and diagnostics (default)</li>
 <li><code>skip</code>:  Same as <code>pass</code> until skip-specific summary lines are emitted</li>
 <li><code>all</code>:  Always display every summary status</li>
-</ul></dd><dt id="karva-test--flaky-result"><a href="#karva-test--flaky-result"><code>--flaky-result</code></a> <i>action</i></dt><dd><p>Whether tests that pass only after a retry should pass or fail the run</p>
+</ul></dd><dt id="karva-test--fixture-provider"><a href="#karva-test--fixture-provider"><code>--fixture-provider</code></a> <i>module</i></dt><dd><p>Import fixtures from a Python module. Repeat to enable multiple providers</p>
+</dd><dt id="karva-test--flaky-result"><a href="#karva-test--flaky-result"><code>--flaky-result</code></a> <i>action</i></dt><dd><p>Whether tests that pass only after a retry should pass or fail the run</p>
 <p>May also be set with the <code>KARVA_FLAKY_RESULT</code> environment variable.</p><p>Possible values:</p>
 <ul>
 <li><code>pass</code>:  A test that passes after retrying does not fail the run</li>

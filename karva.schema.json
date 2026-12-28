@@ -878,6 +878,16 @@
             "null"
           ]
         },
+        "fixture-providers": {
+          "description": "Python modules that provide fixtures across the suite. Local fixtures\ntake precedence. CLI providers replace this list.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "flaky-result": {
           "description": "Whether tests that pass only after a retry should fail the run.",
           "anyOf": [

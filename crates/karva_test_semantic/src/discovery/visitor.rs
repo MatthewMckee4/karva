@@ -1249,7 +1249,7 @@ pub fn discover(
     visitor.issues
 }
 
-/// Discovers fixtures from a plugin module explicitly named by `pytest_plugins`.
+/// Discovers fixtures from a module named by `pytest_plugins` or the test settings.
 ///
 /// The plugin has already been imported by the caller; this function only
 /// parses its source and inspects fixture definitions. It does not discover

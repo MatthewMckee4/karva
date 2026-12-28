@@ -118,6 +118,24 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             };
 
         let mut session_package = self.convert_package(py, collected_package, &case_filter);
+        for name in &self.context.settings().test().fixture_providers {
+            if session_package
+                .plugin_modules()
+                .iter()
+                .any(|module| module.name() == name)
+            {
+                continue;
+            }
+            match self.convert_explicit_plugin(py, name) {
+                Ok(module) => session_package.add_plugin_module(module),
+                Err(error) => self
+                    .issues
+                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: name.clone(),
+                        reason: error.to_string(),
+                    })),
+            }
+        }
         session_package.set_test_order(test_order);
 
         session_package.shrink();
@@ -156,8 +174,11 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             let plugin_names = configuration_module.pytest_plugins().to_vec();
             discovered_package.set_configuration_module(Some(configuration_module));
             for plugin_name in plugin_names {
-                if let Some(plugin_module) = self.convert_explicit_plugin(py, &plugin_name) {
-                    discovered_package.add_plugin_module(plugin_module);
+                match self.convert_explicit_plugin(py, &plugin_name) {
+                    Ok(module) => discovered_package.add_plugin_module(module),
+                    Err(error) => {
+                        tracing::debug!(plugin = plugin_name, %error, "Skipping unavailable pytest plugin");
+                    }
                 }
             }
         }
@@ -186,21 +207,11 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         &mut self,
         py: Python,
         plugin_name: &str,
-    ) -> Option<DiscoveredModule> {
-        let py_module = match py.import(plugin_name) {
-            Ok(module) => module,
-            Err(error) => {
-                tracing::debug!(plugin = plugin_name, %error, "Skipping unavailable pytest plugin");
-                return None;
-            }
-        };
-        let file_name = py_module
-            .getattr("__file__")
-            .ok()?
-            .extract::<String>()
-            .ok()?;
-        let file_path = Utf8Path::from_path(Path::new(&file_name))?;
-        let source_text = fs::read_to_string(file_path).ok()?;
+    ) -> PyResult<DiscoveredModule> {
+        let py_module = py.import(plugin_name)?;
+        let file_name = py_module.getattr("__file__")?.extract::<String>()?;
+        let file_path = Utf8Path::new(&file_name);
+        let source_text = fs::read_to_string(file_path)?;
         let module_path =
             ModulePath::new_with_name(file_path.to_path_buf(), plugin_name.to_owned());
         let mut module = DiscoveredModule::new_with_source(module_path, source_text);
@@ -211,7 +222,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             &mut self.fixture_providers,
             py_module,
         ));
-        Some(module)
+        Ok(module)
     }
 
     fn convert_module(

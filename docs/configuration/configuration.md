@@ -1240,6 +1240,33 @@ this only changes scheduling priority.
 
 ---
 
+#### `fixture-providers`
+
+Python modules that provide fixtures across the suite. Local fixtures
+take precedence. CLI providers replace this list.
+
+**Default value**: `[]`
+
+**Type**: `list[string]`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    fixture-providers = ["pytest_httpbin.plugin"]
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    fixture-providers = ["pytest_httpbin.plugin"]
+    ```
+
+---
+
 #### `flaky-result`
 
 Whether tests that pass only after a retry should fail the run.
