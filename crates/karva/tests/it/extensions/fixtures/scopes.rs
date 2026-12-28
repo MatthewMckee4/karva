@@ -5,6 +5,52 @@ use rstest::rstest;
 use crate::common::TestContext;
 
 #[rstest]
+fn test_fixture_class_scope_is_shared_per_test_class(#[values("pytest", "karva")] framework: &str) {
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+calls = []
+
+@{framework}.fixture(scope="class")
+def class_fixture():
+    calls.append("setup")
+    yield len(calls)
+    calls.append("teardown")
+
+class TestFirst:
+    def test_one(self, class_fixture):
+        assert class_fixture == 1
+    def test_two(self, class_fixture):
+        assert class_fixture == 1
+
+class TestSecond:
+    def test_three(self, class_fixture):
+        assert class_fixture == 2
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 3 tests across 1 worker
+                PASS [TIME] test::TestFirst::test_one(class_fixture=1)
+                PASS [TIME] test::TestFirst::test_two(class_fixture=1)
+                PASS [TIME] test::TestSecond::test_three(class_fixture=2)
+        ────────────
+             Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[rstest]
 fn test_fixture_module_scope(#[values("pytest", "karva")] framework: &str) {
     let context = TestContext::with_files([
         (

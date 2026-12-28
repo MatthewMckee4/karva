@@ -40,6 +40,7 @@ struct TestContext<'a> {
     parents: Vec<&'a DiscoveredPackage>,
     module: &'a DiscoveredModule,
     test: &'a DiscoveredTestFunction,
+    class_owner: Option<Utf8PathBuf>,
     case_index: Option<usize>,
     /// First consumer of a shared fixture, or this test's original position.
     order: usize,
@@ -52,10 +53,13 @@ struct TestContext<'a> {
 /// Tracks selected-test counts and start order for scope cleanup.
 struct ScopeLifetimeState {
     module_remaining: HashMap<Utf8PathBuf, usize>,
+    class_remaining: HashMap<Utf8PathBuf, usize>,
     package_remaining: HashMap<Utf8PathBuf, usize>,
     started_modules: HashSet<Utf8PathBuf>,
+    started_classes: HashSet<Utf8PathBuf>,
     started_packages: HashSet<Utf8PathBuf>,
     module_start_order: Vec<Utf8PathBuf>,
+    class_start_order: Vec<Utf8PathBuf>,
     package_start_order: Vec<Utf8PathBuf>,
 }
 
@@ -63,10 +67,13 @@ impl ScopeLifetimeState {
     fn new(contexts: &[TestContext<'_>]) -> Self {
         let mut state = Self {
             module_remaining: HashMap::new(),
+            class_remaining: HashMap::new(),
             package_remaining: HashMap::new(),
             started_modules: HashSet::new(),
+            started_classes: HashSet::new(),
             started_packages: HashSet::new(),
             module_start_order: Vec::new(),
+            class_start_order: Vec::new(),
             package_start_order: Vec::new(),
         };
         for context in contexts {
@@ -74,6 +81,9 @@ impl ScopeLifetimeState {
                 .module_remaining
                 .entry(context.module.path().clone())
                 .or_default() += 1;
+            if let Some(class) = &context.class_owner {
+                *state.class_remaining.entry(class.clone()).or_default() += 1;
+            }
             let mut chain = context.parents.clone();
             chain.push(context.package);
             for package in chain {
@@ -389,6 +399,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     parents: parents.to_vec(),
                     module,
                     test,
+                    class_owner: class_owner_for_test(test, module),
                     case_index: None,
                     order: contexts.len(),
                     rounds: 1,
@@ -430,6 +441,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     parents: context.parents.clone(),
                     module: context.module,
                     test: context.test,
+                    class_owner: context.class_owner.clone(),
                     case_index: *case_index,
                     order: ordered.len(),
                     rounds: 1,
@@ -507,6 +519,15 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         context: &TestContext<'_>,
         scopes: &mut ScopeLifetimeState,
     ) {
+        if let Some(class) = &context.class_owner
+            && let Some(remaining) = scopes.class_remaining.get_mut(class)
+        {
+            *remaining = remaining.saturating_sub(1);
+            if *remaining == 0 && scopes.started_classes.remove(class) {
+                self.report_scope_cleanup(py, ScopeKey::Class(class));
+                scopes.class_start_order.retain(|path| path != class);
+            }
+        }
         if let Some(remaining) = scopes.module_remaining.get_mut(context.module.path()) {
             *remaining = remaining.saturating_sub(1);
             if *remaining == 0 && scopes.started_modules.remove(context.module.path()) {
@@ -533,6 +554,10 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     }
 
     fn cleanup_all_started_scopes(&mut self, py: Python<'_>, scopes: &mut ScopeLifetimeState) {
+        for class in scopes.class_start_order.drain(..).rev() {
+            self.report_scope_cleanup(py, ScopeKey::Class(&class));
+        }
+        scopes.started_classes.clear();
         for module in scopes.module_start_order.drain(..).rev() {
             self.report_scope_cleanup(py, ScopeKey::Module(&module));
         }
@@ -556,7 +581,15 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                 );
                 if let Some(schedule) = plans.get(&key).and_then(CompiledTestPlan::shared_schedule)
                 {
-                    context.order = *first.entry(&schedule.axes).or_insert(context.order);
+                    let class = schedule
+                        .axes
+                        .iter()
+                        .any(|(_, scope, _)| *scope == FixtureScope::Class)
+                        .then(|| context.class_owner.clone())
+                        .flatten();
+                    context.order = *first
+                        .entry((schedule.axes.clone(), class))
+                        .or_insert(context.order);
                     context.rounds = schedule.rounds();
                     context.batch = schedule.batch;
                 }
@@ -656,9 +689,19 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         self.register_error_test(context.test, error);
                         false
                     } else {
+                        if let Some(class) = &context.class_owner {
+                            if scopes.started_classes.insert(class.clone()) {
+                                scopes.class_start_order.push(class.clone());
+                            }
+                        }
                         self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                     }
                 } else {
+                    if let Some(class) = &context.class_owner {
+                        if scopes.started_classes.insert(class.clone()) {
+                            scopes.class_start_order.push(class.clone());
+                        }
+                    }
                     self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                 }
             };
@@ -673,4 +716,12 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         self.cleanup_all_started_scopes(py, &mut scopes);
         passed
     }
+}
+
+fn class_owner_for_test(
+    test: &DiscoveredTestFunction,
+    module: &DiscoveredModule,
+) -> Option<Utf8PathBuf> {
+    let (class, _) = test.name().function_name().split_once("::")?;
+    Some(Utf8PathBuf::from(format!("{}::{class}", module.path())))
 }

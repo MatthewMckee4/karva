@@ -44,7 +44,7 @@ impl PackageRunner<'_, '_> {
         scope: FixtureScope,
     ) -> Result<(), TestError> {
         let module_owner = self.active_module.clone();
-        let scope_key = scope_key(scope, current_package, module_owner.as_deref());
+        let scope_key = scope_key(scope, current_package, module_owner.as_deref(), None);
         let mut compiler =
             FixturePlanCompiler::new(parents, current, current_package, &self.indirect_fixtures);
         let mut auto_use_fixtures = match compiler.get_normalized_auto_use_fixtures(py, scope) {
@@ -133,8 +133,10 @@ impl PackageRunner<'_, '_> {
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
         let request = uses_request.then(|| RequestContext::new(input));
         let active_request = request.as_ref();
+        let class_owner = class_owner_for_test(input.test);
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
+            class_owner: class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
         };
@@ -272,6 +274,7 @@ pub(in crate::runner) struct FixtureInstance {
     scope: FixtureScope,
     package_owner: Utf8PathBuf,
     module_owner: Option<Utf8PathBuf>,
+    class_owner: Option<Utf8PathBuf>,
     parameter: Option<FixtureParameter>,
     result: Result<Py<PyAny>, Box<FixtureCallError>>,
     has_parameters: bool,
@@ -291,6 +294,7 @@ impl FixtureInstance {
             self.scope,
             &self.package_owner,
             self.module_owner.as_deref(),
+            self.class_owner.as_deref(),
         )
     }
 
@@ -388,6 +392,7 @@ impl FixtureRuntime {
             effective_scope,
             fixture.package_owner(),
             inputs.module_owner,
+            inputs.class_owner,
         );
         if self
             .cache
@@ -427,7 +432,12 @@ impl FixtureRuntime {
         let module_owner = inputs.module_owner;
         let fixture = fixture_plan.fixture(fixture_id);
         let effective_scope = fixture_scope(fixture, request);
-        let scope = scope_key(effective_scope, fixture.package_owner(), module_owner);
+        let scope = scope_key(
+            effective_scope,
+            fixture.package_owner(),
+            module_owner,
+            inputs.class_owner,
+        );
         let parameter = request.and_then(|request| request.indirect.get(fixture.function_name()));
         if fixture.parameters.is_some() && parameter.is_none() {
             let message = format!(
@@ -490,6 +500,11 @@ impl FixtureRuntime {
             package_owner: fixture.package_owner().to_path_buf(),
             module_owner: if effective_scope == FixtureScope::Module {
                 module_owner.map(Utf8Path::to_path_buf)
+            } else {
+                None
+            },
+            class_owner: if effective_scope == FixtureScope::Class {
+                inputs.class_owner.map(Utf8Path::to_path_buf)
             } else {
                 None
             },
@@ -636,6 +651,7 @@ impl FixtureRuntime {
 #[derive(Clone, Copy, Default)]
 struct FixtureInputs<'a> {
     module_owner: Option<&'a Utf8Path>,
+    class_owner: Option<&'a Utf8Path>,
     request: Option<&'a Rc<RequestContext>>,
     direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
 }
@@ -710,13 +726,26 @@ fn scope_key<'a>(
     scope: FixtureScope,
     package_owner: &'a Utf8Path,
     module_owner: Option<&'a Utf8Path>,
+    class_owner: Option<&'a Utf8Path>,
 ) -> ScopeKey<'a> {
     match scope {
         FixtureScope::Session => ScopeKey::Session,
         FixtureScope::Package => ScopeKey::Package(package_owner),
         FixtureScope::Module => ScopeKey::Module(module_owner.map_or(package_owner, |path| path)),
+        FixtureScope::Class => ScopeKey::Class(class_owner.map_or(
+            module_owner.map_or(package_owner, |path| path),
+            |path| path,
+        )),
         FixtureScope::Function => ScopeKey::Function,
     }
+}
+
+fn class_owner_for_test(test: &crate::discovery::DiscoveredTestFunction) -> Option<Utf8PathBuf> {
+    let (class, _) = test.name().function_name().split_once("::")?;
+    Some(Utf8PathBuf::from(format!(
+        "{}::{class}",
+        test.name().module_path().path()
+    )))
 }
 
 /// Fixture state prepared for one test attempt.
