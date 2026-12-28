@@ -140,13 +140,6 @@ impl FixtureRequestState {
         self.finalizers.borrow_mut().push(finalizer);
     }
 
-    fn take_finalizers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
-        self.finalizers
-            .borrow_mut()
-            .drain(..)
-            .map(|finalizer| finalizer.clone_ref(py))
-            .collect()
-    }
 }
 
 fn request_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

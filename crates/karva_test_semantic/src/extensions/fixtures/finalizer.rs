@@ -68,7 +68,7 @@ impl Finalizer {
                 diagnostics.push(self.diagnostic(py, &reason, error));
             }
         }
-        if let Some(callbacks) = self.callbacks {
+        if let Some(callbacks) = &self.callbacks {
             while let Some(callback) = { callbacks.borrow_mut().pop() } {
                 if let Err(error) = callback.bind(py).call0() {
                     diagnostics.push(self.diagnostic(
