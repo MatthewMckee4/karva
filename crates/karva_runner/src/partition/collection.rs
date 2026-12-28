@@ -1,5 +1,6 @@
 //! Convert collected modules into partitioning metadata.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,14 +14,82 @@ pub struct TestInfo {
     /// Function-level metadata shared by cases collected from one function.
     pub(super) identity: Arc<TestIdentity>,
 
-    /// Qualified name of test, used for last-failed filtering.
-    pub(super) qualified_name: String,
-
     /// Wall-clock runtime from previous run, when cached.
     pub(super) duration: Option<Duration>,
 
     /// Stable expansion index for a statically countable parameter case.
     pub(super) case_index: Option<usize>,
+
+    /// Cases covered by `duration`: more than one when an uncounted function
+    /// ran as several cases last time.
+    pub(super) measured_cases: usize,
+}
+
+impl TestInfo {
+    /// Name used for last-failed filtering, seeded order, and slices.
+    pub(super) fn qualified_name(&self) -> String {
+        let function = &self.identity.function_root;
+        self.case_index.map_or_else(
+            || function.to_string(),
+            |index| format!("{function}[{index}]"),
+        )
+    }
+
+    /// Orders tests as their qualified names would, without building the names.
+    pub(super) fn name_order(&self, other: &Self) -> Ordering {
+        let (function, other_function) =
+            (&self.identity.function_root, &other.identity.function_root);
+        if Arc::ptr_eq(function, other_function) {
+            return match (self.case_index, other.case_index) {
+                (Some(index), Some(other_index)) => case_name_order(index, other_index),
+                (index, other_index) => index.cmp(&other_index),
+            };
+        }
+        if function.starts_with(other_function.as_ref())
+            || other_function.starts_with(function.as_ref())
+        {
+            return self.qualified_name().cmp(&other.qualified_name());
+        }
+        function.cmp(other_function)
+    }
+}
+
+/// Orders `[a]` and `[b]` as text: `[10]` precedes `[1]`, because `0` precedes `]`.
+fn case_name_order(a: usize, b: usize) -> Ordering {
+    let digits = |index: usize| index.checked_ilog10().unwrap_or(0);
+    let (a_digits, b_digits) = (digits(a), digits(b));
+    let shared = a_digits.min(b_digits);
+
+    (a / 10_usize.pow(a_digits - shared))
+        .cmp(&(b / 10_usize.pow(b_digits - shared)))
+        .then_with(|| b_digits.cmp(&a_digits))
+}
+
+/// Lists every case below `count` in [`case_name_order`].
+pub(super) fn name_ordered_cases(count: usize) -> Vec<usize> {
+    /// Adds the cases whose digits start with those of `prefix`, longest first.
+    fn push_prefixed(prefix: usize, count: usize, cases: &mut Vec<usize>) {
+        if prefix >= count {
+            return;
+        }
+        for digit in 0..10 {
+            push_prefixed(
+                prefix.saturating_mul(10).saturating_add(digit),
+                count,
+                cases,
+            );
+        }
+        cases.push(prefix);
+    }
+
+    let mut cases = Vec::with_capacity(count);
+    if count > 0 {
+        cases.push(0);
+    }
+    for digit in 1..10 {
+        push_prefixed(digit, count, &mut cases);
+    }
+    cases
 }
 
 /// Scheduling identity shared by every case collected from one function.
@@ -73,6 +142,14 @@ fn collect_with_benchmark_policy(
         for (index, test_fn_def) in module.test_function_defs.iter().enumerate() {
             let function_name = module.test_selector(index, test_fn_def);
             let qualified_function: Arc<str> = format!("{module_name}::{function_name}").into();
+            let selected_cases = module.selected_cases(index);
+            let counted_cases = if selected_cases.is_some() {
+                None
+            } else {
+                module
+                    .count_parametrize_cases(test_fn_def)
+                    .filter(|count| *count > 0)
+            };
             let identity = Arc::new(TestIdentity {
                 benchmark,
                 module_name: Arc::clone(&module_name),
@@ -82,42 +159,40 @@ fn collect_with_benchmark_policy(
             });
             let previous = previous_durations.function(&identity.function_root);
             let whole = previous.and_then(FunctionDurations::whole);
-            let measured_case = |index| previous.and_then(|durations| durations.case(index));
-            let case_count = module.count_parametrize_cases(test_fn_def);
+            let measured_case =
+                |index| previous.and_then(|durations: &FunctionDurations| durations.case(index));
 
-            if let Some(selected) = module.selected_cases(index) {
-                for &idx in selected {
-                    let qualified_name = format!("{}[{idx}]", identity.function_root);
-                    test_infos.push(TestInfo {
+            if let Some(selected) = selected_cases {
+                test_infos.extend(selected.iter().map(|&index| TestInfo {
+                    identity: Arc::clone(&identity),
+                    duration: measured_case(index),
+                    case_index: Some(index),
+                    measured_cases: 1,
+                }));
+            } else if let Some(case_count) = counted_cases {
+                let fallback_duration = u32::try_from(case_count)
+                    .ok()
+                    .and_then(|case_count| whole?.checked_div(case_count));
+                // Every run sorts tests by name, which costs little when they already are.
+                test_infos.extend(name_ordered_cases(case_count).into_iter().map(|index| {
+                    TestInfo {
                         identity: Arc::clone(&identity),
-                        duration: measured_case(idx),
-                        qualified_name,
-                        case_index: Some(idx),
-                    });
-                }
-            } else if let Some(case_count) = case_count
-                && case_count > 0
-            {
-                let fallback_duration = u32::try_from(case_count).ok().and_then(|case_count| {
-                    whole.and_then(|duration| duration.checked_div(case_count))
-                });
-                for idx in 0..case_count {
-                    let qualified_name = format!("{}[{idx}]", identity.function_root);
-                    let duration = measured_case(idx).or(fallback_duration);
-                    test_infos.push(TestInfo {
-                        identity: Arc::clone(&identity),
-                        qualified_name,
-                        duration,
-                        case_index: Some(idx),
-                    });
-                }
+                        duration: measured_case(index).or(fallback_duration),
+                        case_index: Some(index),
+                        measured_cases: 1,
+                    }
+                }));
             } else {
-                let duration = whole.or_else(|| previous.map(|history| history.total().0));
+                // Uncounted functions are scheduled whole, but their results are
+                // recorded by case.
+                let measured = whole
+                    .map(|duration| (duration, 1))
+                    .or_else(|| previous.map(FunctionDurations::total));
                 test_infos.push(TestInfo {
-                    qualified_name: identity.function_root.to_string(),
                     identity,
-                    duration,
+                    duration: measured.map(|(duration, _)| duration),
                     case_index: None,
+                    measured_cases: measured.map_or(1, |(_, cases)| cases),
                 });
             }
         }
@@ -136,9 +211,9 @@ fn collect_with_benchmark_policy(
                 duration: previous_durations
                     .function(&identity.function_root)
                     .and_then(FunctionDurations::whole),
-                qualified_name: identity.function_root.to_string(),
                 identity,
                 case_index: None,
+                measured_cases: 1,
             });
         }
     }

@@ -84,9 +84,9 @@ pub(super) fn test_info_with_duration(
             function_root: Arc::from(function_root),
             excluded: false,
         }),
-        qualified_name: qualified_name.to_string(),
         duration,
         case_index,
+        measured_cases: 1,
     }
 }
 

@@ -374,7 +374,7 @@ fn one_literal_parametrize_case_uses_indexed_selector_and_legacy_duration() {
         partitions[0].test_paths().collect::<Vec<_>>(),
         [format!("{test_path}::test_value[0]")]
     );
-    assert_eq!(partitions[0].weight(), 10_000);
+    assert_eq!(partitions[0].weight(), 10_025);
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn literal_parametrize_cases_share_legacy_function_duration() {
 
     assert_eq!(
         partitions.iter().map(Partition::weight).sum::<u128>(),
-        60_000
+        60_150
     );
 }
 
@@ -588,7 +588,7 @@ fn exact_case_duration_overrides_legacy_fallback() {
         false,
     );
 
-    assert_eq!(partitions[0].weight(), 45_000);
+    assert_eq!(partitions[0].weight(), 45_075);
     assert_eq!(
         partitions[0].cache_keys().collect::<Vec<_>>(),
         [0, 2, 1]
@@ -626,4 +626,48 @@ fn module_marks_keep_function_parametrize_atomic() {
             .collect::<Vec<_>>(),
         [format!("{test_path}::test_value")],
     );
+}
+
+/// Trivial tests cost worker time that their recorded durations leave out.
+#[test]
+fn many_trivial_tests_weigh_as_much_as_one_slow_test() {
+    let trivial = (0..400)
+        .map(|index| format!("def test_{index}(): pass"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_directory, _paths, package) = collected_package_with_files([
+        ("test_slow.py", "def test_slow(): pass\n"),
+        ("test_trivial.py", &trivial),
+    ]);
+    let durations = (0..400)
+        .map(|index| {
+            (
+                TestCacheKey::function_name(&format!("test_trivial::test_{index}")),
+                Duration::from_nanos(500),
+            )
+        })
+        .chain([(
+            TestCacheKey::function_name("test_slow::test_slow"),
+            Duration::from_millis(10),
+        )])
+        .collect::<TestDurations>();
+
+    let (partitions, _) = partition_collected_tests(
+        &package,
+        2,
+        &durations,
+        &HashSet::new(),
+        LastFailedSelection::All,
+        FailurePriority::Normal,
+        None,
+        TestOrdering::Stable,
+        false,
+    );
+
+    let mut counts = partitions
+        .iter()
+        .map(Partition::test_count)
+        .collect::<Vec<_>>();
+    counts.sort_unstable();
+    assert_eq!(counts, [1, 400]);
 }

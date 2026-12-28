@@ -17,6 +17,9 @@ use crate::orchestration::{FailurePriority, LastFailedSelection};
 /// Tests sharing one module import, weighted as a unit before large groups split.
 #[derive(Debug)]
 struct ModuleGroup {
+    /// Name shared by every test in the group.
+    module_name: Arc<str>,
+
     /// Tests collected from this module.
     tests: Vec<TestInfo>,
 
@@ -30,6 +33,7 @@ struct ModuleGroup {
 impl ModuleGroup {
     fn new(test: TestInfo, total_weight: u128) -> Self {
         Self {
+            module_name: Arc::clone(&test.identity.module_name),
             may_run: !test.identity.excluded,
             tests: vec![test],
             total_weight,
@@ -70,10 +74,10 @@ pub fn select_tests(
 
     // Explicit partitioning uses deterministic ordering of post-filter tests.
     if let Some(selection) = partition_selection {
-        test_infos.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+        test_infos.sort_by(TestInfo::name_order);
         let mut position = 0usize;
         test_infos.retain(|info| {
-            let keep = selection.contains_test(position, &info.qualified_name);
+            let keep = selection.contains_test(position, &info.qualified_name());
             position += 1;
             keep
         });
@@ -89,8 +93,8 @@ pub fn select_tests(
 /// order and worker assignment from stable test identities, independent of
 /// duration history and sibling tests.
 ///
-/// Measured tests weigh their duration in microseconds and unmeasured tests the
-/// mean of the selected measured tests, both at least one so every test counts.
+/// Measured tests weigh their duration in microseconds plus the overhead of each
+/// test, and unmeasured tests the mean of the selected measured tests.
 /// Tests the filter excludes weigh nothing because workers only skip them.
 ///
 /// When a filter excludes tests, unseeded runs use no more workers than there
@@ -122,7 +126,9 @@ pub fn partition_tests(
         .then(|| {
             let mut partition = Partition::new();
             for test in test_infos.extract_if(.., |test| test.identity.benchmark) {
-                let weight = test.duration.map_or(1, duration_weight);
+                let weight = test
+                    .duration
+                    .map_or(1, |duration| duration_weight(duration, test.measured_cases));
                 partition.add_test(test, weight);
             }
             partition
@@ -147,7 +153,9 @@ pub fn partition_tests(
         if test.identity.excluded {
             return 0;
         }
-        test.duration.map_or(unmeasured_weight, duration_weight)
+        test.duration.map_or(unmeasured_weight, |duration| {
+            duration_weight(duration, test.measured_cases)
+        })
     };
     let excluded_tests = test_infos
         .iter()
@@ -158,7 +166,12 @@ pub fn partition_tests(
     let mut module_indices: HashMap<Arc<str>, usize> = HashMap::new();
     for test_info in test_infos {
         let weight = test_weight(&test_info);
-        if let Some(&index) = module_indices.get(&test_info.identity.module_name) {
+        // Sorted cases of one function are adjacent, so most need no lookup.
+        if let Some(group) = module_groups.last_mut()
+            && Arc::ptr_eq(&group.module_name, &test_info.identity.module_name)
+        {
+            group.add_test(test_info, weight);
+        } else if let Some(&index) = module_indices.get(&test_info.identity.module_name) {
             module_groups[index].add_test(test_info, weight);
         } else {
             module_indices.insert(
@@ -233,28 +246,36 @@ pub(super) fn partition_shuffled_tests(
     }
 
     for test_info in test_infos {
-        let key = seeded_order_key(seed, &test_info.qualified_name);
+        let key = seeded_order_key(seed, &test_info.qualified_name());
         let partition_index = seeded_partition_index(key, partitions.len());
         partitions[partition_index].add_test(test_info, 1);
     }
     partitions
 }
 
+/// Worker time each test costs outside its recorded duration, in microseconds.
+// Receipt: on 14 cores, 253,352 parametrized tests with empty bodies cost about
+// 14 µs of worker CPU time each with one worker, and 24 µs each with 14.
+const TEST_OVERHEAD_MICROS: u128 = 25;
+
 /// Converts a recorded duration to a scheduling weight in microseconds.
 ///
-/// The one-microsecond minimum keeps sub-microsecond tests from weighing
-/// nothing, which would pile them all onto the first worker. Recorded durations
-/// omit module imports, failure diagnostics, and reporting, so no test is free.
-fn duration_weight(duration: Duration) -> u128 {
-    duration.as_micros().max(1)
+/// Recorded durations omit naming, isolation, and reporting. Without that
+/// overhead, workers holding many trivial tests would finish long after workers
+/// holding a few slow ones.
+fn duration_weight(duration: Duration, cases: usize) -> u128 {
+    duration.as_micros() + cases as u128 * TEST_OVERHEAD_MICROS
 }
 
 fn estimate_unmeasured_weight(tests: &[TestInfo]) -> u128 {
     let (total, count) = tests
         .iter()
-        .filter_map(|test| test.duration)
-        .fold((0u128, 0u128), |(total, count), duration| {
-            (total + duration_weight(duration), count + 1)
+        .filter_map(|test| Some((test.duration?, test.measured_cases)))
+        .fold((0u128, 0u128), |(total, count), (duration, cases)| {
+            (
+                total + duration_weight(duration, cases),
+                count + cases as u128,
+            )
         });
     total.checked_div(count).unwrap_or(1)
 }
@@ -283,7 +304,7 @@ fn is_cached_failure<'a>(
     last_failed: &'a HashSet<TestCacheKey>,
     failed_function_roots: &OnceCell<HashSet<(&'a str, Option<usize>)>>,
 ) -> bool {
-    last_failed.contains(test.qualified_name.as_str())
+    last_failed.contains(test.qualified_name().as_str())
         || last_failed.contains(test.identity.function_root.as_ref())
         || failed_function_roots
             .get_or_init(|| {
