@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::thread;
 
 use anyhow::{Context as _, Result};
@@ -10,7 +11,7 @@ use ignore::{WalkBuilder, WalkState};
 use karva_collector::{
     CollectedModule, CollectedPackage, CollectionSettings, ModuleType, collect_file_for_scheduling,
 };
-use karva_project::path::{TestPath, TestPathFunction};
+use karva_project::path::{TestPath, TestPathFunction, absolute};
 
 /// Discovers test modules concurrently in the controller process.
 ///
@@ -25,6 +26,9 @@ pub struct ParallelCollector<'a> {
 
     /// Optional directory-only filter, compiled once for all roots.
     python_files: Option<GlobSet>,
+
+    /// Exact paths to prune before reading modules or descending into directories.
+    ignored_paths: HashSet<PathBuf>,
 
     /// Keep discovery within the requested execution parallelism.
     num_workers: usize,
@@ -43,7 +47,16 @@ impl<'a> ParallelCollector<'a> {
             settings,
             num_workers,
             python_files: None,
+            ignored_paths: HashSet::new(),
         }
+    }
+
+    pub(super) fn with_ignored_paths(mut self, paths: &[String]) -> Self {
+        self.ignored_paths = paths
+            .iter()
+            .map(|path| absolute(path, self.cwd).into_std_path_buf())
+            .collect();
+        self
     }
 
     /// Match relative patterns against trailing path components at any depth.
@@ -119,6 +132,11 @@ impl<'a> ParallelCollector<'a> {
                         return WalkState::Quit;
                     }
                 };
+
+                // Explicit roots take precedence over pytest's directory-walk exclusions.
+                if entry.depth() > 0 && self.ignored_paths.contains(entry.path()) {
+                    return WalkState::Skip;
+                }
 
                 if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                     return WalkState::Continue;

@@ -15,6 +15,9 @@ pub struct PytestOptions {
     /// Prefixes and globs for test class names.
     python_classes: Option<PytestList>,
 
+    /// Extra pytest arguments, including literal collection exclusions.
+    addopts: Option<PytestList>,
+
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
 
@@ -33,6 +36,9 @@ struct PytestIniOptions {
 
     /// Prefixes and globs for test class names.
     python_classes: Option<PytestList>,
+
+    /// Extra pytest arguments, including literal collection exclusions.
+    addopts: Option<PytestList>,
 
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
@@ -53,9 +59,45 @@ enum PytestList {
 }
 
 impl PytestOptions {
+    /// Extract literal exclusions without interpreting paths as glob patterns.
+    fn ignored_paths(&self) -> Vec<String> {
+        let Some(addopts) = self
+            .addopts
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.addopts.as_ref())
+        else {
+            return Vec::new();
+        };
+        let words;
+        let args = match addopts {
+            PytestList::List(args) => args,
+            PytestList::String(line) => {
+                words = shlex::split(line).unwrap_or_default();
+                &words
+            }
+        };
+        let mut args = args
+            .iter()
+            .map(String::as_str)
+            .take_while(|arg| *arg != "--")
+            .peekable();
+        let mut paths = Vec::new();
+        while let Some(arg) = args.next() {
+            let path = if arg == "--ignore" {
+                args.next_if(|value| !value.starts_with('-'))
+            } else {
+                arg.strip_prefix("--ignore=")
+            };
+            if let Some(path) = path.filter(|path| !path.is_empty()) {
+                paths.push(path.to_owned());
+            }
+        }
+        paths
+    }
+
     /// Pytest collects explicitly named files even outside its filename patterns.
     /// Keep broad discovery if applying the defaults could hide such a file.
-    pub(super) fn has_directory_testpaths(&self) -> bool {
+    pub(super) fn discovery_exclusions(&self) -> Option<Vec<String>> {
         fn directories_only<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
             let mut paths = paths
                 .map(str::trim)
@@ -69,15 +111,17 @@ impl PytestOptions {
                 })
         }
 
-        match self
+        let ignored = self.ignored_paths();
+        let infer = match self
             .testpaths
             .as_ref()
             .or_else(|| self.ini_options.as_ref()?.testpaths.as_ref())
         {
             Some(PytestList::String(paths)) => directories_only(paths.split_whitespace()),
             Some(PytestList::List(paths)) => directories_only(paths.iter().map(String::as_str)),
-            None => false,
-        }
+            None => !ignored.is_empty(),
+        };
+        infer.then_some(ignored)
     }
 
     /// Explicit patterns take precedence over either discovery default.

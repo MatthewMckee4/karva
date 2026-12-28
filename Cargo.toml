@@ -88,6 +88,7 @@ schemars = { version = "1.0.4" }
 semver = { version = "1.0.28", features = ["serde"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
+shlex = { version = "1.3.0" }
 similar = { version = "3.1", features = ["inline"] }
 siphasher = { version = "1.0.2" }
 snapbox = { version = "1.0.0", features = ["term-svg"] }

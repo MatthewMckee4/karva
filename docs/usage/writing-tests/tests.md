@@ -27,10 +27,11 @@ Run `uv run karva test --pytest-discovery testing/` to search for
 `test_*.py` and `*_test.py` at every depth. To make this the project default,
 set `pytest-discovery = true` under `[profile.default.test]` in `karva.toml`.
 
-If pytest `testpaths` in `pyproject.toml` names only directories and the project has
-neither `karva.toml` nor `[tool.karva]`, Karva uses these filename patterns
-automatically. Karva still searches the directories you select. Use
-`uv run karva test --pytest-discovery=false` to search all Python files.
+Without `karva.toml` or `[tool.karva]`, Karva infers pytest discovery when
+`testpaths` names only directories or when `testpaths` is absent and pytest
+`addopts` includes a literal `--ignore` path. For example, `--ignore=docs_src`
+skips that directory under the project root. You can still select a file
+explicitly or import tests from it.
 
 Karva automatically uses explicit `python_files` patterns from
 `[tool.pytest]` or `[tool.pytest.ini_options]` in `pyproject.toml`, even
@@ -93,9 +94,9 @@ If setup fails, Karva reports an error and does not run the test body or its
 method teardown. A teardown failure is reported with the test result. When the
 test body and teardown both fail, Karva retains both diagnostics.
 
-Karva collects imported tests when it infers pytest discovery from directory-only
-`testpaths` and there is no `karva.toml` or `[tool.karva]`. Use
-`uv run karva test --pytest-discovery=false` to disable both inferred defaults.
+Inferred pytest discovery also collects imported tests. Use
+`uv run karva test --pytest-discovery=false` to disable the inferred filename
+patterns, exclusions and imported tests.
 
 Set `collect-imported-tests` in Karva's test settings to control imported tests
 independently. It overrides `collect_imported_tests` under `[tool.pytest]` or
