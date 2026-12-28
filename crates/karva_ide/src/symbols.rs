@@ -1,4 +1,4 @@
-use karva_collector::count_parametrize_cases_with_bindings;
+use karva_collector::{SequenceConstants, count_parametrize_cases_with_bindings};
 use ruff_text_size::{Ranged, TextRange};
 
 use crate::SourceAnalysis;
@@ -46,6 +46,7 @@ pub fn source_symbols(analysis: &SourceAnalysis) -> Vec<SourceSymbol> {
             detail: count_parametrize_cases_with_bindings(
                 function,
                 analysis.fixture_model.bindings_for(function),
+                &SequenceConstants::default(),
             )
             .map(|count| {
                 if count == 1 {

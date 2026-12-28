@@ -2,17 +2,20 @@ use karva_python_semantic::VisibleBindings;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Alias, Expr, ExprCall, Stmt, StmtFunctionDef};
 
+use crate::constants::SequenceConstants;
+
 /// Statically counts test cases using the bindings visible at the definition.
 ///
 /// Returns `Some(n)` when there is at least one recognized parametrize call,
 /// all other decorators are known marks, and every `argvalues` expression is
-/// a literal list or tuple without unpacking.
+/// a literal list or tuple without unpacking, or one of `constants`.
 /// Unknown decorators may add runtime parameter dimensions, so they return
 /// `None`, as do missing decorators or dynamic values. Callers should treat
 /// the function as one opaque scheduling unit in these cases.
 pub fn count_parametrize_cases_with_bindings(
     stmt: &StmtFunctionDef,
     bindings: VisibleBindings<'_>,
+    constants: &SequenceConstants,
 ) -> Option<usize> {
     let mut total: usize = 1;
     let mut found = false;
@@ -30,7 +33,10 @@ pub fn count_parametrize_cases_with_bindings(
         }
 
         let argvalues = argvalues_arg(call)?;
-        let count = literal_sequence_len(argvalues)?;
+        let count = match argvalues {
+            Expr::Name(name) => constants.length(&name.id),
+            _ => literal_sequence_len(argvalues),
+        }?;
 
         total = total.checked_mul(count)?;
         found = true;
@@ -43,7 +49,11 @@ pub fn count_parametrize_cases_with_bindings(
 ///
 /// Accepts both `parametrize("x", [1, 2])` (positional) and
 /// `parametrize(argnames="x", argvalues=[1, 2])` (keyword).
-fn argvalues_arg(call: &ExprCall) -> Option<&Expr> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "constant collection shares these helpers"
+)]
+pub(super) fn argvalues_arg(call: &ExprCall) -> Option<&Expr> {
     if call
         .arguments
         .args
@@ -101,7 +111,11 @@ pub(super) fn has_unnamed_cases(call: &ExprCall) -> bool {
 
 /// Returns the element count of a list or tuple literal, or `None` if the
 /// expression isn't a literal sequence we can count statically.
-fn literal_sequence_len(expr: &Expr) -> Option<usize> {
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "constant collection shares these helpers"
+)]
+pub(super) fn literal_sequence_len(expr: &Expr) -> Option<usize> {
     let elements = match expr {
         Expr::List(list) => &list.elts,
         Expr::Tuple(tuple) => &tuple.elts,
@@ -161,7 +175,11 @@ mod tests {
     use super::*;
 
     fn count_parametrize_cases(stmt: &StmtFunctionDef) -> Option<usize> {
-        count_parametrize_cases_with_bindings(stmt, DecoratorBindings::legacy().latest())
+        count_parametrize_cases_with_bindings(
+            stmt,
+            DecoratorBindings::legacy().latest(),
+            &SequenceConstants::default(),
+        )
     }
 
     fn parse_function(source: &str) -> StmtFunctionDef {

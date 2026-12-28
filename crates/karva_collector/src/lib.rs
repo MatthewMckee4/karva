@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
-use ruff_python_ast::visitor::{Visitor, walk_expr};
+use ruff_python_ast::visitor::{Visitor, walk_expr, walk_parameter, walk_stmt};
 use ruff_python_ast::{Expr, Parameter, PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_source_file::{SourceFile, SourceFileBuilder};
@@ -15,12 +15,14 @@ use karva_python_semantic::ModulePath;
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
 
 mod compatibility;
+mod constants;
 mod imports;
 mod models;
 mod parametrize;
 mod static_results;
 
 pub use compatibility::{CompatibilityFinding, check_pytest_file};
+pub use constants::SequenceConstants;
 pub use imports::project_import_paths;
 pub use models::{
     CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType, Selectors,
@@ -31,29 +33,80 @@ use static_results::{StaticExpansion, StaticResults};
 
 /// Detects measurement references before releasing scheduling-only syntax.
 fn uses_benchmark(body: &[Stmt]) -> bool {
-    let mut visitor = BenchmarkVisitor(false);
+    let mut visitor = BenchmarkVisitor::default();
     visitor.visit_body(body);
-    visitor.0
+    visitor.found
 }
 
 /// Finds fixture parameters, references, and benchmark marker attributes.
-struct BenchmarkVisitor(bool);
+#[derive(Default)]
+struct BenchmarkVisitor {
+    found: bool,
+
+    /// Whether an enclosing function assigns its own `benchmark` variable, so
+    /// the bare name cannot refer to the fixture or marker.
+    shadowed: bool,
+}
 
 impl<'a> Visitor<'a> for BenchmarkVisitor {
+    fn visit_stmt(&mut self, statement: &'a Stmt) {
+        let outer = self.shadowed;
+        if let Stmt::FunctionDef(function) = statement {
+            for decorator in &function.decorator_list {
+                self.visit_decorator(decorator);
+            }
+            // Defaults are evaluated outside the function.
+            self.visit_parameters(&function.parameters);
+            self.shadowed |= assigns_local_benchmark(&function.body);
+        }
+        walk_stmt(self, statement);
+        self.shadowed = outer;
+    }
+
     fn visit_expr(&mut self, expression: &'a Expr) {
-        self.0 |= match expression {
-            Expr::Name(name) => name.id == "benchmark",
+        self.found |= match expression {
+            Expr::Name(name) => !self.shadowed && name.id == "benchmark",
             Expr::Attribute(attribute) => attribute.attr.id == "benchmark",
             _ => false,
         };
-        if !self.0 {
+        if !self.found {
             walk_expr(self, expression);
         }
     }
 
     fn visit_parameter(&mut self, parameter: &'a Parameter) {
-        self.0 |= parameter.name.id == "benchmark";
+        self.found |= parameter.name.id == "benchmark";
+        walk_parameter(self, parameter);
     }
+}
+
+/// Whether assigning `benchmark` makes it a local variable throughout a function.
+///
+/// Python gives a name one scope for the whole function, so reads before the
+/// assignment are local too. A `global` or `nonlocal` statement could redirect
+/// the name, so any such statement disqualifies the function.
+fn assigns_local_benchmark(body: &[Stmt]) -> bool {
+    struct ScopeDeclarations(bool);
+
+    impl<'a> Visitor<'a> for ScopeDeclarations {
+        fn visit_stmt(&mut self, statement: &'a Stmt) {
+            self.0 |= matches!(statement, Stmt::Global(_) | Stmt::Nonlocal(_));
+            walk_stmt(self, statement);
+        }
+    }
+
+    let assigned = body.iter().any(|statement| {
+        matches!(statement, Stmt::Assign(assign)
+        if assign.targets.iter().any(|target| {
+            matches!(target, Expr::Name(name) if name.id == "benchmark")
+        }))
+    });
+    if !assigned {
+        return false;
+    }
+    let mut declarations = ScopeDeclarations(false);
+    declarations.visit_body(body);
+    !declarations.0
 }
 
 #[derive(Debug, Error)]
@@ -199,6 +252,7 @@ fn collect_source_for_scheduling_with_imported_classes(
         }
     }
 
+    let constants = SequenceConstants::new(module_body);
     let mut bindings = DecoratorBindings::default();
     let mut static_results = StaticResults::new(module_type);
     if !is_valid {
@@ -206,10 +260,13 @@ fn collect_source_for_scheduling_with_imported_classes(
     }
     let classes = module_classes_with_imports(module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    // Imported classes read their own module's globals, not this module's constants.
+    let imported_constants = SequenceConstants::default();
     let imported_options = ClassMethodOptions {
         settings,
         function_names: &function_names,
         bindings: &bindings,
+        constants: &imported_constants,
         imported_sources: &imported_sources,
         scheduling_only: true,
     };
@@ -231,6 +288,7 @@ fn collect_source_for_scheduling_with_imported_classes(
                     settings,
                     function_names: &function_names,
                     bindings: &bindings,
+                    constants: &constants,
                     imported_sources: &imported_sources,
                     scheduling_only: true,
                 },
@@ -241,9 +299,13 @@ fn collect_source_for_scheduling_with_imported_classes(
             Stmt::FunctionDef(function) => StaticExpansion::new(function, bindings.latest()),
             _ => StaticExpansion::Unknown,
         };
-        if let Some(selection) =
-            select_function(statement, settings, &function_names, &mut bindings)
-            && let Stmt::FunctionDef(function) = statement
+        if let Some(selection) = select_function(
+            statement,
+            settings,
+            &function_names,
+            &mut bindings,
+            &constants,
+        ) && let Stmt::FunctionDef(function) = statement
         {
             let mut function = function.clone();
             if let CollectedFunction::Test(case_count) = selection {
@@ -347,13 +409,17 @@ fn collect_source_from_body(
         }
     }
 
+    let constants = SequenceConstants::new(&module_body);
     let mut bindings = DecoratorBindings::default();
     let classes = module_classes_with_imports(&module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    // Imported classes read their own module's globals, not this module's constants.
+    let imported_constants = SequenceConstants::default();
     let imported_options = ClassMethodOptions {
         settings,
         function_names: &function_names,
         bindings: &bindings,
+        constants: &imported_constants,
         imported_sources: &imported_sources,
         scheduling_only: false,
     };
@@ -375,13 +441,20 @@ fn collect_source_from_body(
                     settings,
                     function_names: &function_names,
                     bindings: &bindings,
+                    constants: &constants,
                     imported_sources: &imported_sources,
                     scheduling_only: false,
                 },
             );
         }
         if let (Some(selection), Stmt::FunctionDef(function)) = (
-            select_function(statement, settings, &function_names, &mut bindings),
+            select_function(
+                statement,
+                settings,
+                &function_names,
+                &mut bindings,
+                &constants,
+            ),
             statement,
         ) {
             selection.add_to(&mut collected_module, function.clone());
@@ -551,16 +624,17 @@ fn imported_class_definitions(
     classes
 }
 
-/// Collect test methods from a pytest-style `Test*` class, including methods inherited from
-/// classes declared in the same module. The child declaration wins when it overrides a method.
 struct ClassMethodOptions<'a> {
     settings: &'a CollectionSettings<'a>,
     function_names: &'a HashSet<&'a str>,
     bindings: &'a DecoratorBindings,
+    constants: &'a SequenceConstants,
     imported_sources: &'a HashMap<&'a str, &'a SourceFile>,
     scheduling_only: bool,
 }
 
+/// Collect test methods from a pytest-style `Test*` class, including methods inherited from
+/// classes declared in the same module. The child declaration wins when it overrides a method.
 fn collect_class_methods(
     module: &mut CollectedModule,
     class: &StmtClassDef,
@@ -604,7 +678,11 @@ fn collect_class_methods(
         let selection = CollectedFunction::Test(if dynamic {
             None
         } else {
-            count_parametrize_cases_with_bindings(function, options.bindings.latest())
+            count_parametrize_cases_with_bindings(
+                function,
+                options.bindings.latest(),
+                options.constants,
+            )
         });
         let mut function = function.clone();
         if options.scheduling_only {
@@ -678,6 +756,7 @@ fn select_function(
     settings: &CollectionSettings,
     function_names: &HashSet<&str>,
     bindings: &mut DecoratorBindings,
+    constants: &SequenceConstants,
 ) -> Option<CollectedFunction> {
     let selected = if let Stmt::FunctionDef(function) = statement {
         if settings.collect_fixtures
@@ -690,7 +769,7 @@ fn select_function(
             settings.test_function_prefix,
         ) {
             Some(CollectedFunction::Test(
-                count_parametrize_cases_with_bindings(function, bindings.latest()),
+                count_parametrize_cases_with_bindings(function, bindings.latest(), constants),
             ))
         } else {
             None
@@ -847,6 +926,30 @@ mod tests {
             collect_imported_tests: false,
             collect_doctests: false,
         }
+    }
+
+    #[rstest]
+    #[case("def test(benchmark): pass", true)]
+    #[case("@pytest.mark.benchmark\ndef test(): pass", true)]
+    #[case("def test():\n    benchmark(work)", true)]
+    #[case("def test():\n    benchmark = 0.5\n    assert benchmark", false)]
+    #[case("def test():\n    assert benchmark\n    benchmark = 0.5", false)]
+    #[case("def test(benchmark):\n    benchmark = 0.5", true)]
+    #[case(
+        "def test():\n    if flag:\n        benchmark = 0.5\n    benchmark(work)",
+        true
+    )]
+    #[case("def test():\n    global benchmark\n    benchmark = 0.5", true)]
+    #[case(
+        "def test():\n    benchmark = 0.5\ndef other():\n    benchmark(work)",
+        true
+    )]
+    #[case("@mark(benchmark)\ndef test():\n    benchmark = 0.5", true)]
+    #[case("def test(value=benchmark):\n    benchmark = 0.5", true)]
+    fn local_variables_do_not_count_as_benchmarks(#[case] source: &str, #[case] expected: bool) {
+        let module = ruff_python_parser::parse_module(source).expect("valid source");
+
+        assert_eq!(uses_benchmark(&module.into_suite()), expected);
     }
 
     #[test]
