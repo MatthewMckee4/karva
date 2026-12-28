@@ -350,6 +350,7 @@ fn wrapper_parameters(
         .call_method0("values")
         .ok()?;
     let mut names = Vec::new();
+    let mut forwards_keywords = false;
     for parameter in parameters.try_iter().ok()?.skip(usize::from(has_receiver)) {
         let parameter = parameter.ok()?;
         let kind = parameter
@@ -359,11 +360,17 @@ fn wrapper_parameters(
             .ok()?
             .extract::<String>()
             .ok()?;
+        forwards_keywords |= kind == "VAR_KEYWORD";
         if matches!(kind.as_str(), "POSITIONAL_OR_KEYWORD" | "KEYWORD_ONLY")
             && parameter.getattr("default").ok()?.is(&empty)
         {
             names.push(parameter.getattr("name").ok()?.extract().ok()?);
         }
+    }
+    // A forwarding wrapper such as functools.wraps around a native Karva tag
+    // can expose only (*args, **kwargs). It gives us no replacement names.
+    if forwards_keywords && names.is_empty() {
+        return None;
     }
     Some(names)
 }
