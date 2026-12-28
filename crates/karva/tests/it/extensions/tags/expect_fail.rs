@@ -13,6 +13,95 @@ fn get_expect_fail_decorator(framework: &str) -> &str {
     }
 }
 
+#[test]
+fn pytest_runtime_xfail() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+def test_known_issue():
+    pytest.xfail('known issue')
+    assert False
+",
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_known_issue
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_runtime_xfail_does_not_hide_other_failures() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+class XFailed(Exception):
+    pass
+
+def test_similar_name():
+    raise XFailed('unrelated')
+
+def test_explicit_failure():
+    pytest.fail('real failure')
+",
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            FAIL [TIME] test::test_similar_name
+            FAIL [TIME] test::test_explicit_failure
+
+    failures:
+
+    test::test_explicit_failure:
+
+    error[test-failure]: Test `test_explicit_failure` failed
+      --> test.py:10:5
+       |
+    10 | def test_explicit_failure():
+       |     ^^^^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:11:5
+       |
+    11 |     pytest.fail('real failure')
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: real failure
+
+    test::test_similar_name:
+
+    error[test-failure]: Test `test_similar_name` failed
+     --> test.py:7:5
+      |
+    7 | def test_similar_name():
+      |     ^^^^^^^^^^^^^^^^^
+    info: Test failed here
+     --> test.py:8:5
+      |
+    8 |     raise XFailed('unrelated')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: unrelated
+
+    ────────────
+         Summary [TIME] 2 tests run: 0 passed, 2 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
 #[rstest]
 fn test_expect_fail_that_fails(#[values("pytest", "karva")] framework: &str) {
     let decorator = get_expect_fail_decorator(framework);
@@ -1494,93 +1583,4 @@ async def test_expected():
         ----- stderr -----
         ");
     }
-}
-
-#[test]
-fn pytest_runtime_xfail() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-import pytest
-
-def test_known_issue():
-    pytest.xfail('known issue')
-    assert False
-",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_known_issue
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn pytest_runtime_xfail_does_not_hide_other_failures() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-import pytest
-
-class XFailed(Exception):
-    pass
-
-def test_similar_name():
-    raise XFailed('unrelated')
-
-def test_explicit_failure():
-    pytest.fail('real failure')
-",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: false
-    exit_code: 1
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            FAIL [TIME] test::test_similar_name
-            FAIL [TIME] test::test_explicit_failure
-
-    failures:
-
-    test::test_explicit_failure:
-
-    error[test-failure]: Test `test_explicit_failure` failed
-      --> test.py:10:5
-       |
-    10 | def test_explicit_failure():
-       |     ^^^^^^^^^^^^^^^^^^^^^
-    info: Test failed here
-      --> test.py:11:5
-       |
-    11 |     pytest.fail('real failure')
-       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    info: real failure
-
-    test::test_similar_name:
-
-    error[test-failure]: Test `test_similar_name` failed
-     --> test.py:7:5
-      |
-    7 | def test_similar_name():
-      |     ^^^^^^^^^^^^^^^^^
-    info: Test failed here
-     --> test.py:8:5
-      |
-    8 |     raise XFailed('unrelated')
-      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
-    info: unrelated
-
-    ────────────
-         Summary [TIME] 2 tests run: 0 passed, 2 failed, 0 skipped
-
-    ----- stderr -----
-    ");
 }
