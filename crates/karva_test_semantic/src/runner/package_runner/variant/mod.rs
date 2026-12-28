@@ -210,23 +210,53 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 })
         });
         let setup_start = Instant::now();
-        let fixtures = if benchmark_setup.as_ref().is_none_or(Result::is_ok) {
-            self.package_runner
-                .prepare_test_fixtures(self.py, &self.input)
-        } else {
-            super::fixture::PreparedFixtures {
-                function_arguments: crate::runner::FixtureArguments::default(),
-                setup_result: Ok(()),
-                skipped_setup: None,
-                function_finalizers: None,
-            }
-        };
+        let (mut method_attempt, mut method_setup_error) =
+            match self.input.test.prepare_method_attempt(self.py) {
+                Ok(method) => (Some(method), None),
+                Err(error) => (None, Some(error)),
+            };
+        let method_has_hooks = method_attempt
+            .as_ref()
+            .is_some_and(|method| method.setup.is_some() || method.teardown.is_some());
+        let mut method_setup_ran = false;
+        let fixtures =
+            if method_setup_error.is_none() && benchmark_setup.as_ref().is_none_or(Result::is_ok) {
+                let mut run_method_setup = || {
+                    method_setup_ran = true;
+                    method_setup_error = method_attempt.as_mut().and_then(|method| {
+                        method.setup.as_ref().and_then(|setup| {
+                            attempt::call_xunit_hook(self.py, setup, &method.callable).err()
+                        })
+                    });
+                    if let Some(error) = &method_setup_error
+                        && let Some(method) = &mut method_attempt
+                    {
+                        method.setup_error = Some(error.clone_ref(self.py));
+                    }
+                    method_setup_error.is_none()
+                };
+                self.package_runner.prepare_test_fixtures(
+                    self.py,
+                    &self.input,
+                    method_has_hooks.then_some(&mut run_method_setup as &mut dyn FnMut() -> bool),
+                )
+            } else {
+                super::fixture::PreparedFixtures {
+                    function_arguments: crate::runner::FixtureArguments::default(),
+                    setup_result: Ok(()),
+                    skipped_setup: None,
+                    function_finalizers: None,
+                }
+            };
         PreparedTestAttempt {
             benchmark_setup,
             fixtures,
             setup_duration: setup_start.elapsed(),
             output_capture,
             warning_capture,
+            method_attempt,
+            method_setup_error,
+            method_setup_ran,
         }
     }
 
