@@ -153,11 +153,40 @@ fixture or indirect parametrization.
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
 | `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+| `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
-Dynamic fixture lookup, marker mutation, node and configuration emulation, and
-other pytest request internals remain unsupported. Use explicit fixture
-dependencies and generator fixtures when those features are sufficient.
+`request.node` provides the current test item to function-scoped fixtures. Its
+`name` and `nodeid` include the parametrization ID when one is present. Class-,
+module-, and package-scoped fixtures receive the corresponding class, module,
+or package node. A module-level test requesting a class-scoped fixture receives
+its function node. Session-scoped fixtures receive a node with empty `name` and
+`nodeid`.
+`get_closest_marker()` finds the closest matching function, class, module, or
+parameter marker.
+
+```py title="test_node.py"
+import pytest
+
+
+@pytest.mark.smoke
+def test_health(check_node):
+    assert check_node
+
+
+@pytest.fixture
+def check_node(request):
+    assert request.node.name == "test_health"
+    assert request.node.nodeid == "test_node.py::test_health"
+    assert request.node.get_closest_marker("smoke").name == "smoke"
+    return True
+```
+
+Only these read-only node operations are supported. Dynamic fixture lookup,
+marker or node mutation, configuration access, and other pytest request
+internals remain unsupported. `request.addfinalizer()` is supported for
+cleanup callbacks. Use explicit fixture dependencies and generator fixtures
+when those features are sufficient.
 
 ```py title="test.py"
 import karva

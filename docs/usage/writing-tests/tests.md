@@ -35,11 +35,14 @@ class TestCheckout:
 Run a method with `uv run karva test tests/test_checkout.py::TestCheckout::test_receipt`.
 Use `__test__ = False` to exclude a class.
 
-Karva can discover inherited methods from base classes in the same file.
-Class-defined fixtures, class-scoped fixtures, and `setup_class` and
-`teardown_class` hooks run with the same class lifetime as pytest. Imported
-base classes are still unsupported. `setup_method` and `teardown_method`,
-class-level autouse fixtures, and custom constructors produce diagnostics.
+Karva can discover inherited methods from base classes in the same file and
+from direct project-local imports such as `from base import Base`. Use
+module-level fixtures when sharing setup across classes. Class-defined
+fixtures, class-scoped fixtures, and `setup_class` and `teardown_class` hooks
+run with the same class lifetime as pytest. Compare the collected cases before
+switching suites that use unsupported patterns. `setup_method` and
+`teardown_method`, class-level autouse fixtures, and custom constructors
+produce diagnostics.
 
 ## Project and path discovery
 
