@@ -438,7 +438,9 @@ pub struct TestOptions {
     pub python_files: Option<Vec<String>>,
 
     /// Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
-    /// when no explicit filename patterns are configured.
+    /// when no explicit filename patterns are configured. Enabled by default
+    /// when pytest `testpaths` in `pyproject.toml` names only directories and there is
+    /// no `karva.toml` or `[tool.karva]` section.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = "false",

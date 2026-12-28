@@ -1,8 +1,8 @@
 # Writing tests
 
 Karva collects module-level Python functions whose names start with `test` by
-default. Test files do not need a `test_` prefix: Karva searches every `.py`
-file under the selected paths and ignores files that contain no tests.
+default. Unless filename patterns apply, Karva searches every `.py` file
+under the selected paths and ignores files that contain no tests.
 
 ```python title="tests/check_calculator.py"
 def test_addition():
@@ -26,6 +26,11 @@ uses another naming convention.
 Run `uv run karva test --pytest-discovery testing/` to search for
 `test_*.py` and `*_test.py` at every depth. To make this the project default,
 set `pytest-discovery = true` under `[profile.default.test]` in `karva.toml`.
+
+If pytest `testpaths` in `pyproject.toml` names only directories and the project has
+neither `karva.toml` nor `[tool.karva]`, Karva uses these filename patterns
+automatically. Karva still searches the directories you select. Use
+`uv run karva test --pytest-discovery=false` to search all Python files.
 
 Karva automatically uses explicit `python_files` patterns from
 `[tool.pytest]` or `[tool.pytest.ini_options]` in `pyproject.toml`, even

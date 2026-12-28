@@ -931,7 +931,7 @@
           ]
         },
         "pytest-discovery": {
-          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured.",
+          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured. Enabled by default\nwhen pytest `testpaths` in `pyproject.toml` names only directories and there is\nno `karva.toml` or `[tool.karva]` section.",
           "type": [
             "boolean",
             "null"

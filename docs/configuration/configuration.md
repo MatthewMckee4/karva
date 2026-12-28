@@ -1388,7 +1388,9 @@ passes silently when filters were given. Use `fail` to always fail,
 #### `pytest-discovery`
 
 Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
-when no explicit filename patterns are configured.
+when no explicit filename patterns are configured. Enabled by default
+when pytest `testpaths` in `pyproject.toml` names only directories and there is
+no `karva.toml` or `[tool.karva]` section.
 
 **Default value**: `false`
 
