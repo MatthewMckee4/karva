@@ -1051,6 +1051,23 @@ impl ParametrizeTag {
         let (arg_names, mut parametrizations) = parse_parametrize_args(&names, &values, globals)?;
         apply_parametrize_ids(ids.as_ref(), &mut parametrizations)?;
 
+        // Pytest keeps one skipped row so stacked parameters still expand.
+        // The placeholders preserve arity and never reach fixtures or the test.
+        if parametrizations.is_empty() {
+            let mut tags = Tags::default();
+            tags.add_skip(format!(
+                "got empty parameter set for ({})",
+                arg_names.join(", ")
+            ));
+            let placeholder = Arc::new(py_mark.py().None());
+            parametrizations.push(Parametrization {
+                values: vec![placeholder; arg_names.len()],
+                tags,
+                id: Some("NOTSET".to_owned()),
+                default_id: String::new(),
+            });
+        }
+
         let mut tag = Self::new(arg_names, parametrizations);
         tag.indirect = indirect_names(indirect.as_ref(), &tag.names)?;
         tag.scope = scope;
