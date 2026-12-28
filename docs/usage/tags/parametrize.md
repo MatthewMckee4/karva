@@ -100,7 +100,9 @@ This runs `test_function` four times with all combinations of `a` and `b`.
 
 ## IDs
 
-Use `ids` to give parameter sets stable, readable names:
+Pass an iterable of strings or integers to `ids` to name each case. Use `None`
+to keep the default name for a case. For example, you can pair `data.items()`
+with `ids=data.keys()`.
 
 ```python title="test.py"
 import karva

@@ -1798,6 +1798,86 @@ fn test_parametrize_multiple_args_single_string(#[values("pytest", "karva")] fra
 }
 
 #[rstest]
+fn parametrize_iterable_ids(#[values("pytest", "karva")] framework: &str) {
+    let parametrize = get_parametrize_function(framework);
+    let test_context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+colors = {{"red": 1, "blue": 2}}
+
+@{parametrize}(["name", "value"], colors.items(), ids=colors.keys())
+def test_colors(name, value):
+    assert colors[name] == value
+
+@{parametrize}("number", [10, 20], ids=range(2))
+def test_numbers(number):
+    assert number > 0
+
+def labels():
+    yield "first"
+    yield None
+    raise AssertionError("read past the last case")
+
+@{parametrize}("value", [1, 2], ids=labels())
+def test_labels(value):
+    assert value > 0
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(test_context.command(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 3 tests across 1 worker
+                PASS [TIME] test::test_colors(red)
+                PASS [TIME] test::test_colors(blue)
+                PASS [TIME] test::test_numbers(0)
+                PASS [TIME] test::test_numbers(1)
+                PASS [TIME] test::test_labels(first)
+                PASS [TIME] test::test_labels(value=2)
+        ────────────
+             Summary [TIME] 6 tests run: 6 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[test]
+fn parametrize_iterable_ids_length_mismatch() {
+    let test_context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("value", [1, 2], ids={"one": 1}.keys())
+def test_value(value):
+    pass
+"#,
+    );
+
+    assert_cmd_snapshot!(test_context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test`: 2 parameter sets specified, with different number of ids: 1
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
 fn test_parametrize_with_ids(#[values("pytest", "karva")] framework: &str) {
     let parametrize = get_parametrize_function(framework);
     let test_context = TestContext::with_file(

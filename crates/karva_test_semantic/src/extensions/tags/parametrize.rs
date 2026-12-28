@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
 use ruff_python_ast::{Expr, StmtFunctionDef};
@@ -822,7 +822,7 @@ pub(super) fn parse_parametrize_args(
     Ok((names, parametrizations))
 }
 
-/// Applies an ID sequence or callable without replacing IDs embedded in `param(...)` values.
+/// Applies an ID iterable or callable without replacing IDs embedded in `param(...)` values.
 pub(super) fn apply_parametrize_ids(
     ids: Option<&Bound<'_, PyAny>>,
     parametrizations: &mut [Parametrization],
@@ -852,20 +852,30 @@ pub(super) fn apply_parametrize_ids(
         }
         return Ok(());
     }
-    let ids = ids.extract::<Vec<Option<String>>>().map_err(|_| {
-        PyValueError::new_err("parametrize ids must be a sequence of strings or None")
-    })?;
-    if ids.is_empty() {
-        return Ok(());
+    // pytest checks sized inputs up front, but consumes at most one ID per
+    // case from unsized iterators (which may be infinite).
+    match ids.len() {
+        Ok(0) => return Ok(()),
+        Ok(count) if count != parametrizations.len() => {
+            return Err(PyValueError::new_err(format!(
+                "{} parameter sets specified, with different number of ids: {count}",
+                parametrizations.len(),
+            )));
+        }
+        Err(error) if !error.is_instance_of::<PyTypeError>(ids.py()) => return Err(error),
+        _ => {}
     }
-    if ids.len() != parametrizations.len() {
-        return Err(PyValueError::new_err(format!(
-            "{} parameter sets specified, with different number of ids: {}",
-            parametrizations.len(),
-            ids.len()
-        )));
-    }
+    let invalid_ids = || {
+        PyValueError::new_err("parametrize ids must be an iterable of strings, integers, or None")
+    };
+    let ids = ids.try_iter().map_err(|_| invalid_ids())?;
     for (parametrization, id) in parametrizations.iter_mut().zip(ids) {
+        let id = id?;
+        let id = if id.is_instance_of::<PyInt>() {
+            Some(id.str()?.to_string())
+        } else {
+            id.extract::<Option<String>>().map_err(|_| invalid_ids())?
+        };
         if parametrization.id.is_none() {
             parametrization.id = id;
         }
