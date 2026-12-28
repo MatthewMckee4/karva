@@ -2990,3 +2990,83 @@ def test_direct(x, y):
     ----- stderr -----
     ");
 }
+
+#[test]
+fn accepts_parameters_from_a_decorator_wrapper_signature() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+def json_test():
+    def decorator(function):
+        @pytest.mark.parametrize(("css", "expected"), [("a", "a")])
+        def test(css, expected, *, tmp_path, optional=None):
+            assert tmp_path.is_dir() and optional is None
+            assert function(css) == expected
+        return test
+    return decorator
+
+@json_test()
+def test_one(input):
+    return input
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_one(css='a', expected='a', tmp_path)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn rejects_parameters_removed_by_a_decorator_wrapper() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+def json_test():
+    def decorator(function):
+        @pytest.mark.parametrize("input", ["a"])
+        def test(css, expected):
+            return function(css)
+        return test
+    return decorator
+
+@json_test()
+def test_one(input):
+    return input
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_one
+
+    failures:
+
+    test::test_one:
+
+    error[invalid-parametrize]: Parameter `input` does not exist in the test function signature
+      --> test.py:13:5
+       |
+    13 | def test_one(input):
+       |     ^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
