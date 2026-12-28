@@ -57,7 +57,7 @@ pub enum WorkerCount {
 
 impl WorkerCount {
     /// Largest number of workers the run may start.
-    pub(crate) const fn limit(self) -> usize {
+    pub(super) const fn limit(self) -> usize {
         match self {
             Self::Requested(count) | Self::UpTo(count) => count,
         }
