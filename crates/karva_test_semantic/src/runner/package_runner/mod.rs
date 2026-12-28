@@ -631,16 +631,19 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
     }
 
-    fn finish_class(&mut self, py: Python<'_>, class: &Utf8PathBuf, scopes: &mut ScopeLifetimeState) {
+    fn finish_class(
+        &mut self,
+        py: Python<'_>,
+        class: &Utf8PathBuf,
+        scopes: &mut ScopeLifetimeState,
+    ) {
         self.report_scope_cleanup(py, ScopeKey::Class(class));
         let Some(class_object) = scopes.class_objects.remove(class) else {
             return;
         };
-        if let Err(error) = DiscoveredTestFunction::run_class_hook(
-            py,
-            class_object.bind(py),
-            "teardown_class",
-        ) {
+        if let Err(error) =
+            DiscoveredTestFunction::run_class_hook(py, class_object.bind(py), "teardown_class")
+        {
             self.state
                 .add_run_diagnostic(class_hook_diagnostic(class, "teardown_class", &error));
         }
@@ -736,8 +739,14 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         self.register_error_test(context.test, error);
                         false
                     } else {
-                        let key = (context.module.path().clone(), context.test.name().to_string());
-                        if test_plans.get(&key).is_some_and(CompiledTestPlan::is_skipped) {
+                        let key = (
+                            context.module.path().clone(),
+                            context.test.name().to_string(),
+                        );
+                        if test_plans
+                            .get(&key)
+                            .is_some_and(CompiledTestPlan::is_skipped)
+                        {
                             self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                         } else if let Some(error) =
                             Self::start_class(py, context, &mut scopes, &mut failed_classes)
@@ -749,8 +758,14 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         }
                     }
                 } else {
-                    let key = (context.module.path().clone(), context.test.name().to_string());
-                    if test_plans.get(&key).is_some_and(CompiledTestPlan::is_skipped) {
+                    let key = (
+                        context.module.path().clone(),
+                        context.test.name().to_string(),
+                    );
+                    if test_plans
+                        .get(&key)
+                        .is_some_and(CompiledTestPlan::is_skipped)
+                    {
                         self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                     } else if let Some(error) =
                         Self::start_class(py, context, &mut scopes, &mut failed_classes)
