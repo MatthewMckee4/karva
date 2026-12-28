@@ -43,3 +43,23 @@ fixture.
 Karva imports the named modules in test workers. It also reads `pytest_plugins`
 from `conftest.py`. It does not automatically load installed pytest entry points
 or run plugin hooks.
+
+## Generate parameter cases
+
+Define a synchronous `pytest_generate_tests(metafunc)` in a test module or
+`conftest.py`. Karva calls the module hook first, then each enclosing
+`conftest.py` from nearest to outermost. Calls to `metafunc.parametrize`
+combine with decorator cases and support IDs, case marks and indirect fixtures.
+
+```python
+def pytest_generate_tests(metafunc):
+    if "backend" in metafunc.fixturenames:
+        metafunc.parametrize("backend", ["memory", "disk"], indirect=True)
+```
+
+Hooks can inspect `function`, `module`, `cls` and `fixturenames`. Use
+`definition.iter_markers(name)` or `definition.get_closest_marker(name)` to
+read pytest marks before cases are generated. Fixture names include required
+test arguments and fixtures requested with `usefixtures`.
+They omit dependencies introduced by other fixtures. Karva does not provide
+pytest's configuration object, plugin hooks or hook wrappers.

@@ -865,6 +865,19 @@ pub fn generator_test_diagnostic(
     diagnostic
 }
 
+pub fn generation_diagnostic(
+    source_file: SourceFile,
+    range: TextRange,
+    reason: &str,
+) -> Diagnostic {
+    let mut diagnostic =
+        INVALID_PARAMETRIZE.diagnostic(format!("pytest_generate_tests failed: {reason}"));
+    diagnostic.annotate(Annotation::primary(
+        Span::from(source_file).with_range(range),
+    ));
+    diagnostic
+}
+
 pub fn invalid_parametrize_diagnostic(
     source_file: SourceFile,
     stmt_function_def: &StmtFunctionDef,

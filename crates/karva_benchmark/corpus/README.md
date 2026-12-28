@@ -2,8 +2,7 @@
 
 Use these pinned releases to exercise compatibility diagnostics without running
 third-party code. Never run test discovery, install dependencies or execute
-tests inside the prepared directory. Use the trusted Git benchmarks for
-runtime comparisons.
+tests inside the prepared directory. Runtime comparisons use separate environments.
 
 From the repository root, choose a new directory and run:
 
@@ -38,18 +37,21 @@ summary and a JSON artifact with the finding codes and full diagnostics.
 
 ## Trusted runtime pilot
 
-Runtime comparisons use only the three repositories in
-`runtime_projects.toml`. Their names are resolved through
-`karva-benchmark list-compatibility-projects`, so the existing benchmark
-configuration remains the single source of truth for revisions and test paths;
-the pilot does not duplicate those pins. Each checkout must already have its
-dependencies and Karva wheel installed. The
-`scripts/run_runtime_corpus.py` wrapper refuses to run without an executable
-network sandbox supplied by the caller, verifies every checkout revision, and
-executes the existing `compatibility.py` comparison inside that sandbox. It
-writes one JSON payload per suite plus `runtime-corpus.json` and
-`runtime-corpus.md`; the compatibility payload is retained unchanged so case
-identities and diagnostics remain comparable with the benchmark workflow. The
-GitHub Actions pilot is manual-only until a separate, vetted beyond-14 runtime
-set is available; the scheduled static survey remains the broad 382-release
-coverage path.
+The runtime workflow runs weekly, on manual dispatch and on changes to the
+pilot. It resolves the three Git projects in `runtime_projects.toml` through
+`karva-benchmark list-compatibility-projects` and prepares them with the
+benchmark runner.
+
+`runtime_releases.csv` selects four additional releases whose suites matched
+in the December survey. Each version and source digest must agree with
+`projects.csv`. Before adding a release, review its tests and wheel, confirm
+that the suite needs only flat test modules at the archive root or under
+`tests/`, and check that it runs offline with the pinned pytest environment.
+Record the wheel digest alongside the reviewed source pin.
+
+The wrapper copies regular test modules into a fresh directory and installs
+only hash-checked wheels for these releases. It never builds the archives.
+Bubblewrap runs `compatibility.py` without network access, with a read-only
+checkout and virtual environment. The artifact contains each comparison
+payload and aggregate `runtime-corpus.json` and `runtime-corpus.md` reports.
+A difference or failed comparison fails the job after upload.
