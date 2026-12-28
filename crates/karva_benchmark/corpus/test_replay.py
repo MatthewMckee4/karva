@@ -164,3 +164,29 @@ def test_reviewed_requirements():
         assert pins
         for pin in pins:
             assert re.fullmatch(r"[a-zA-Z0-9._-]+==[a-zA-Z0-9._+-]+", pin)
+
+
+def test_missing_pytest_plugin_dependency():
+    """A plugin can fail to import a differently named dependency before collection."""
+    log = (
+        b"Traceback (most recent call last):\n"
+        b'ImportError: Error importing plugin "pytest_jupyter.jupyter_server": '
+        b"No module named 'pytest_jupyter'\n"
+    )
+    assert replay.runner_failure(log) == {
+        "verdict": "pytest blocked",
+        "missing_imports": ["pytest_jupyter"],
+        "reason": "Missing imports: pytest_jupyter",
+    }
+
+
+def test_runner_failure_preserves_unrelated_traceback():
+    """Do not attribute a later failure to earlier plugin output."""
+    log = (
+        b"ImportError: Error importing plugin \"example\": No module named 'example'\n"
+        b"ModuleNotFoundError: No module named 'karva'\n"
+    )
+    assert replay.runner_failure(log) == {
+        "verdict": "runner blocked",
+        "reason": log.decode(),
+    }
