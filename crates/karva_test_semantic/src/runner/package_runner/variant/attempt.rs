@@ -19,8 +19,8 @@ use crate::output_capture::PythonOutputCapture;
 use crate::runner::FixtureArguments;
 use crate::runner::package_runner::fixture::PreparedFixtures;
 use crate::runner::package_runner::outcome::{
-    OutcomeContext, PhaseDurations, apply_fail_slow_budget, attach_related_diagnostics,
-    classify_test_result, reject_non_none_return,
+    OutcomeContext, PhaseDurations, TestCallOutcome, apply_fail_slow_budget,
+    attach_related_diagnostics, classify_test_result, reject_non_none_return,
 };
 
 impl VariantRunner<'_, '_, '_, '_, '_> {
@@ -292,7 +292,15 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     }
                 };
                 (
-                    result.map(|value| reject_non_none_return(self.py, &value)),
+                    result.and_then(|value| {
+                        if self.input.test.is_unittest() && !value.bind(self.py).is_none() {
+                            if value.bind(self.py).is(true.into_pyobject(self.py)?) {
+                                return Ok(TestCallOutcome::ExpectedFailure);
+                            }
+                            return Err(PyErr::from_value(value.into_bound(self.py)));
+                        }
+                        Ok(reject_non_none_return(self.py, &value))
+                    }),
                     call_start.elapsed(),
                 )
             }

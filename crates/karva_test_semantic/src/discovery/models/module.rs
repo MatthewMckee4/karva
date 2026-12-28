@@ -1,5 +1,6 @@
 use camino::Utf8PathBuf;
 use karva_python_semantic::ModulePath;
+use pyo3::prelude::*;
 use ruff_source_file::{SourceFile, SourceFileBuilder};
 
 use crate::discovery::DiscoveredTestFunction;
@@ -13,6 +14,9 @@ use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
 pub struct DiscoveredModule {
     /// The module's path information including file path and module name.
     path: ModulePath,
+
+    /// Imported only for modules with selected unittest cases.
+    pub(crate) unittest_module: Option<Py<PyModule>>,
 
     /// Test functions discovered in this module.
     test_functions: Vec<DiscoveredTestFunction>,
@@ -35,6 +39,7 @@ impl DiscoveredModule {
         let source_file = SourceFileBuilder::new(path.path().as_str(), source_text).finish();
         Self {
             path,
+            unittest_module: None,
             test_functions: Vec::new(),
             fixtures: Vec::new(),
             rejected_fixtures: Vec::new(),

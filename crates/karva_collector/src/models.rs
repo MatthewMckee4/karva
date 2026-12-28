@@ -75,6 +75,9 @@ pub struct CollectedModule {
     /// Evidence retained before scheduling collection discards function bodies.
     uses_benchmark: bool,
 
+    /// Keep unittest class and module lifecycle in one worker.
+    pub has_unittest: bool,
+
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
 
@@ -112,6 +115,10 @@ impl CollectedModule {
             source_text,
             has_module_tags: has_module_tags(module_body),
             uses_benchmark: crate::uses_benchmark(module_body),
+            has_unittest: module_body.iter().any(|stmt| {
+                matches!(stmt, Stmt::FunctionDef(function)
+                if matches!(function.name.as_str(), "setUpModule" | "tearDownModule"))
+            }),
             module_body: Box::default(),
             test_function_defs: Vec::new(),
             test_function_selectors: None,

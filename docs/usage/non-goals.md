@@ -4,12 +4,6 @@ Karva does not plan to support the features below.
 Other pytest features may also be unsupported; absence from this list does
 not mean support is planned.
 
-## Class-Based Tests
-
-Karva does not implement `unittest.TestCase`. It runs
-[pytest-style test classes](writing-tests/tests.md#test-classes) with
-`setup_class`, `teardown_class`, `setup_method` and `teardown_method`.
-
 ## Pytest Plugin Compatibility
 
 Karva does not load pytest plugins or run pytest plugin hooks. Common plugin

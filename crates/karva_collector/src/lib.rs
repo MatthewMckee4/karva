@@ -260,6 +260,7 @@ fn collect_source_for_scheduling_with_imported_classes(
     }
     let classes = module_classes_with_imports(module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    let unittest = unittest_aliases(module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
     let imported_options = ClassMethodOptions {
@@ -268,6 +269,7 @@ fn collect_source_for_scheduling_with_imported_classes(
         bindings: &bindings,
         constants: &imported_constants,
         imported_sources: &imported_sources,
+        unittest: &unittest,
         scheduling_only: true,
     };
     collect_imported_test_classes(
@@ -290,6 +292,7 @@ fn collect_source_for_scheduling_with_imported_classes(
                     bindings: &bindings,
                     constants: &constants,
                     imported_sources: &imported_sources,
+                    unittest: &unittest,
                     scheduling_only: true,
                 },
             );
@@ -413,6 +416,7 @@ fn collect_source_from_body(
     let mut bindings = DecoratorBindings::default();
     let classes = module_classes_with_imports(&module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    let unittest = unittest_aliases(&module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
     let imported_options = ClassMethodOptions {
@@ -421,6 +425,7 @@ fn collect_source_from_body(
         bindings: &bindings,
         constants: &imported_constants,
         imported_sources: &imported_sources,
+        unittest: &unittest,
         scheduling_only: false,
     };
     collect_imported_test_classes(
@@ -443,6 +448,7 @@ fn collect_source_from_body(
                     bindings: &bindings,
                     constants: &constants,
                     imported_sources: &imported_sources,
+                    unittest: &unittest,
                     scheduling_only: false,
                 },
             );
@@ -486,10 +492,7 @@ fn collect_imported_test_classes(
     let local_classes = module_classes(module_body);
     let mut seen = HashSet::new();
     for (name, class, _) in imported_classes.iter().rev() {
-        if !name.starts_with("Test")
-            || local_classes.contains_key(name.as_str())
-            || !seen.insert(name.as_str())
-        {
+        if local_classes.contains_key(name.as_str()) || !seen.insert(name.as_str()) {
             continue;
         }
         collect_class_methods(module, class, classes, name, options);
@@ -532,9 +535,6 @@ fn imported_class_definitions(
         let Stmt::ClassDef(class) = statement else {
             continue;
         };
-        if !class.name.starts_with("Test") {
-            continue;
-        }
         for base in class.bases() {
             if let Expr::Name(name) = base {
                 base_names.insert(name.id.as_str());
@@ -624,7 +624,49 @@ fn imported_class_definitions(
     classes
 }
 
+/// Include re-exports such as `from tests.unittest import TestCase`.
+/// Discovery verifies candidates against the real Python class.
+fn unittest_aliases(body: &[Stmt]) -> HashSet<&str> {
+    body.iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::ImportFrom(import) => Some(&import.names),
+            _ => None,
+        })
+        .flatten()
+        .filter(|alias| is_case_name(alias.name.as_str()))
+        .map(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+        .collect()
+}
+
+fn is_case_name(name: &str) -> bool {
+    matches!(name, "TestCase" | "IsolatedAsyncioTestCase")
+}
+
+fn is_unittest_class<'a>(
+    class: &'a StmtClassDef,
+    classes: &HashMap<&str, &'a StmtClassDef>,
+    aliases: &HashSet<&str>,
+    visiting: &mut Vec<&'a str>,
+) -> bool {
+    if class.bases().is_empty() || visiting.contains(&class.name.as_str()) {
+        return false;
+    }
+    visiting.push(class.name.as_str());
+    class.bases().iter().any(|base| match base {
+        Expr::Name(name) => {
+            aliases.contains(name.id.as_str())
+                || is_case_name(name.id.as_str())
+                || classes
+                    .get(name.id.as_str())
+                    .is_some_and(|base| is_unittest_class(base, classes, aliases, visiting))
+        }
+        Expr::Attribute(attr) => is_case_name(attr.attr.as_str()),
+        _ => false,
+    })
+}
+
 struct ClassMethodOptions<'a> {
+    unittest: &'a HashSet<&'a str>,
     settings: &'a CollectionSettings<'a>,
     function_names: &'a HashSet<&'a str>,
     bindings: &'a DecoratorBindings,
@@ -633,7 +675,7 @@ struct ClassMethodOptions<'a> {
     scheduling_only: bool,
 }
 
-/// Collect test methods from a pytest-style `Test*` class, including methods inherited from
+/// Collect pytest and unittest methods, including methods inherited from
 /// classes declared in the same module. The child declaration wins when it overrides a method.
 fn collect_class_methods(
     module: &mut CollectedModule,
@@ -642,7 +684,8 @@ fn collect_class_methods(
     class_name: &str,
     options: &ClassMethodOptions<'_>,
 ) {
-    if !class_name.starts_with("Test")
+    let unittest = is_unittest_class(class, classes, options.unittest, &mut Vec::new());
+    if (!unittest && !class_name.starts_with("Test"))
         || class.body.iter().any(|statement| {
             matches!(statement, Stmt::Assign(assign)
                 if assign.targets.iter().any(|target| matches!(target, Expr::Name(name) if name.id == "__test__"))
@@ -663,9 +706,12 @@ fn collect_class_methods(
     collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
     for (owner, function) in methods {
         let selector = format!("{class_name}::{}", function.name);
-        if !function
-            .name
-            .starts_with(options.settings.test_function_prefix)
+        let prefix = if unittest {
+            "test"
+        } else {
+            options.settings.test_function_prefix
+        };
+        if !function.name.starts_with(prefix)
             || (!options.function_names.is_empty()
                 && !options.function_names.contains(class_name)
                 && !options.function_names.contains(selector.as_str()))
@@ -689,6 +735,7 @@ fn collect_class_methods(
             function.body = Vec::new();
         }
         if let Some(index) = selection.add_to(module, function) {
+            module.has_unittest |= unittest;
             module.set_test_function_selector(index, selector);
             if let Some(source) = options.imported_sources.get(owner) {
                 module.set_test_function_source(index, (*source).clone());

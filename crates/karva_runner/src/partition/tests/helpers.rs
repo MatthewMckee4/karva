@@ -79,6 +79,7 @@ pub(super) fn test_info_with_duration(
     TestInfo {
         identity: Arc::new(TestIdentity {
             benchmark: false,
+            keep_module: false,
             module_name: Arc::from("test_module"),
             selector: function_root.into(),
             function_root: Arc::from(function_root),
