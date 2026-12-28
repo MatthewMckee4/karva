@@ -40,6 +40,22 @@ impl CustomTag {
         Self { name, args, kwargs }
     }
 
+    /// Builds the read-only marker value exposed through ``request.node``.
+    pub(crate) fn marker_object(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let args = pyo3::types::PyTuple::new(
+            py,
+            self.args.iter().map(|value| value.clone_ref(py)),
+        )?;
+        let kwargs = pyo3::types::PyDict::new(py);
+        for (key, value) in &self.kwargs {
+            kwargs.set_item(key, value.bind(py))?;
+        }
+        py.import("karva._fixtures.request")?
+            .getattr("_Marker")?
+            .call1((self.name.as_str(), args, kwargs))
+            .map(Bound::unbind)
+    }
+
     /// Try to create a `CustomTag` from a pytest mark.
     pub(super) fn try_from_pytest_mark(py_mark: &Bound<'_, PyAny>) -> Option<Self> {
         let name = py_mark.getattr("name").ok()?.extract::<String>().ok()?;

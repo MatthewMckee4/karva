@@ -15,10 +15,13 @@ use std::rc::Rc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    node_name: String,
+    nodeid: String,
+    node_markers: Vec<Py<PyAny>>,
 }
 
 impl RequestContext {
-    pub(super) fn new(input: &VariantInput<'_>) -> Rc<Self> {
+    pub(super) fn new(py: Python<'_>, input: &VariantInput<'_>) -> PyResult<Rc<Self>> {
         let plan = &input.fixtures.plan;
         let test = input.test;
         let mut names = input.params.keys().cloned().collect::<Vec<_>>();
@@ -55,10 +58,35 @@ impl RequestContext {
         {
             names.push("request".to_owned());
         }
-        Rc::new(Self {
+        let selector = input.test.name().function_name();
+        let node_name = selector
+            .rsplit_once("::")
+            .map_or(selector, |(_, method)| method)
+            .to_owned();
+        let node_name = input.identity.id.as_ref().map_or(node_name.clone(), |id| {
+            format!("{node_name}[{id}]")
+        });
+        let nodeid = format!(
+            "{}::{selector}{}",
+            input.test.name().module_path().path(),
+            input
+                .identity
+                .id
+                .as_ref()
+                .map_or(String::new(), |id| format!("[{id}]"))
+        );
+        Ok(Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
-        })
+            node_name,
+            nodeid,
+            node_markers: input
+                .tags
+                .marker_objects(py)?
+                .into_iter()
+                .chain(input.test.markers(py)?)
+                .collect(),
+        }))
     }
 
     pub(super) fn request(
@@ -74,6 +102,13 @@ impl RequestContext {
                 context: Rc::clone(self),
                 owner,
                 scope,
+                node_name: self.node_name.clone(),
+                nodeid: self.nodeid.clone(),
+                node_markers: self
+                    .node_markers
+                    .iter()
+                    .map(|marker| marker.clone_ref(py))
+                    .collect(),
             },
         )?;
         let request = request_module(py)?
@@ -106,6 +141,9 @@ pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
+    node_name: String,
+    nodeid: String,
+    node_markers: Vec<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -125,6 +163,24 @@ impl FixtureRequestState {
     #[getter]
     fn fixturenames(&self) -> Vec<String> {
         self.context.names.borrow().clone()
+    }
+
+    #[getter]
+    fn node_name(&self) -> &str {
+        &self.node_name
+    }
+
+    #[getter]
+    fn nodeid(&self) -> &str {
+        &self.nodeid
+    }
+
+    #[getter]
+    fn node_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.node_markers
+            .iter()
+            .map(|marker| marker.clone_ref(py))
+            .collect()
     }
 }
 

@@ -339,7 +339,7 @@ impl<'a> TestVariantIterator<'a> {
         param_args: crate::extensions::tags::parametrize::ParametrizationArgs,
     ) -> TestVariant<'a> {
         let mut tags = self.runtime_tags.clone();
-        tags.extend(&param_args.tags);
+        tags.extend_case(&param_args.tags);
 
         TestVariant {
             fixture_error: self.fixture_error.clone(),

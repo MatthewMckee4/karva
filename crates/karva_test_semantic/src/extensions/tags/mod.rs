@@ -392,6 +392,8 @@ pub struct RuntimeTags {
     /// Local filters in application order; later rules have higher precedence.
     warning_filters: Vec<String>,
     names: Vec<String>,
+    /// Custom marker payloads, including marks attached to a parameter case.
+    markers: Vec<CustomTag>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -433,6 +435,7 @@ impl RuntimeTags {
                 Tag::Custom(custom) if custom.name() == "benchmark" => {
                     self.benchmarks.push(custom.clone());
                 }
+                Tag::Custom(custom) => self.markers.push(custom.clone()),
                 Tag::Timeout(timeout) if self.timeout.is_none() => self.timeout = Some(*timeout),
                 Tag::FailSlow(fail_slow) if self.fail_slow.is_none() => {
                     self.fail_slow = Some(*fail_slow);
@@ -451,6 +454,24 @@ impl RuntimeTags {
 
     pub(crate) fn tag_names(&self) -> Vec<&str> {
         self.names.iter().map(String::as_str).collect()
+    }
+
+    /// Converts custom markers to read-only values in closest-marker order.
+    pub(crate) fn marker_objects(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        self.markers
+            .iter()
+            .map(|marker| marker.marker_object(py))
+            .collect()
+    }
+
+    /// Extends execution policy with markers attached to one parameter case.
+    /// Case markers are closer to the test node than function and module marks.
+    pub(crate) fn extend_case(&mut self, tags: &Tags) {
+        let marker_count = self.markers.len();
+        self.extend(tags);
+        let mut case_markers = self.markers.split_off(marker_count);
+        case_markers.extend(std::mem::take(&mut self.markers));
+        self.markers = case_markers;
     }
 
     pub(crate) fn expect_fail_tag(&self) -> Option<ExpectFailTag> {

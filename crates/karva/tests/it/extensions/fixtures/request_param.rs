@@ -34,6 +34,83 @@ fn fixture_params_expand_cases(#[values("karva", "pytest")] framework: &str) {
 }
 
 #[rstest]
+fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")] framework: &str) {
+    let marker = if framework == "pytest" {
+        "pytest.mark.case(\"method\", level=2)"
+    } else {
+        "karva.tags.case(\"method\", level=2)"
+    };
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node"
+                assert request.node.nodeid.endswith("::test_node")
+                marker = request.node.get_closest_marker("case")
+                assert marker.name == "case"
+                assert marker.args == ("method",)
+                assert marker.kwargs == {{"level": 2}}
+                assert request.node.get_closest_marker("missing") is None
+                return True
+
+            @{marker}
+            def test_node(inspect_node):
+                assert inspect_node
+        "#
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_parameter_identity_and_case_marker() {
+    let context = TestContext::with_file(
+        "test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node[one]"
+                marker = request.node.get_closest_marker("case")
+                assert marker.args == ("case",)
+                return True
+
+            @pytest.mark.parametrize(
+                "value",
+                [pytest.param(1, id="one", marks=pytest.mark.case("case"))],
+            )
+            def test_node(value, inspect_node):
+                assert value == 1
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(one)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
 fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framework: &str) {
     let source = format!(
         r"

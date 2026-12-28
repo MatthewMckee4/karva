@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use karva_python_semantic::QualifiedFunctionName;
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
+use pyo3::types::{PyList, PyModule};
 use ruff_python_ast::{Parameters, StmtFunctionDef};
 use ruff_source_file::SourceFile;
 use ruff_text_size::TextRange;
@@ -43,6 +43,9 @@ pub struct DiscoveredTestFunction {
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
+    /// Raw pytest markers in closest-node-first order for ``request.node``.
+    markers: Vec<Py<PyAny>>,
+
     /// Restrict execution to these parametrize case indices when `Some`,
     /// or run every case when `None`. Derived from test selectors when the user
     /// (or partitioner) requested a subset like `file::test[3]`.
@@ -65,6 +68,13 @@ impl DiscoveredTestFunction {
             method,
         } = binding;
         let name = QualifiedFunctionName::new(selector, module.module_path().clone());
+
+        let mut markers = Vec::new();
+        collect_pytest_marks(&py_function, &mut markers);
+        if let Some(owner) = &method {
+            collect_pytest_marks(&owner.class.bind(py).as_any().clone().unbind(), &mut markers);
+        }
+        collect_pytest_marks(&py_module.clone().into_any().unbind(), &mut markers);
 
         let mut tags = Tags::from_py_any(py, &py_function, Some(&stmt_function_def))?;
         tags.inherit(module_tags);
@@ -92,6 +102,7 @@ impl DiscoveredTestFunction {
             py_function,
             method,
             tags,
+            markers,
             case_filter,
         })
     }
@@ -119,6 +130,7 @@ impl DiscoveredTestFunction {
             py_function,
             method: None,
             tags,
+            markers: Vec::new(),
             case_filter: None,
         })
     }
@@ -186,4 +198,27 @@ impl DiscoveredTestFunction {
     pub(crate) fn source_file(&self) -> &SourceFile {
         self.definition.source_file()
     }
+
+    /// Returns markers attached to this test, nearest node first.
+    pub(crate) fn markers<'py>(&self, py: Python<'py>) -> PyResult<Vec<Py<PyAny>>> {
+        Ok(self
+            .markers
+            .iter()
+            .map(|marker| marker.clone_ref(py))
+            .collect())
+    }
+}
+
+fn collect_pytest_marks(value: &Py<PyAny>, markers: &mut Vec<Py<PyAny>>) {
+    Python::attach(|py| {
+        let value = value.bind(py);
+        let Ok(marks) = value.getattr("pytestmark") else {
+            return;
+        };
+        if let Ok(list) = marks.cast::<PyList>() {
+            markers.extend(list.iter().map(Bound::unbind));
+        } else {
+            markers.push(marks.unbind());
+        }
+    });
 }
