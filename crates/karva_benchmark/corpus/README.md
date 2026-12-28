@@ -39,11 +39,17 @@ summary and a JSON artifact with the finding codes and full diagnostics.
 ## Trusted runtime pilot
 
 Runtime comparisons use only the three repositories in
-`runtime_projects.toml`. Their revisions and test paths are pinned, and each
-checkout must already have its dependencies and Karva wheel installed. The
+`runtime_projects.toml`. Their names are resolved through
+`karva-benchmark list-compatibility-projects`, so the existing benchmark
+configuration remains the single source of truth for revisions and test paths;
+the pilot does not duplicate those pins. Each checkout must already have its
+dependencies and Karva wheel installed. The
 `scripts/run_runtime_corpus.py` wrapper refuses to run without an executable
 network sandbox supplied by the caller, verifies every checkout revision, and
 executes the existing `compatibility.py` comparison inside that sandbox. It
 writes one JSON payload per suite plus `runtime-corpus.json` and
 `runtime-corpus.md`; the compatibility payload is retained unchanged so case
-identities and diagnostics remain comparable with the benchmark workflow.
+identities and diagnostics remain comparable with the benchmark workflow. The
+GitHub Actions pilot is manual-only until a separate, vetted beyond-14 runtime
+set is available; the scheduled static survey remains the broad 382-release
+coverage path.

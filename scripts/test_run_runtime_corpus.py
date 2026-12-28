@@ -29,8 +29,31 @@ def test_load_projects_rejects_empty_manifest(tmp_path: Path):
     """Do not permit a scheduled run with no explicit trusted suites."""
     manifest = tmp_path / "empty.toml"
     manifest.write_text("# no projects\n")
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text("[]\n")
     with pytest.raises(ValueError, match="contains no projects"):
-        load_projects(manifest)
+        load_projects(manifest, inventory)
+
+
+def test_load_projects_uses_authoritative_inventory(tmp_path: Path):
+    """Resolve selection names without duplicating benchmark revision pins."""
+    manifest = tmp_path / "selected.toml"
+    manifest.write_text('[[project]]\nname = "demo"\n')
+    inventory = tmp_path / "inventory.json"
+    inventory.write_text(
+        json.dumps(
+            [
+                {
+                    "name": "demo",
+                    "repository": "https://example.invalid/demo",
+                    "revision": "a" * 40,
+                    "paths": ["tests"],
+                    "fixtures": "default",
+                }
+            ]
+        )
+    )
+    assert load_projects(inventory_path=inventory, path=manifest) == [project()]
 
 
 def test_run_project_requires_pinned_revision(tmp_path: Path):
@@ -68,7 +91,10 @@ def test_run_project_preserves_existing_comparison_payload(tmp_path: Path):
     }
     report_path = output / "demo.json"
 
-    def run(command, **_kwargs):
+    captured = {}
+
+    def run(command, **kwargs):
+        captured.update(kwargs)
         if command[:3] == ["git", "-C", str(checkout)]:
             return type(
                 "Result",
@@ -83,6 +109,7 @@ def test_run_project_preserves_existing_comparison_payload(tmp_path: Path):
     assert report["status"] == "matched"
     assert report["report"] == payload
     assert report["sandbox"] == str(sandbox)
+    assert captured["env"]["PATH"].startswith(str(checkout / ".venv/bin"))
     assert COMPATIBILITY_SCRIPT.is_file()
 
 

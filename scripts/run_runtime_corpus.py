@@ -47,12 +47,23 @@ COMPATIBILITY_SCRIPT = (
 )
 
 
-def load_projects(path: Path) -> list[RuntimeProject]:
-    """Load and validate the immutable trusted-project manifest."""
+def load_projects(path: Path, inventory_path: Path) -> list[RuntimeProject]:
+    """Resolve trusted project names against the benchmark CLI inventory."""
     with path.open("rb") as stream:
         raw = tomllib.load(stream)
+    selected = [entry["name"] for entry in raw.get("project", [])]
+    if not selected:
+        raise ValueError(f"manifest contains no projects: {path}")
+    inventory = json.loads(inventory_path.read_text())
+    by_name = {entry["name"]: entry for entry in inventory}
+    unknown = set(selected) - by_name.keys()
+    if unknown:
+        raise ValueError(
+            f"projects missing from benchmark inventory: {sorted(unknown)}"
+        )
     projects: list[RuntimeProject] = []
-    for entry in raw.get("project", []):
+    for name in selected:
+        entry = by_name[name]
         project = RuntimeProject(
             name=entry["name"],
             repository=entry["repository"],
@@ -65,8 +76,6 @@ def load_projects(path: Path) -> list[RuntimeProject]:
         if not project["paths"]:
             raise ValueError(f"empty test selection for {project['name']}")
         projects.append(project)
-    if not projects:
-        raise ValueError(f"manifest contains no projects: {path}")
     return projects
 
 
@@ -142,13 +151,15 @@ def run_project(
         project["fixtures"],
         *project["paths"],
     ]
+    environment = clean_environment()
+    environment["PATH"] = f"{python.parent}{os.pathsep}{environment['PATH']}"
     result = subprocess.run(
         command,
         cwd=checkout,
         capture_output=True,
         text=True,
         input=COMPATIBILITY_SCRIPT.read_text(),
-        env=clean_environment(),
+        env=environment,
         check=False,
     )
     report: dict[str, object] = {}
@@ -208,6 +219,7 @@ def main() -> None:
         type=Path,
         default=Path("crates/karva_benchmark/corpus/runtime_projects.toml"),
     )
+    parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--sandbox", type=Path, required=True)
     parser.add_argument("--project", action="append", dest="selected")
     args = parser.parse_args()
@@ -216,7 +228,7 @@ def main() -> None:
     if not COMPATIBILITY_SCRIPT.is_file():
         parser.error(f"compatibility script is missing: {COMPATIBILITY_SCRIPT}")
 
-    projects = load_projects(args.manifest)
+    projects = load_projects(args.manifest, args.inventory)
     if args.selected:
         projects = [project for project in projects if project["name"] in args.selected]
         unknown = set(args.selected) - {project["name"] for project in projects}

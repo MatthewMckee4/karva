@@ -1,24 +1,11 @@
-# Curated, trusted runtime pilot. These repositories are pinned and must be
-# prepared before the sandboxed runner is invoked; this manifest never fetches
-# or executes a repository by itself.
+# Curated, trusted runtime pilot. Pin metadata comes from the benchmark CLI's
+# authoritative inventory; this file only selects suites from that inventory.
 
 [[project]]
 name = "h11"
-repository = "https://github.com/python-hyper/h11"
-revision = "62c5068c971579d61fa1b55373390e12f25fd856"
-paths = ["h11/tests"]
-fixtures = "default"
 
 [[project]]
 name = "markupsafe"
-repository = "https://github.com/pallets/markupsafe"
-revision = "b2e4d9c7687be25695fffbe93a37622302b24fb1"
-paths = ["tests"]
-fixtures = "import"
 
 [[project]]
 name = "blinker"
-repository = "https://github.com/pallets-eco/blinker"
-revision = "c3364059663df1ddce32799d6b1922af89a345f6"
-paths = ["tests"]
-fixtures = "default"

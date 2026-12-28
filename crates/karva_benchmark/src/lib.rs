@@ -94,6 +94,14 @@ pub struct BenchmarkProject {
 }
 
 impl BenchmarkProject {
+    /// Pinned Git repository used to prepare this workload.
+    pub const fn repository(&self) -> Option<&'static str> {
+        match self.source {
+            BenchmarkSource::Git { repository, .. } => Some(repository),
+            BenchmarkSource::Generated(_) => None,
+        }
+    }
+
     /// Pinned Git revision for comparisons with an external test runner.
     pub const fn revision(&self) -> Option<&'static str> {
         match self.source {
@@ -120,6 +128,16 @@ impl BenchmarkProject {
             BenchmarkSource::Generated(workload) => workload.expected_results(),
             BenchmarkSource::Git { .. } => None,
         }
+    }
+
+    /// Test paths passed to the external compatibility comparison.
+    pub const fn test_paths(&self) -> &'static [&'static str] {
+        self.paths
+    }
+
+    /// Whether compatibility discovery imports fixture modules.
+    pub const fn imports_fixtures(&self) -> bool {
+        self.try_import_fixtures
     }
 }
 

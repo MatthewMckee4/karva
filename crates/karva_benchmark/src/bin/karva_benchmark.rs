@@ -60,7 +60,15 @@ enum Commands {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Prepare one pinned compatibility checkout without executing its tests.
+    PrepareCompatibility {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        wheel: PathBuf,
+    },
     ListProjects,
+    ListCompatibilityProjects,
     MergeReports(MergeReportsArgs),
 }
 
@@ -257,7 +265,11 @@ fn main() -> Result<()> {
             wheel,
             output,
         } => compatibility(&project, &wheel, &output),
+        Commands::PrepareCompatibility { project, wheel } => {
+            prepare_compatibility(&project, &wheel)
+        }
         Commands::ListProjects => list_projects(),
+        Commands::ListCompatibilityProjects => list_compatibility_projects(),
         Commands::MergeReports(args) => merge_reports(args),
     }
 }
@@ -317,6 +329,20 @@ fn compatibility(project: &str, wheel: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
+fn prepare_compatibility(project: &str, wheel: &Path) -> Result<()> {
+    let config = karva_benchmark::find_benchmark_project(project)
+        .context("Unknown compatibility project")?;
+    anyhow::ensure!(
+        config.revision().is_some(),
+        "Compatibility requires a pinned Git project"
+    );
+    let wheel = utf8_path(wheel.canonicalize()?)?;
+    let project = karva_benchmark::prepare_benchmark_project_environment(config)?;
+    karva_benchmark::install_compatibility_tools(config, project.cwd(), &wheel)?;
+    println!("{}", project.cwd());
+    Ok(())
+}
+
 fn list_projects() -> Result<()> {
     let mut matrix = Matrix {
         include: BENCHMARK_PROJECTS
@@ -345,6 +371,25 @@ fn list_projects() -> Result<()> {
     serde_json::to_writer(io::stdout(), &matrix).context("Failed to write benchmark matrix")?;
     println!();
 
+    Ok(())
+}
+
+fn list_compatibility_projects() -> Result<()> {
+    let projects = BENCHMARK_PROJECTS
+        .iter()
+        .filter_map(|project| {
+            Some(serde_json::json!({
+                "name": project.name,
+                "repository": project.repository()?,
+                "revision": project.revision()?,
+                "paths": project.test_paths(),
+                "fixtures": if project.imports_fixtures() { "import" } else { "default" },
+            }))
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_writer(io::stdout(), &projects)
+        .context("Failed to write compatibility project inventory")?;
+    println!();
     Ok(())
 }
 
