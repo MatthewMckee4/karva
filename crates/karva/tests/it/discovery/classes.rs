@@ -418,6 +418,99 @@ class TestStaticFixture:
 }
 
 #[test]
+fn classmethod_class_fixtures_bind_the_class_in_both_decorator_orders() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.fixture(scope="class")
+def dep():
+    return "dependency"
+
+class TestFixtureFirst:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def owner(cls):
+        return cls.__name__
+
+    def test_owner(self, owner):
+        assert owner == "TestFixtureFirst"
+
+class TestClassmethodFirst:
+    @classmethod
+    @pytest.fixture(scope="class")
+    def owner(klass, dep):
+        return klass.__name__ + ":" + dep
+
+    def test_owner(self, owner):
+        assert owner == "TestClassmethodFirst:dependency"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestFixtureFirst::test_owner(owner='TestFixtureFirst')
+            PASS [TIME] test_classes::TestClassmethodFirst::test_owner(owner='TestClassmethodFirst:depe...')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn classmethod_class_fixture_failures_report_the_fixture_diagnostic() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestFailure:
+    @pytest.fixture(scope="class")
+    @classmethod
+    def owner(cls):
+        raise RuntimeError("class fixture failed")
+
+    def test_owner(self, owner):
+        assert False
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestFailure::test_owner
+
+    failures:
+
+    test_classes::TestFailure::test_owner (requires fixture `owner`):
+
+    error[fixture-failure]: Fixture `owner` failed
+     --> test_classes.py:7:9
+      |
+    7 |     def owner(cls):
+      |         ^^^^^
+    info: Fixture failed here
+     --> test_classes.py:8:9
+      |
+    8 |         raise RuntimeError("class fixture failed")
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: class fixture failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
 fn module_autouse_runs_before_class_autouse() {
     let context = TestContext::with_file(
         "test_classes.py",

@@ -692,7 +692,12 @@ impl FixtureRuntime {
                 arguments.push(("request", value));
             }
             let method_instance = if fixture.is_method {
-                if scope == FixtureScope::Function {
+                if fixture.method_instance.is_none() {
+                    fixture
+                        .method_class
+                        .as_ref()
+                        .map(|class| class.clone_ref(py))
+                } else if scope == FixtureScope::Function {
                     inputs.test_instance.map(|instance| instance.clone_ref(py))
                 } else {
                     let Some(class) = fixture.method_class.as_ref() else {

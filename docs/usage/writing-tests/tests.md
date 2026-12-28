@@ -41,6 +41,8 @@ a test class receive the same instance as the test method. Broader fixtures
 share a separate instance of the concrete class. Use `scope="class"` to
 share a fixture across methods. `setup_class` runs before class fixtures and
 `teardown_class` runs after their cleanup. Custom constructors are unsupported.
+Class fixtures decorated with `@classmethod` receive the concrete test class.
+You can put `@classmethod` above or below `@pytest.fixture`.
 
 ### Method setup and teardown
 
