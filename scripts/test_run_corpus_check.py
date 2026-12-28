@@ -1,6 +1,7 @@
 """Tests for the static corpus report runner."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -47,9 +48,7 @@ def test_check_project_marks_nonzero_without_diagnostics_as_failure(tmp_path: Pa
     with patch("run_corpus_check.subprocess.run", return_value=completed):
         result = check_project(binary, project)
     assert result["status"] == "failure"
-    assert result["failure_reason"] == (
-        "checker exited with code 2 without diagnostics"
-    )
+    assert result["failure_reason"] == ("checker exited 2 after 0 findings")
 
 
 def test_check_project_marks_invocation_errors_as_failure(tmp_path: Path):
@@ -106,13 +105,13 @@ def test_render_markdown_lists_checker_failures():
                 "exit_code": 2,
                 "finding_count": 0,
                 "finding_codes": {},
-                "failure_reason": "checker exited with code 2 without diagnostics",
+                "failure_reason": "checker exited 2 after 0 findings",
                 "output": "",
             }
         ]
     )
     assert "**0** had findings and **1** failed to check." in report
-    assert "| `broken` | 2 | checker exited with code 2 without diagnostics |" in report
+    assert "| `broken` | 2 | checker exited 2 after 0 findings |" in report
 
 
 def test_main_writes_reports_before_failing_on_checker_failure(tmp_path: Path):
@@ -129,7 +128,7 @@ def test_main_writes_reports_before_failing_on_checker_failure(tmp_path: Path):
         "exit_code": 2,
         "finding_count": 0,
         "finding_codes": {},
-        "failure_reason": "checker exited with code 2 without diagnostics",
+        "failure_reason": "checker exited 2 after 0 findings",
         "output": "",
     }
     with (
@@ -152,3 +151,12 @@ def test_main_writes_reports_before_failing_on_checker_failure(tmp_path: Path):
     assert exit_info.value.code == 1
     assert json.loads(output_json.read_text()) == [failure]
     assert "**1** failed to check." in output_markdown.read_text()
+
+
+def test_partial_output_does_not_hide_a_checker_crash(tmp_path: Path):
+    """An interrupted run can still have printed warnings."""
+    process = subprocess.CompletedProcess([], -9, "warning[pytest-hook]: hook", "")
+    with patch("run_corpus_check.subprocess.run", return_value=process):
+        result = check_project(tmp_path / "karva", tmp_path)
+    assert result["status"] == "failure"
+    assert result["finding_count"] == 1

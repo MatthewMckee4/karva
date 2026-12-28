@@ -56,12 +56,12 @@ def check_project(binary: Path, project: Path) -> ProjectResult:
     finding_count = sum(finding_codes.values())
     status: Status = "clean"
     failure_reason = ""
-    if finding_count:
+    if result.returncode == 1 and finding_count:
         status = "findings"
-    elif result.returncode != 0:
+    elif result.returncode != 0 or finding_count:
         status = "failure"
         failure_reason = (
-            f"checker exited with code {result.returncode} without diagnostics"
+            f"checker exited {result.returncode} after {finding_count} findings"
         )
     return {
         "project": project.name,
