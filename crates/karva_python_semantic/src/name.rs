@@ -106,6 +106,24 @@ impl TestCacheKey {
         case.split_once(':')?.0.parse().ok()
     }
 
+    /// Splits the key into its function name and case.
+    ///
+    /// A case number too large for `usize` stays part of the name, so that no
+    /// two keys split the same way.
+    pub(crate) fn parts(&self) -> (&str, Option<ParameterCase>) {
+        self.case_suffix()
+            .and_then(|(function, case)| {
+                let case = match case.split_once(':') {
+                    Some((group, index)) => {
+                        ParameterCase::Fixture([group.parse().ok()?, index.parse().ok()?])
+                    }
+                    None => ParameterCase::Index(case.parse().ok()?),
+                };
+                Some((function, Some(case)))
+            })
+            .unwrap_or((&self.0, None))
+    }
+
     fn case_suffix(&self) -> Option<(&str, &str)> {
         let (function, suffix) = self.0.rsplit_once('[')?;
         let case = suffix.strip_suffix(']')?;

@@ -1400,11 +1400,14 @@ version = "0.0.0"
 dependencies = [
  "camino",
  "indoc",
+ "insta",
  "pyo3",
+ "rstest",
  "ruff_python_ast",
  "ruff_python_parser",
  "ruff_text_size",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
