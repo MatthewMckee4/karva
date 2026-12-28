@@ -26,6 +26,9 @@ use karva_coverage::data::{BranchArc, BranchContextEntry, WorkerFile};
 /// Context used for execution outside a concrete test lifecycle.
 const SESSION_CONTEXT: &str = "session";
 
+/// Number of tool identifiers `sys.monitoring` offers to Python code.
+const MONITORING_TOOL_IDS: u8 = 6;
+
 /// Internal context replaced once first-attempt fixture setup reveals the full test identity.
 const PENDING_SETUP_CONTEXT: &str = "\0karva-pending-setup";
 
@@ -345,9 +348,9 @@ struct TracerState {
     recorded_lines: HashSet<(usize, u32)>,
     /// Code objects with lines disabled until the next test context.
     disabled_codes: HashSet<usize>,
-    /// Lines whose next event Python would not have reported, per code object.
-    /// See [`LocalLineEvents::first_event_is_spurious`].
-    spurious_lines: HashMap<usize, u32>,
+    /// Bytecode offset and line where code objects started for the first time,
+    /// until their first line event. See [`LocalLineEvents::hides_first_line`].
+    starts: HashMap<usize, (u32, u32)>,
     /// Memoized result of [`compute_tracked_path`] per filename string.
     track_cache: HashMap<String, Option<TrackedPath>>,
     /// Memoized result of [`compute_tracked_path`] per live Python code object.
@@ -373,30 +376,54 @@ impl TracerState {
 /// Global events can only be re-armed all at once, for every code object and
 /// every monitoring tool. Local events can be re-armed for one code object.
 struct LocalLineEvents {
-    set_local_events: Py<PyAny>,
+    /// Cached `sys.monitoring`, so callbacks never re-enter the import system.
+    monitoring: Py<PyAny>,
+
     tool_id: u8,
     line_event: u32,
+    start_event: u32,
 
-    /// Whether starting a code object hides events on its first line.
+    /// Whether Python hides line events on the line where a function starts.
     ///
-    /// Python 3.13 and later never report a line that starts on the same line
-    /// as the function itself, as in `def f(): return 1`, unless `PY_START` is
-    /// active. Our own `PY_START` event would expose the first call only and
-    /// attribute the line to whichever test ran it first.
-    first_event_is_spurious: bool,
+    /// Python 3.13 and later never report the body of `def f(): return 1`
+    /// unless a tool receives `PY_START` for that call. Our own `PY_START` event
+    /// would expose the first call only and attribute the line to whichever
+    /// test ran it first, so that line is ignored unless another tool, profiler,
+    /// or debugger would have exposed it too.
+    hides_first_line: bool,
 }
 
 impl LocalLineEvents {
     fn enable(&self, py: Python<'_>, code: &Py<PyAny>) -> PyResult<()> {
-        self.set_local_events
-            .call1(py, (self.tool_id, code, self.line_event))?;
+        self.monitoring.call_method1(
+            py,
+            "set_local_events",
+            (self.tool_id, code, self.line_event),
+        )?;
         Ok(())
+    }
+
+    /// Whether another `sys.monitoring` tool receives `PY_START` for `code`.
+    fn start_is_shared(&self, code: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let monitoring = self.monitoring.bind(code.py());
+        for tool_id in (0..MONITORING_TOOL_IDS).filter(|id| *id != self.tool_id) {
+            let global: u32 = monitoring
+                .call_method1("get_events", (tool_id,))?
+                .extract()?;
+            let local: u32 = monitoring
+                .call_method1("get_local_events", (tool_id, code))?
+                .extract()?;
+            if (global | local) & self.start_event != 0 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Re-enables lines of `code` that returned `sys.monitoring.DISABLE`.
     fn rearm(&self, py: Python<'_>, code: &Py<PyAny>) -> PyResult<()> {
-        self.set_local_events
-            .call1(py, (self.tool_id, code, 0u32))?;
+        self.monitoring
+            .call_method1(py, "set_local_events", (self.tool_id, code, 0u32))?;
         self.enable(py, code)
     }
 }
@@ -463,11 +490,12 @@ impl CoverageTracer {
         if let Some(info) = self.tracked_code_info(code)?
             && let Some(local_lines) = self.local_lines.get()
         {
-            if local_lines.first_event_is_spurious
+            if local_lines.hides_first_line
                 && let Some(line) = line_for_offset(&info.line_ranges, offset)
+                && !local_lines.start_is_shared(code)?
                 && let Ok(mut state) = self.state.lock()
             {
-                state.spurious_lines.insert(code.as_ptr() as usize, line);
+                state.starts.insert(code.as_ptr() as usize, (offset, line));
             }
             local_lines.enable(py, code.as_unbound())?;
         }
@@ -491,6 +519,9 @@ impl CoverageTracer {
         let Some(info) = self.tracked_code_info(code)? else {
             return Ok(self.disable_event(py));
         };
+        if self.uses_local_lines() && self.is_hidden_first_line(code, lineno)? {
+            return Ok(None);
+        }
         let disable =
             self.record_monitoring_line(code.as_ptr() as usize, info.path, info.first_line, lineno);
 
@@ -627,6 +658,25 @@ impl CoverageTracer {
         self.test_contexts && !self.branches
     }
 
+    /// Whether only our own `PY_START` event exposed this line event.
+    ///
+    /// `sys.settrace` and `sys.setprofile` use tools that cannot be queried, but
+    /// they keep the start instruction instrumented after we stopped listening.
+    fn is_hidden_first_line(&self, code: &Bound<'_, PyAny>, lineno: u32) -> PyResult<bool> {
+        let start = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut state| state.starts.remove(&(code.as_ptr() as usize)));
+        let Some((offset, _)) = start.filter(|(_, line)| *line == lineno) else {
+            return Ok(false);
+        };
+        let current: Vec<u8> = code.getattr("_co_code_adaptive")?.extract()?;
+        let original: Vec<u8> = code.getattr("co_code")?.extract()?;
+        let offset = offset as usize;
+        Ok(current.get(offset) == original.get(offset))
+    }
+
     /// Returns the sentinel that stops this event at its current code location.
     fn disable_event(&self, py: Python<'_>) -> Option<Py<PyAny>> {
         self.monitoring_disable
@@ -750,9 +800,6 @@ impl CoverageTracer {
         lineno: u32,
     ) -> bool {
         if let Ok(mut state) = self.state.lock() {
-            if state.spurious_lines.remove(&code_id) == Some(lineno) {
-                return false;
-            }
             if self.uses_local_lines() && !state.recorded_lines.insert((code_id, lineno)) {
                 state.disabled_codes.insert(code_id);
                 return true;
@@ -1112,7 +1159,7 @@ fn install_monitoring(py: Python<'_>, tracer: &Py<CoverageTracer>) -> PyResult<(
     let line_event_value: u32 = line_event.extract()?;
     let disable = mon.getattr("DISABLE")?.unbind();
 
-    let tool_id = (0u8..6u8)
+    let tool_id = (0..MONITORING_TOOL_IDS)
         .find(|id| mon.call_method1("use_tool_id", (*id, "karva")).is_ok())
         .ok_or_else(|| {
             pyo3::exceptions::PyRuntimeError::new_err(
@@ -1134,10 +1181,11 @@ fn install_monitoring(py: Python<'_>, tracer: &Py<CoverageTracer>) -> PyResult<(
                 .borrow()
                 .local_lines
                 .set(LocalLineEvents {
-                    set_local_events: mon.getattr("set_local_events")?.unbind(),
+                    monitoring: mon.clone().unbind(),
                     tool_id,
                     line_event: line_event_value,
-                    first_event_is_spurious: py_version_at_least(py, 3, 13)?,
+                    start_event: event_mask,
+                    hides_first_line: py_version_at_least(py, 3, 13)?,
                 })
                 .map_err(|_| {
                     pyo3::exceptions::PyRuntimeError::new_err(

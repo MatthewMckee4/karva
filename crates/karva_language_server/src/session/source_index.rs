@@ -248,6 +248,7 @@ impl PreparedSourceIndex {
             test_function_prefix: &settings.test_function_prefix,
             respect_ignore_files,
             collect_fixtures: true,
+            collect_imported_tests: false,
             collect_doctests: false,
         };
         let mut parsed = cache

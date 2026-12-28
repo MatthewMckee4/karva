@@ -1,6 +1,7 @@
 use indoc::indoc;
 use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
+use rstest::rstest;
 use serde_json::Value;
 
 use crate::common::TestContext;
@@ -349,7 +350,11 @@ def test_blocked(nested, value):
         .as_array()
         .expect("tests should be an array");
     assert_eq!(tests.len(), 2);
-    for test in tests {
+    for (index, test) in tests.iter().enumerate() {
+        assert_eq!(
+            test["parameter_indices"],
+            serde_json::json!({"value":index})
+        );
         let expected = serde_json::json!([{
             "fixture": "nested",
             "usage": "required",
@@ -408,7 +413,15 @@ def test_blocked(nested, value):
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("record should be valid JSON"))
         .collect::<Vec<_>>();
-    for test in records.iter().filter(|record| record["type"] == "test") {
+    for (index, test) in records
+        .iter()
+        .filter(|record| record["type"] == "test")
+        .enumerate()
+    {
+        assert_eq!(
+            test["parameter_indices"],
+            serde_json::json!({"value":index})
+        );
         assert_eq!(
             test["fixture_failures"][0]["dependency_chain"],
             serde_json::json!(["nested", "root"]),
@@ -1012,4 +1025,55 @@ def test_expected():
         .expect("read last-failed cache"),
         serde_json::json!([]),
     );
+}
+
+#[rstest]
+fn reports_parameter_indices(#[values("1", "2")] workers: &str) {
+    let context = TestContext::with_file(
+        "test_indices.py",
+        r#"
+import pytest
+
+@pytest.fixture(params=[None, None], ids=["left", "right"])
+def client(request):
+    return request.param
+
+@pytest.fixture
+def resource(request):
+    return request.param
+
+class TestCases:
+    @pytest.mark.parametrize("resource", [0, 0], indirect=True)
+    @pytest.mark.parametrize("x,y", [(1, 2), (1, 2)], ids=["a", "b"])
+    def test_duplicate(self, client, resource, x, y):
+        assert (client, resource, x, y) == (None, 0, 1, 2)
+"#,
+    );
+    assert_cmd_snapshot!(context.command().args(["-n", workers, "--status-level=none", "--result-output=results.json"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 8 tests run: 8 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    let report: Value =
+        serde_json::from_str(&context.read_file("results.json")).expect("valid report");
+    let mut positions = report["tests"]
+        .as_array()
+        .expect("tests")
+        .iter()
+        .map(|case| {
+            let indices = &case["parameter_indices"];
+            assert_eq!(indices["x"], indices["y"]);
+            (
+                indices["client"].as_u64().expect("client"),
+                indices["resource"].as_u64().expect("resource"),
+                indices["x"].as_u64().expect("x"),
+            )
+        })
+        .collect::<Vec<_>>();
+    positions.sort_unstable();
+    assert_snapshot!(format!("{positions:?}"), @"[(0, 0, 0), (0, 0, 1), (0, 1, 0), (0, 1, 1), (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1)]");
 }

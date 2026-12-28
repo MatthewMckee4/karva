@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, HashMap};
 use camino::Utf8PathBuf;
 use karva_python_semantic::ModulePath;
 use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_source_file::SourceFile;
 use ruff_text_size::{TextRange, TextSize};
 
 use crate::parametrize::has_module_tags;
-use crate::static_results::StaticResults;
+use crate::static_results::{NameEvidence, StaticResults};
 
 /// The Python object whose docstring defines a doctest case.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,14 +33,20 @@ pub struct CollectedDoctest {
 }
 
 /// Sparse metadata for class methods and explicitly selected parameter cases.
-/// Ordinary modules need neither table.
+/// Ordinary modules need no selector metadata.
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
     methods: BTreeMap<usize, String>,
+    sources: BTreeMap<usize, SourceFile>,
     cases: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Selectors {
+    /// Defining source for a method inherited from another module.
+    pub fn source(&self, index: usize) -> Option<&SourceFile> {
+        self.sources.get(&index)
+    }
+
     /// Class-qualified name, when the definition is a method.
     pub fn get(&self, index: usize) -> Option<&String> {
         self.methods.get(&index)
@@ -169,21 +176,35 @@ impl CollectedModule {
             .unwrap_or_else(|| function.name.to_string())
     }
 
-    /// Whether every test here reports one unnamed result per scheduled case,
-    /// however the module behaves on import.
+    /// What source establishes about the names of the tests this module reports,
+    /// ignoring the configuration modules it inherits fixtures from.
     ///
-    /// False for doctests, module tags, and any source that could skip the module,
-    /// rebind a test, name a parameter case, or expand one at runtime.
-    pub fn has_predictable_results(&self) -> bool {
-        !self.has_module_tags
-            && self.doctests.is_empty()
-            && self
-                .static_results
-                .as_ref()
-                .is_some_and(|results| !results.is_unpredictable())
+    /// Doctests, module tags, and any test without recorded evidence are unknown.
+    pub fn name_evidence(&self) -> NameEvidence {
+        match &self.static_results {
+            Some(results)
+                if !self.has_module_tags
+                    && self.doctests.is_empty()
+                    && self
+                        .test_function_defs
+                        .iter()
+                        .all(|function| results.has_test(function)) =>
+            {
+                results.evidence()
+            }
+            _ => NameEvidence::Unknown,
+        }
     }
 
-    /// Whether `function` always reports under its bare `module::function` name.
+    /// Top-level modules [`Self::name_evidence`] assumes come from outside the
+    /// project. A project file of the same name would invalidate it.
+    pub fn trusted_modules(&self) -> impl Iterator<Item = &str> {
+        self.static_results
+            .iter()
+            .flat_map(|results| results.trusted_modules())
+    }
+
+    /// Whether decorators leave `function` with its bare `module::function` name.
     pub fn has_exact_test_name(&self, function: &StmtFunctionDef) -> bool {
         !self.has_module_tags
             && self
@@ -208,6 +229,13 @@ impl CollectedModule {
                 .insert(function_def.range.start(), case_count);
         }
         self.test_function_defs.push(function_def);
+    }
+
+    pub(super) fn set_test_function_source(&mut self, index: usize, source: SourceFile) {
+        self.test_function_selectors
+            .get_or_insert_with(Default::default)
+            .sources
+            .insert(index, source);
     }
 
     pub(super) fn set_test_function_selector(&mut self, index: usize, selector: String) {
@@ -439,6 +467,13 @@ impl CollectedModule {
                 );
                 let incoming = selectors.as_ref().and_then(|s| s.cases.get(&source_index));
                 if let Some(index) = present {
+                    if let Some(source) = selectors
+                        .as_ref()
+                        .and_then(|s| s.source(source_index))
+                        .cloned()
+                    {
+                        self.set_test_function_source(index, source);
+                    }
                     if let Some(selectors) = self.test_function_selectors.as_mut() {
                         let cases = &mut selectors.cases;
                         if let Some(incoming) = incoming {
@@ -463,6 +498,13 @@ impl CollectedModule {
                         .get(&function.range.start())
                         .copied();
                     self.add_test_function_def(function, count);
+                    if let Some(source) = selectors
+                        .as_ref()
+                        .and_then(|s| s.source(source_index))
+                        .cloned()
+                    {
+                        self.set_test_function_source(self.test_function_defs.len() - 1, source);
+                    }
                     if let Some(selector) = selector {
                         let index = self.test_function_defs.len() - 1;
                         self.set_test_function_selector(index, selector.clone());

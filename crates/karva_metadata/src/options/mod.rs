@@ -437,6 +437,19 @@ pub struct TestOptions {
     )]
     pub test_function_prefix: Option<String>,
 
+    /// Collect test classes explicitly imported with `from module import TestClass`.
+    ///
+    /// Defaults to `false` so existing projects do not run imported classes twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = r"false",
+        value_type = "true | false",
+        example = r"
+            collect-imported-tests = true
+        "
+    )]
+    pub collect_imported_tests: Option<bool>,
+
     /// Reject custom tags that are absent from the project-wide `[tags]` registry.
     /// Built-in Karva tags and pytest marks remain available without registration.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -703,6 +716,8 @@ impl Combine for TestOptions {
         self.max_warnings.combine_with(other.max_warnings);
         self.test_function_prefix
             .combine_with(other.test_function_prefix);
+        self.collect_imported_tests
+            .combine_with(other.collect_imported_tests);
         self.strict_tags.combine_with(other.strict_tags);
         self.fail_fast.combine_with(other.fail_fast);
         self.max_fail.combine_with(other.max_fail);
@@ -743,6 +758,7 @@ impl TestOptions {
                 .test_function_prefix
                 .clone()
                 .unwrap_or_else(|| "test".to_string()),
+            collect_imported_tests: self.collect_imported_tests.unwrap_or_default(),
             strict_tags: self.strict_tags.unwrap_or_default(),
             max_fail,
             try_import_fixtures: self.try_import_fixtures.unwrap_or_default(),

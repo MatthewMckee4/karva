@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -164,6 +164,29 @@ fn test_files(root: &Utf8Path, tests: &BTreeSet<String>) -> Option<Vec<String>> 
         .collect()
 }
 
+/// Selects exactly `tests` by name.
+fn select(tests: &BTreeSet<String>) -> SubTestCommand {
+    SubTestCommand {
+        filter_expressions: tests
+            .iter()
+            .map(|test| super::filters::test_filter(test))
+            .collect(),
+        ..SubTestCommand::default()
+    }
+}
+
+/// Names every test that entered execution, including any stopped midway.
+fn executed_tests(output: &RunOutput) -> BTreeSet<String> {
+    output
+        .results
+        .test_cases
+        .iter()
+        .filter(|case| !case.outcome().is_skipped())
+        .map(|case| case.full_name().to_owned())
+        .chain(output.incomplete_tests.iter().cloned())
+        .collect()
+}
+
 fn classify(output: &RunOutput) -> Outcome {
     let diagnostics = output.results.run_diagnostics.iter().chain(
         output
@@ -217,6 +240,21 @@ fn diagnostics(results: &AggregatedResults) -> String {
     text
 }
 
+/// Evidence that affected tests behave the same without the rest of the suite.
+enum Isolation {
+    /// These tests, the first of the selection, passed against the original source.
+    Passed(BTreeSet<String>),
+
+    /// Some test failed against the original source, so its failures prove nothing.
+    Failed,
+}
+
+impl Default for Isolation {
+    fn default() -> Self {
+        Self::Passed(BTreeSet::new())
+    }
+}
+
 struct Execution<'a> {
     project: &'a Project,
     baseline: &'a Baseline,
@@ -225,8 +263,8 @@ struct Execution<'a> {
     full_suite: bool,
     context: &'a str,
 
-    /// Whether each affected-test selection passes without other test modules imported.
-    standalone: Mutex<BTreeMap<BTreeSet<String>, Arc<OnceLock<bool>>>>,
+    /// What is known about running each affected-test selection by itself.
+    selections: Mutex<BTreeMap<BTreeSet<String>, Arc<Mutex<Isolation>>>>,
 }
 
 impl Execution<'_> {
@@ -249,54 +287,58 @@ impl Execution<'_> {
         record
     }
 
-    /// Narrows `project` to the files defining `tests`, if the unmodified code passes there.
+    /// Whether `executed` tests also pass by themselves against the original `source`.
     ///
-    /// A test may rely on another test module being imported. It would then fail
-    /// without its mutant being at fault, so each selection is checked once
-    /// against the original `source` before its failures count as kills.
-    /// Returns `None` when that check fails or no test file would be left out.
-    fn standalone_project(
+    /// A test may rely on another test having run, or on another test module
+    /// being imported. It then fails without its mutant being at fault. Only
+    /// tests that ran before the failure are repeated, so the check costs no
+    /// more than the failing run, and mutants sharing a selection share it.
+    fn passes_unmodified(
         &self,
         project: &Project,
-        tests: &BTreeSet<String>,
-        args: &SubTestCommand,
+        selection: &BTreeSet<String>,
+        executed: &BTreeSet<String>,
         mutation: &MutationSource,
-        source: &str,
+        source: String,
         shutdown: &Receiver<()>,
-    ) -> Option<Project> {
-        let files = test_files(project.cwd(), tests)?;
-        if test_files(project.cwd(), &self.baseline.tests).as_ref() == Some(&files) {
-            return None;
-        }
-
-        let mut metadata = project.metadata().clone();
-        metadata.options.src.get_or_insert_default().include = Some(files);
-        let narrowed = Project::from_metadata(metadata);
-
-        let checked = self
-            .standalone
+    ) -> Result<bool> {
+        let executed = if executed.is_empty() || !executed.is_subset(selection) {
+            selection
+        } else {
+            executed
+        };
+        let isolation = self
+            .selections
             .lock()
-            .ok()?
-            .entry(tests.clone())
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(selection.clone())
             .or_default()
             .clone();
-        let passes = checked.get_or_init(|| {
-            let original = MutationSource {
-                source: source.to_owned(),
-                ..mutation.clone()
-            };
-            karva_runner::run_mutation_tests(
-                &narrowed,
-                &config(self.profile.clone()),
-                args,
-                quiet(),
-                original,
-                shutdown,
-            )
-            .is_ok_and(|output| classify(&output) == Outcome::Survived)
-        });
+        let mut isolation = isolation.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*isolation {
+            Isolation::Failed => return Ok(false),
+            Isolation::Passed(tests) if executed.is_subset(tests) => return Ok(true),
+            Isolation::Passed(_) => {}
+        }
 
-        passes.then_some(narrowed)
+        let output = karva_runner::run_mutation_tests(
+            project,
+            &config(self.profile.clone()),
+            &select(executed),
+            quiet(),
+            MutationSource {
+                source,
+                ..mutation.clone()
+            },
+            shutdown,
+        )?;
+        let passed = matches!(classify(&output), Outcome::Survived | Outcome::Uncovered);
+        *isolation = if passed {
+            Isolation::Passed(executed.clone())
+        } else {
+            Isolation::Failed
+        };
+        Ok(passed)
     }
 
     fn run(&self, record: &mut MutationRecord, shutdown: &Receiver<()>) -> Result<()> {
@@ -322,75 +364,79 @@ impl Execution<'_> {
         metadata.options.test.get_or_insert_default().run_timeout =
             Some(RunTimeoutSecs(self.budget_seconds));
         let project = Project::from_metadata(metadata);
-        let configuration = config(self.profile.clone());
-        let mut args = SubTestCommand::default();
-        let mut requested = self.baseline.tests.clone();
-        let mut affected_project = None;
         let affected = (!self.full_suite)
             .then(|| affected_tests(self.baseline, &record.mutant))
-            .flatten();
-        if let Some(tests) = affected.filter(|tests| tests.len() < self.baseline.tests.len()) {
-            args.filter_expressions = tests
-                .iter()
-                .map(|test| super::filters::test_filter(test))
-                .collect();
-            affected_project =
-                self.standalone_project(&project, &tests, &args, &mutation, &source, shutdown);
-            requested = tests;
-            record.reason = "affected tests first; full-suite safety check before survival".into();
-        } else {
-            record.reason = "full suite: requested or source/test mapping incomplete".into();
-        }
-        let start = Instant::now();
+            .flatten()
+            .filter(|tests| tests.len() < self.baseline.tests.len());
+        let narrowed = affected
+            .as_ref()
+            .and_then(|tests| test_files(project.cwd(), tests))
+            .map(|files| {
+                let mut metadata = project.metadata().clone();
+                metadata.options.src.get_or_insert_default().include = Some(files);
+                Project::from_metadata(metadata)
+            });
+        let first_project = narrowed.as_ref().unwrap_or(&project);
+        let mut requested = affected.as_ref().unwrap_or(&self.baseline.tests);
+
+        let mut start = Instant::now();
         let mut output = karva_runner::run_mutation_tests(
-            affected_project.as_ref().unwrap_or(&project),
-            &configuration,
-            &args,
+            first_project,
+            &config(self.profile.clone()),
+            &affected.as_ref().map(select).unwrap_or_default(),
             quiet(),
             mutation.clone(),
             shutdown,
         )?;
-        let mut tests: BTreeSet<_> = output
-            .results
-            .test_cases
-            .iter()
-            .filter(|case| !case.outcome().is_skipped())
-            .map(|case| case.full_name().to_owned())
-            .collect();
-        tests.extend(output.incomplete_tests.iter().cloned());
+        let mut tests = executed_tests(&output);
         let mut outcome = classify(&output);
-        if matches!(outcome, Outcome::Survived | Outcome::Uncovered)
-            && !args.filter_expressions.is_empty()
-        {
-            args.filter_expressions.clear();
-            requested.clone_from(&self.baseline.tests);
-            // Both stages share one per-mutant budget, rather than silently
-            // granting a second full budget after the affected stage.
-            let remaining = self.budget_seconds - start.elapsed().as_secs_f64();
-            if remaining <= 0.0 {
-                outcome = Outcome::TimedOut;
-            } else {
-                let mut metadata = project.metadata().clone();
-                metadata.options.test.get_or_insert_default().run_timeout =
-                    Some(RunTimeoutSecs(remaining));
-                output = karva_runner::run_mutation_tests(
-                    &Project::from_metadata(metadata),
-                    &configuration,
-                    &args,
-                    quiet(),
-                    mutation,
-                    shutdown,
-                )?;
-                tests.extend(
-                    output
-                        .results
-                        .test_cases
-                        .iter()
-                        .filter(|case| !case.outcome().is_skipped())
-                        .map(|case| case.full_name().to_owned()),
-                );
-                tests.extend(output.incomplete_tests.iter().cloned());
-                outcome = classify(&output);
+
+        record.reason = "full suite: requested or source/test mapping incomplete".into();
+        if let Some(affected) = &affected {
+            record.reason = "affected tests first; full-suite safety check before survival".into();
+            let inconclusive = match outcome {
+                Outcome::Survived | Outcome::Uncovered => true,
+                Outcome::Pending | Outcome::Invalid => false,
+                Outcome::Killed | Outcome::TimedOut | Outcome::Errored => {
+                    let isolated = self.passes_unmodified(
+                        first_project,
+                        affected,
+                        &tests,
+                        &mutation,
+                        source,
+                        shutdown,
+                    )?;
+                    if !isolated {
+                        record.reason =
+                            "full suite: affected tests do not pass without the rest".into();
+                        // That failure was not the mutant's, so neither is its time.
+                        start = Instant::now();
+                    }
+                    !isolated
+                }
+            };
+            if inconclusive {
+                requested = &self.baseline.tests;
+                // Both stages share one per-mutant budget, rather than silently
+                // granting a second full budget after the affected stage.
+                let remaining = self.budget_seconds - start.elapsed().as_secs_f64();
+                if remaining <= 0.0 {
+                    outcome = Outcome::TimedOut;
+                } else {
+                    let mut metadata = project.metadata().clone();
+                    metadata.options.test.get_or_insert_default().run_timeout =
+                        Some(RunTimeoutSecs(remaining));
+                    output = karva_runner::run_mutation_tests(
+                        &Project::from_metadata(metadata),
+                        &config(self.profile.clone()),
+                        &SubTestCommand::default(),
+                        quiet(),
+                        mutation,
+                        shutdown,
+                    )?;
+                    tests.extend(executed_tests(&output));
+                    outcome = classify(&output);
+                }
             }
         }
         record.outcome = outcome;
@@ -464,7 +510,7 @@ pub(super) fn run(
         budget_seconds,
         full_suite,
         context: &context,
-        standalone: Mutex::default(),
+        selections: Mutex::default(),
     };
     let (jobs_tx, jobs_rx) = unbounded();
     for mutant in pending {

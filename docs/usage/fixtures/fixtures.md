@@ -47,6 +47,25 @@ def test_second(counter):
     assert counter["count"] == 0
 ```
 
+### Class Scope
+
+The fixture is created once for each test class and reused by that class's
+methods. It is torn down after the last method in the class finishes.
+Standalone module-level tests each receive their own class-scope lifetime.
+Class-scoped values are local to a worker, so parallel workers create separate
+instances.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture(scope="class")
+def shared_resource():
+    resource = ExpensiveResource()
+    yield resource
+    resource.close()
+```
+
 ### Module Scope
 
 The fixture is created once per test module and shared across all tests in that module:
@@ -132,12 +151,78 @@ fixture or indirect parametrization.
 | Property | Value |
 | --- | --- |
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
-| `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
+| `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+| `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
+| `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
+| `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
-Dynamic fixture lookup, finalizer registration through `request`, marker
-mutation, node and configuration emulation, and other pytest request internals
-remain unsupported. Use explicit fixture dependencies and generator fixtures.
+`getfixturevalue` is useful when a fixture name is selected at runtime. The
+lookup uses the same fixture provider chain as an argument dependency:
+
+```py title="conftest.py"
+import karva
+
+
+@karva.fixture
+def backend():
+    return "sqlite"
+
+
+@karva.fixture
+def selected_backend(request: karva.FixtureRequest):
+    name = "backend"
+    return request.getfixturevalue(name)
+```
+
+The request's scope is enforced. A module-, package-, or session-scoped
+fixture cannot dynamically request a function-scoped fixture. A parametrized
+fixture also needs a parameter value supplied by the current test, usually
+through indirect parametrization. Requests are valid while the owning test or
+fixture is running and fail clearly if retained for later use.
+
+`request.node` provides the current test item to function-scoped fixtures. Its
+`name` and `nodeid` include the parametrization ID when one is present. Class-,
+module-, and package-scoped fixtures receive the corresponding class, module,
+or package node. A module-level test requesting a class-scoped fixture receives
+its function node. Session-scoped fixtures receive a node with empty `name` and
+`nodeid`.
+`get_closest_marker()` finds the closest matching function, class, module, or
+parameter marker.
+
+```py title="test_node.py"
+import pytest
+
+
+@pytest.mark.smoke
+def test_health(check_node):
+    assert check_node
+
+
+@pytest.fixture
+def check_node(request):
+    assert request.node.name == "test_health"
+    assert request.node.nodeid == "test_node.py::test_health"
+    assert request.node.get_closest_marker("smoke").name == "smoke"
+    return True
+```
+
+Only these read-only node operations are supported. Marker or node mutation,
+configuration access, and other pytest request internals remain unsupported.
+Dynamic fixture lookup is supported through `getfixturevalue`; use explicit
+fixture dependencies and generator fixtures when those features are
+sufficient.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture
+def temporary_file(request: karva.FixtureRequest, tmp_path):
+    path = tmp_path / "result.txt"
+    request.addfinalizer(lambda: path.unlink(missing_ok=True))
+    return path
+```
 
 ### Parametrized fixtures
 

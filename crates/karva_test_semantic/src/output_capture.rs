@@ -32,23 +32,38 @@ impl CapturedStdin {
         Err(CapturedStdinError::new_err(STDIN_CAPTURE_ERROR))
     }
 
-    #[pyo3(signature = (_size = None))]
-    fn read(&self, _size: Option<isize>) -> PyResult<()> {
+    #[pyo3(signature = (size = None))]
+    fn read(&self, size: Option<isize>) -> PyResult<()> {
+        let _ = size;
         Err(CapturedStdinError::new_err(STDIN_CAPTURE_ERROR))
     }
 
-    #[pyo3(signature = (_size = None))]
-    fn readline(&self, _size: Option<isize>) -> PyResult<()> {
-        Err(CapturedStdinError::new_err(STDIN_CAPTURE_ERROR))
+    #[pyo3(signature = (size = None))]
+    fn readline(&self, size: Option<isize>) -> PyResult<()> {
+        self.read(size)
     }
 
-    #[pyo3(signature = (_hint = None))]
-    fn readlines(&self, _hint: Option<isize>) -> PyResult<()> {
-        Err(CapturedStdinError::new_err(STDIN_CAPTURE_ERROR))
+    #[pyo3(signature = (hint = None))]
+    fn readlines(&self, hint: Option<isize>) -> PyResult<()> {
+        self.read(hint)
     }
 
     fn readinto(&self, _buffer: &Bound<'_, PyAny>) -> PyResult<()> {
         Err(CapturedStdinError::new_err(STDIN_CAPTURE_ERROR))
+    }
+
+    #[pyo3(signature = (size = None))]
+    fn read1(&self, size: Option<isize>) -> PyResult<()> {
+        self.read(size)
+    }
+
+    fn readinto1(&self, buffer: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.readinto(buffer)
+    }
+
+    #[pyo3(signature = (size = None))]
+    fn peek(&self, size: Option<isize>) -> PyResult<()> {
+        self.read(size)
     }
 
     fn readable(&self) -> bool {

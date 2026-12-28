@@ -54,6 +54,12 @@ names, status, duration, skip reason, captured output, diagnostics, and retry
 attempts when applicable. Collection and import diagnostics that do not belong
 to one test are stored separately as run diagnostics.
 
+For parametrized tests, `parameter_indices` maps each argument to its zero-based
+position in the declared cases. For example, the second row of a two-column
+parametrization has `{"x": 1, "y": 1}`. Use these positions with the module and
+function or method name to compare runs of the same suite. Reordering the
+declared values changes their positions.
+
 Seeded shuffled runs include `random_seed` in the top-level run metadata.
 
 Result output is plain text without ANSI styling, regardless of terminal color

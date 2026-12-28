@@ -10,6 +10,8 @@ from importlib import metadata
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
 
 class PytestCases:
     """Keep collection separate from outcomes, including setup and teardown errors."""
@@ -17,8 +19,19 @@ class PytestCases:
     def __init__(self):
         """Record all aliases so duplicate IDs cannot hide lost cases."""
         self.names = defaultdict(list)
+        self.plain = set()
+        self.indices = {}
+        self.positions = {}
         self.results = {}
         self.plugins = {}
+
+    @pytest.hookimpl(wrapper=True, tryfirst=True)
+    def pytest_generate_tests(self, metafunc):
+        """Capture each axis before pytest flattens direct parameter indices."""
+        result = yield
+        for call in getattr(metafunc, "_calls", ()):
+            self.positions[id(call)] = (call, dict(call.indices))
+        return result
 
     def pytest_collection_finish(self, session):
         """Use exact IDs or simple scalar arguments, never collection order."""
@@ -31,6 +44,8 @@ class PytestCases:
             if hasattr(item, "callspec"):
                 base = prefix + name.partition("[")[0]
                 aliases = [f"{base}({item.callspec.id})"]
+                if positions := self.positions.get(id(item.callspec)):
+                    self.indices[item.nodeid] = positions[1]
                 params = item.callspec.params
                 if all(
                     type(v) in (str, bytes, int, float, bool, type(None))
@@ -38,7 +53,10 @@ class PytestCases:
                 ):
                     args = ", ".join(f"{k}={v!r}" for k, v in params.items())
                     aliases.append(f"{base}({args})")
+            else:
+                self.plain.add(prefix + name)
             self.names[item.nodeid].append(aliases)
+        self.positions.clear()
 
     def pytest_runtest_logreport(self, report):
         """Preserve unexpected passes and expected failures as distinct outcomes."""
@@ -52,20 +70,45 @@ class PytestCases:
             if report.skipped and self.results.get(report.nodeid) in {
                 "error",
                 "failed",
+                "xfailed",
             }:
                 return
             self.results[report.nodeid] = status
 
 
+def case_key(base, indices):
+    """Use a deterministic key for all arguments, including indirect fixtures."""
+    return f"{base}({json.dumps(indices, sort_keys=True)})"
+
+
 def compare(cases, tests):
     """Only compare one-to-one matches. Retain duplicate and unresolved identities."""
+    # Match source positions only within the same pinned suite. Fixture scheduling
+    # can change execution order and distinct objects can share a display name.
     actual = defaultdict(list)
+    indexed = set()
     for test in tests:
-        actual[test["full_name"]].append(test["status"])
-    candidates = {
-        node: {key for group in groups for key in group if key in actual}
-        for node, groups in cases.names.items()
-    }
+        name = test["full_name"]
+        base = name.partition("(")[0]
+        if indices := test.get("parameter_indices"):
+            indexed.add(base)
+            name = case_key(base, indices)
+        elif base in cases.plain:
+            # Karva displays fixture values even for tests with no parameter axes.
+            # Multiple results for the same function still count as ambiguous.
+            name = base
+        status = test["status"]
+        actual[name].append("xfailed" if status == "expected_failure" else status)
+    candidates = {}
+    for node, groups in cases.names.items():
+        base = groups[0][0].partition("(")[0]
+        if base in indexed and node in cases.indices:
+            key = case_key(base, cases.indices[node])
+            candidates[node] = {key} if key in actual else set()
+        else:
+            candidates[node] = {
+                key for group in groups for key in group if key in actual
+            }
     counts = Counter(key for keys in candidates.values() for key in keys)
     # A truncated display name may correspond to several pytest cases.
     # Group unresolved parameter variants by function, without guessing their order.
@@ -138,8 +181,6 @@ def features(paths):
 
 def main(project, revision, output, fixtures, *paths):
     """Run both tools in the benchmark environment and retain inconclusive runs."""
-    import pytest
-
     args = ["karva", "test", "-n", "1", "--no-ignore"]
     if fixtures == "import":
         args.append("--try-import-fixtures")

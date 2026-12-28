@@ -815,8 +815,9 @@ def write_output():
     os.write(sys.stdout.fileno(), b"descriptor stdout\n")
     with subprocess.Popen(
         [sys.executable, "-c",
-         "import sys; sys.stdin.buffer.read(); sys.stderr.buffer.write(b'child stderr\\n')"],
+         "import sys; sys.stdin.buffer.read(); print('child stdout'); sys.stderr.buffer.write(b'child stderr\\n')"],
         stdin=subprocess.PIPE,
+        stdout=sys.stdout,
         stderr=sys.stderr,
     ) as child:
         # A snapshot taken while the child owns the descriptor must leave its offset alone.
@@ -867,19 +868,20 @@ def test_failure():
     test::test_failure:
 
     error[test-failure]: Test `test_failure` failed
-      --> test.py:50:5
+      --> test.py:51:5
        |
-    50 | def test_failure():
+    51 | def test_failure():
        |     ^^^^^^^^^^^^
     info: Test failed here
-      --> test.py:52:5
+      --> test.py:53:5
        |
-    52 |     assert False
+    53 |     assert False
        |     ^^^^^^^^^^^^
 
     captured stdout:
     before stdout
     descriptor stdout
+    child stdout
     after stdout
     captured stderr:
     before stderr

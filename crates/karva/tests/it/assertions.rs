@@ -1817,3 +1817,45 @@ def test_native_assertion():
     ----- stderr -----
     "#);
 }
+
+#[test]
+fn chained_equality_shows_the_failing_pair() {
+    let context = TestContext::with_file(
+        "test_chain.py",
+        r#"
+def test_chain():
+    values = iter(["alpha", "alpha", "beta"])
+    assert next(values) == next(values) == next(values) == next(values)
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_chain::test_chain
+
+    failures:
+
+    test_chain::test_chain:
+
+    error[test-failure]: Test `test_chain` failed
+     --> test_chain.py:2:5
+      |
+    2 | def test_chain():
+      |     ^^^^^^^^^^
+    info: Test failed here
+     --> test_chain.py:4:5
+      |
+    4 |     assert next(values) == next(values) == next(values) == next(values)
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: String difference:
+      left: 'alpha'
+      right: 'beta'
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

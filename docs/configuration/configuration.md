@@ -1082,6 +1082,34 @@ Invoke benchmark callables once without warmup, calibration, or sampling.
 
 ---
 
+#### `collect-imported-tests`
+
+Collect test classes explicitly imported with `from module import TestClass`.
+
+Defaults to `false` so existing projects do not run imported classes twice.
+
+**Default value**: `false`
+
+**Type**: `true | false`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    collect-imported-tests = true
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    collect-imported-tests = true
+    ```
+
+---
+
 #### `doctest-modules`
 
 Collect examples from module, class, function, and method docstrings.

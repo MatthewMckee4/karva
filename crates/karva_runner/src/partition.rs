@@ -18,7 +18,7 @@ use collection::{TestIdentity, TestInfo};
 use karva_python_semantic::TestCacheKey;
 #[cfg(test)]
 use ordering::order_tests_for_partitioning;
-pub use pruning::prune_excluded_modules;
+pub use pruning::{StaticFilter, prune_excluded_modules};
 pub use recovery::{CompletedTestIndex, UnattributedCrashRecovery};
 
 /// Ordering strategy for partition inputs.

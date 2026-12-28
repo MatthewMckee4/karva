@@ -93,6 +93,7 @@ impl WorkspaceSourceIndex {
             test_function_prefix: &settings.test_function_prefix,
             respect_ignore_files: true,
             collect_fixtures: true,
+            collect_imported_tests: false,
             collect_doctests: false,
         };
         let documents = documents
@@ -576,6 +577,7 @@ mod tests {
             test_function_prefix: "test",
             respect_ignore_files: true,
             collect_fixtures: true,
+            collect_imported_tests: false,
             collect_doctests: false,
         };
         let builtin_path = Utf8Path::new("/venv/lib/python3.12/site-packages/karva/_builtins.py");
@@ -647,6 +649,7 @@ mod tests {
             test_function_prefix: "test",
             respect_ignore_files: true,
             collect_fixtures: true,
+            collect_imported_tests: false,
             collect_doctests: false,
         };
         let builtin_path = Utf8Path::new("/venv/lib/python3.12/site-packages/karva/_builtins.py");
