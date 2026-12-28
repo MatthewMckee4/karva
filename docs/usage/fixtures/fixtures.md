@@ -134,10 +134,36 @@ fixture or indirect parametrization.
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
 | `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+| `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
 
-Dynamic fixture lookup, finalizer registration through `request`, marker
-mutation, node and configuration emulation, and other pytest request internals
-remain unsupported. Use explicit fixture dependencies and generator fixtures.
+`getfixturevalue` is useful when a fixture name is selected at runtime. The
+lookup uses the same fixture provider chain as an argument dependency:
+
+```py title="conftest.py"
+import karva
+
+
+@karva.fixture
+def backend():
+    return "sqlite"
+
+
+@karva.fixture
+def selected_backend(request: karva.FixtureRequest):
+    name = "backend"
+    return request.getfixturevalue(name)
+```
+
+The request's scope is enforced. A module-, package-, or session-scoped
+fixture cannot dynamically request a function-scoped fixture. A parametrized
+fixture also needs a parameter value supplied by the current test, usually
+through indirect parametrization. Requests are valid while the owning test or
+fixture is running and fail clearly if retained for later use.
+
+Finalizer registration through `request`, marker mutation, node and
+configuration emulation, and other pytest request internals remain
+unsupported. Use explicit fixture dependencies and generator fixtures for
+those cases.
 
 ### Parametrized fixtures
 

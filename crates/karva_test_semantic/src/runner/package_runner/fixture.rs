@@ -91,6 +91,9 @@ impl PackageRunner<'_, '_> {
 
     /// Releases cached fixture instances in reverse setup order.
     fn clean_up_scope(&self, py: Python<'_>, scope: ScopeKey<'_>) -> Vec<Diagnostic> {
+        if matches!(scope, ScopeKey::Function) {
+            self.fixtures.deactivate_requests();
+        }
         let order = self.fixtures.cache.borrow_mut().take_order(scope);
         for fixture in order
             .into_iter()
@@ -131,13 +134,8 @@ impl PackageRunner<'_, '_> {
                 .chain(&*input.fixtures.use_dependencies)
                 .chain(&*input.fixtures.auto_use)
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
-        let request = uses_request.then(|| {
-            RequestContext::new(
-                input,
-                Rc::clone(&self.fixtures),
-                self.active_module.as_deref(),
-            )
-        });
+        let request = uses_request
+            .then(|| RequestContext::new(input, &self.fixtures, self.active_module.as_deref()));
         let active_request = request.as_ref();
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
@@ -265,6 +263,7 @@ pub(super) struct FixtureRuntime {
     cache: RefCell<FixtureCache>,
     active: RefCell<Vec<FixtureSetup>>,
     cleanup_diagnostics: RefCell<Vec<Diagnostic>>,
+    requests: RefCell<Vec<Weak<RequestContext>>>,
 }
 
 struct FixtureSetup {
@@ -332,6 +331,17 @@ impl FixtureInstance {
 }
 
 impl FixtureRuntime {
+    pub(super) fn track_request(&self, request: &Rc<RequestContext>) {
+        self.requests.borrow_mut().push(Rc::downgrade(request));
+    }
+
+    pub(super) fn deactivate_requests(&self) {
+        let mut requests = self.requests.borrow_mut();
+        for request in requests.drain(..).filter_map(|request| request.upgrade()) {
+            request.deactivate();
+        }
+    }
+
     fn retire(&self, py: Python<'_>, fixture: &FixtureInstance) {
         if fixture.retired.replace(true) {
             return;

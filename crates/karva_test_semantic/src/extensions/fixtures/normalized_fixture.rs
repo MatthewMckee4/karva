@@ -55,7 +55,7 @@ impl FixtureDependency {
 pub struct FixturePlan {
     fixtures: Vec<NormalizedFixture>,
 
-    /// Root-provider resolution used by request.getfixturevalue().
+    /// Root-provider resolution used by `request.getfixturevalue()`.
     root_fixture_ids: std::collections::HashMap<String, FixtureId>,
 
     /// Cached once per graph so parametrized variants do not rescan fixtures.
@@ -79,8 +79,8 @@ impl FixturePlan {
         });
         Self {
             fixtures,
-            uses_benchmark,
             root_fixture_ids,
+            uses_benchmark,
         }
     }
 

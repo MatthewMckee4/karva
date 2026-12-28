@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    active: std::cell::Cell<bool>,
     runtime: Weak<FixtureRuntime>,
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
     module_owner: Option<Utf8PathBuf>,
@@ -27,7 +28,7 @@ pub(super) struct RequestContext {
 impl RequestContext {
     pub(super) fn new(
         input: &VariantInput<'_>,
-        runtime: Rc<FixtureRuntime>,
+        runtime: &Rc<FixtureRuntime>,
         module_owner: Option<&camino::Utf8Path>,
     ) -> Rc<Self> {
         let plan = &input.fixtures.plan;
@@ -66,14 +67,17 @@ impl RequestContext {
         {
             names.push("request".to_owned());
         }
-        Rc::new(Self {
+        let context = Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
-            runtime: Rc::downgrade(&runtime),
+            active: std::cell::Cell::new(true),
+            runtime: Rc::downgrade(runtime),
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
             direct: input.params.clone(),
-        })
+        });
+        runtime.track_request(&context);
+        context
     }
 
     pub(super) fn getfixturevalue(
@@ -83,6 +87,11 @@ impl RequestContext {
         requester: Option<&str>,
         requester_scope: FixtureScope,
     ) -> PyResult<Py<PyAny>> {
+        if !self.active.get() {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "fixture request is no longer active",
+            ));
+        }
         let id = self.plan.root_fixture(name).ok_or_else(|| {
             pyo3::exceptions::PyLookupError::new_err(format!("fixture '{name}' not found"))
         })?;
@@ -149,6 +158,10 @@ impl RequestContext {
         if !names.iter().any(|existing| existing == name) {
             names.push(name.to_owned());
         }
+    }
+
+    pub(super) fn deactivate(&self) {
+        self.active.set(false);
     }
 }
 

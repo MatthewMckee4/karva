@@ -46,6 +46,54 @@ fn request_getfixturevalue_resolves_a_fixture_outside_the_signature(
     }
 }
 
+#[rstest]
+fn request_getfixturevalue_reuses_nested_values_and_tears_them_down(
+    #[values("karva", "pytest")] framework: &str,
+) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            events = []
+
+            @{framework}.fixture
+            def leaf():
+                events.append("open")
+                yield "leaf"
+                events.append("close")
+
+            @{framework}.fixture
+            def nested(request):
+                first = request.getfixturevalue("leaf")
+                second = request.getfixturevalue("leaf")
+                assert first is second
+                return first
+
+            def test_nested(nested):
+                assert events == ["open"]
+
+            def test_teardown():
+                assert events == ["open", "close"]
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_nested(nested='leaf')
+            PASS [TIME] test::test_teardown
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    }
+}
+
 #[test]
 fn request_getfixturevalue_reports_recursive_dependencies() {
     let context = TestContext::with_file(
@@ -144,6 +192,163 @@ fn request_getfixturevalue_reports_scope_mismatch() {
 
     ────────────
          Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#
+    );
+}
+
+#[test]
+fn request_getfixturevalue_reports_unavailable_parameter() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture(params=[1, 2])
+            def choice(request):
+                return request.param
+
+            @karva.fixture
+            def dynamic(request):
+                return request.getfixturevalue("choice")
+
+            def test_dynamic(dynamic):
+                pass
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_dynamic
+
+    failures:
+
+    test::test_dynamic (requires fixture `dynamic`):
+
+    error[fixture-failure]: Fixture `dynamic` failed
+     --> test.py:8:5
+      |
+    8 | def dynamic(request):
+      |     ^^^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'dynamic'>`
+    info: Fixture failed here
+     --> test.py:9:5
+      |
+    9 |     return request.getfixturevalue("choice")
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: fixture 'choice' has no parameter defined for this test
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#
+    );
+}
+
+#[test]
+fn request_getfixturevalue_reports_missing_fixture() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture
+            def dynamic(request):
+                return request.getfixturevalue("missing")
+
+            def test_dynamic(dynamic):
+                pass
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_dynamic
+
+    failures:
+
+    test::test_dynamic (requires fixture `dynamic`):
+
+    error[fixture-failure]: Fixture `dynamic` failed
+     --> test.py:4:5
+      |
+    4 | def dynamic(request):
+      |     ^^^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'dynamic'>`
+    info: Fixture failed here
+     --> test.py:5:5
+      |
+    5 |     return request.getfixturevalue("missing")
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: fixture 'missing' not found
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#
+    );
+}
+
+#[test]
+fn escaped_request_is_invalid_after_its_test_finishes() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            requests = []
+
+            @karva.fixture
+            def capture(request):
+                requests.append(request)
+                return None
+
+            @karva.fixture
+            def value():
+                return 42
+
+            def test_capture(capture):
+                pass
+
+            def test_escaped_request():
+                requests[0].getfixturevalue("value")
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_capture(capture=None)
+            FAIL [TIME] test::test_escaped_request
+
+    failures:
+
+    test::test_escaped_request:
+
+    error[test-failure]: Test `test_escaped_request` failed
+      --> test.py:17:5
+       |
+    17 | def test_escaped_request():
+       |     ^^^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:18:5
+       |
+    18 |     requests[0].getfixturevalue("value")
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: fixture request is no longer active
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
 
     ----- stderr -----
     "#
