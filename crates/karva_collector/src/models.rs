@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use camino::Utf8PathBuf;
 use karva_python_semantic::ModulePath;
 use ruff_python_ast::{Stmt, StmtFunctionDef};
+use ruff_source_file::SourceFile;
 use ruff_text_size::{TextRange, TextSize};
 
 use crate::parametrize::has_module_tags;
@@ -32,14 +33,20 @@ pub struct CollectedDoctest {
 }
 
 /// Sparse metadata for class methods and explicitly selected parameter cases.
-/// Ordinary modules need neither table.
+/// Ordinary modules need no selector metadata.
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
     methods: BTreeMap<usize, String>,
+    sources: BTreeMap<usize, SourceFile>,
     cases: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Selectors {
+    /// Defining source for a method inherited from another module.
+    pub fn source(&self, index: usize) -> Option<&SourceFile> {
+        self.sources.get(&index)
+    }
+
     /// Class-qualified name, when the definition is a method.
     pub fn get(&self, index: usize) -> Option<&String> {
         self.methods.get(&index)
@@ -222,6 +229,13 @@ impl CollectedModule {
                 .insert(function_def.range.start(), case_count);
         }
         self.test_function_defs.push(function_def);
+    }
+
+    pub(super) fn set_test_function_source(&mut self, index: usize, source: SourceFile) {
+        self.test_function_selectors
+            .get_or_insert_with(Default::default)
+            .sources
+            .insert(index, source);
     }
 
     pub(super) fn set_test_function_selector(&mut self, index: usize, selector: String) {
@@ -453,6 +467,13 @@ impl CollectedModule {
                 );
                 let incoming = selectors.as_ref().and_then(|s| s.cases.get(&source_index));
                 if let Some(index) = present {
+                    if let Some(source) = selectors
+                        .as_ref()
+                        .and_then(|s| s.source(source_index))
+                        .cloned()
+                    {
+                        self.set_test_function_source(index, source);
+                    }
                     if let Some(selectors) = self.test_function_selectors.as_mut() {
                         let cases = &mut selectors.cases;
                         if let Some(incoming) = incoming {
@@ -477,6 +498,13 @@ impl CollectedModule {
                         .get(&function.range.start())
                         .copied();
                     self.add_test_function_def(function, count);
+                    if let Some(source) = selectors
+                        .as_ref()
+                        .and_then(|s| s.source(source_index))
+                        .cloned()
+                    {
+                        self.set_test_function_source(self.test_function_defs.len() - 1, source);
+                    }
                     if let Some(selector) = selector {
                         let index = self.test_function_defs.len() - 1;
                         self.set_test_function_selector(index, selector.clone());

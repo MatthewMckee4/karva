@@ -24,6 +24,7 @@ pub(in crate::discovery) struct Binding {
     pub(in crate::discovery) selector: String,
     pub(in crate::discovery) function: Py<PyAny>,
     pub(in crate::discovery) method: Option<Method>,
+    pub(in crate::discovery) source_file: Option<SourceFile>,
 }
 
 /// Represents a single executable test discovered from Python source code.
@@ -63,6 +64,7 @@ impl DiscoveredTestFunction {
             selector,
             function: py_function,
             method,
+            source_file,
         } = binding;
         let name = QualifiedFunctionName::new(selector, module.module_path().clone());
 
@@ -87,7 +89,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::function(
                 name,
                 stmt_function_def,
-                module.source_file(),
+                source_file.unwrap_or_else(|| module.source_file()),
             )),
             py_function,
             method,

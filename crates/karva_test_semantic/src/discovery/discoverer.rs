@@ -245,6 +245,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             ModuleDefinitions {
                 body: module_body,
                 tests: test_function_defs,
+                selectors: test_function_selectors,
                 doctests,
                 fixtures: fixture_function_defs,
             },
