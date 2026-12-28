@@ -69,9 +69,9 @@ with `--timeout` in seconds or `mutation.timeout`. Set `--workers` or
 mutant, requested tests, measured baseline, and budget.
 
 Coverage identifies affected tests, which run first without importing other test
-files, provided they pass that way against the original source. Karva checks the
-full suite before declaring a survivor when the affected tests pass; incomplete
-mappings also fall back to the full suite. `--full-suite` bypasses affected-test
+files. Their failures count only if the same tests pass that way against the
+original source. Otherwise, or when they pass, Karva runs the full suite to decide;
+incomplete mappings also fall back to it. `--full-suite` bypasses affected-test
 ordering.
 Each mutant stops at its first failing test, after any configured retries.
 Its outcome is final once its tests and fixture cleanup finish. A worker that

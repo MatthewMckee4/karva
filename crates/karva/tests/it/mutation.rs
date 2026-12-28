@@ -521,7 +521,7 @@ fn affected_selection_matches_full_suite_and_dependency_changes_invalidate_resul
 }
 
 /// Reports one sorted line per test module import, including one each for the
-/// baseline and one for checking the affected file against the original source.
+/// baseline and, for a kill, one for confirming it against the original source.
 fn imports_while_mutating(check: &str) -> String {
     const LOG_IMPORT: &str = "from pathlib import Path\nwith Path('.karva/imports').open('a') as log:\n    log.write(Path(__file__).name + '\\n')\n";
 
@@ -599,7 +599,6 @@ fn surviving_mutants_import_every_test_file_for_the_full_suite_check() {
     test_app.py
     test_app.py
     test_app.py
-    test_app.py
     test_unrelated.py
     test_unrelated.py
     ");
@@ -631,7 +630,51 @@ fn affected_tests_that_need_another_test_file_do_not_kill_mutants() {
     exit_code: 1
     ----- stdout -----
     8733f89a1fa7ffae433d8fd2a39c8236 survived app.py:4 enabled
-      affected tests first; full-suite safety check before survival
+      full suite: affected tests do not pass without the rest
+    killed: 0
+    survived: 1
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/1
+    ");
+}
+
+#[test]
+fn affected_tests_that_need_another_test_to_run_first_do_not_kill_mutants() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.karva.profile.default.mutation]\nsources = ['app.py']\noperators = ['literal']\n",
+        ),
+        ("app.py", "def enabled():\n    return True\n"),
+        (
+            "tests/test_app.py",
+            indoc! {r"
+            from app import enabled
+
+            state = []
+
+            def test_prepares_state():
+                state.append(1)
+
+            def test_enabled():
+                enabled()
+                assert state
+        "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 survived app.py:2 enabled
+      full suite: affected tests do not pass without the rest
     killed: 0
     survived: 1
     uncovered: 0
