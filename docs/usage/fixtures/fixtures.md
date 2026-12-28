@@ -154,7 +154,7 @@ fixture or indirect parametrization.
 | `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
-| `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
+| `node` | A read-only node with `name`, `nodeid`, `iter_markers()`, and `get_closest_marker()`. |
 | `config.getoption(name, default=..., skip=False)` | Look up an explicit value in `KARVA_PYTEST_OPTIONS`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
@@ -188,8 +188,10 @@ module-, and package-scoped fixtures receive the corresponding class, module,
 or package node. A module-level test requesting a class-scoped fixture receives
 its function node. Session-scoped fixtures receive a node with empty `name` and
 `nodeid`.
-`get_closest_marker()` finds the closest matching function, class, module, or
-parameter marker.
+
+`request.node.iter_markers()` yields visible markers closest first. Pass a name
+to filter them, or use `request.node.get_closest_marker(name)` to get only the
+first match.
 
 ```py title="test_node.py"
 import pytest
