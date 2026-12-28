@@ -16,6 +16,9 @@ pub struct PytestOptions {
 struct PytestIniOptions {
     /// Ordered Python warning filters; later matching entries win.
     filterwarnings: Option<Vec<String>>,
+
+    /// Whether pytest collects test classes imported with `from module import TestClass`.
+    collect_imported_tests: Option<bool>,
 }
 
 impl PytestOptions {
@@ -36,6 +39,25 @@ impl PytestOptions {
             if test.warning_filters.is_none() {
                 test.warning_filters = Some(filters.clone());
             }
+        }
+    }
+
+    /// Imports pytest's explicit imported-test-class policy when Karva has no override.
+    pub(super) fn apply_imported_test_collection(&self, config: &mut Config) {
+        let Some(value) = self
+            .ini_options
+            .as_ref()
+            .and_then(|options| options.collect_imported_tests)
+        else {
+            return;
+        };
+        let options = config
+            .profile
+            .entry(DEFAULT_PROFILE.to_owned())
+            .or_default();
+        let test = options.test.get_or_insert_with(TestOptions::default);
+        if test.collect_imported_tests.is_none() {
+            test.collect_imported_tests = Some(value);
         }
     }
 }
