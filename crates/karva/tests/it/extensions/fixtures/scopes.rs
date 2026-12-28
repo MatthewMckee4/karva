@@ -7,6 +7,7 @@ use crate::extensions::{get_auto_use_kw, get_parametrize_function};
 
 #[rstest]
 fn test_fixture_class_scope_is_shared_per_test_class(#[values("pytest", "karva")] framework: &str) {
+    let parametrize = get_parametrize_function(framework);
     let context = TestContext::with_file(
         "test.py",
         format!(
@@ -22,9 +23,13 @@ def class_fixture():
     calls.append("teardown")
 
 class TestFirst:
-    def test_one(self, class_fixture):
+    @{parametrize}("value", [1, 2])
+    def test_one(self, value, class_fixture):
+        assert value in (1, 2)
         assert class_fixture == 1
-    def test_two(self, class_fixture):
+    @{parametrize}("value", [3, 4])
+    def test_two(self, value, class_fixture):
+        assert value in (3, 4)
         assert class_fixture == 1
 
 class TestSecond:
@@ -46,13 +51,15 @@ def test_module_function_second(class_fixture):
         exit_code: 0
         ----- stdout -----
             Starting 5 tests across 1 worker
-                PASS [TIME] test::TestFirst::test_one(class_fixture=1)
-                PASS [TIME] test::TestFirst::test_two(class_fixture=1)
+                PASS [TIME] test::TestFirst::test_one(value=1, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_one(value=2, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_two(value=3, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_two(value=4, class_fixture=1)
                 PASS [TIME] test::TestSecond::test_three(class_fixture=3)
                 PASS [TIME] test::test_module_function(class_fixture=5)
                 PASS [TIME] test::test_module_function_second(class_fixture=7)
         ────────────
-             Summary [TIME] 5 tests run: 5 passed, 0 skipped
+             Summary [TIME] 7 tests run: 7 passed, 0 skipped
 
         ----- stderr -----
         ");
