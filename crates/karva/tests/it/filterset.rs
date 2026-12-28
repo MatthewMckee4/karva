@@ -1285,12 +1285,12 @@ fn fixture_parameter_context() -> TestContext {
              def database(request): return request.param\n"
         )
     };
-    let context = TestContext::with_file("plugin.py", &fixture(", auto_use=True"));
+    let context = TestContext::with_file("plugin.py", fixture(", auto_use=True"));
     context.write_file(
         "test_local.py",
-        &format!("{}def test_a(database): pass\n", fixture("")),
+        format!("{}def test_a(database): pass\n", fixture("")),
     );
-    context.write_file("inherited/conftest.py", &fixture(", auto_use=True"));
+    context.write_file("inherited/conftest.py", fixture(", auto_use=True"));
     context.write_file("inherited/test_inherited.py", "def test_b(): pass\n");
     context.write_file(
         "test_imported.py",
@@ -1449,7 +1449,7 @@ fn filter_loads_files_that_might_report_other_tests(
         ("test_a.py", "def test_alpha(): pass\n"),
         ("plugin.py", "def test_more(): pass\n"),
     ]);
-    context.write_file("test_b.py", &format!("{source}\n{BROKEN_MODULE}"));
+    context.write_file("test_b.py", format!("{source}\n{BROKEN_MODULE}"));
 
     assert_cmd_snapshot!(
         context
