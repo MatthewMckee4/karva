@@ -23,6 +23,7 @@ pub use compatibility::{CompatibilityFinding, check_pytest_file};
 pub use imports::project_import_paths;
 pub use models::{CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType};
 pub use parametrize::count_parametrize_cases_with_bindings;
+pub use static_results::NameEvidence;
 use static_results::{StaticExpansion, StaticResults};
 
 /// Detects measurement references before releasing scheduling-only syntax.
@@ -155,6 +156,7 @@ fn collect_source_for_scheduling(
     let parse_options =
         ParseOptions::from(Mode::Module).with_target_version(settings.python_version);
     let parsed = parse_unchecked(source_text, parse_options).try_into_module()?;
+    let is_valid = parsed.has_valid_syntax();
     let function_names: HashSet<&str> = function_names.iter().map(String::as_str).collect();
     let module_body = parsed.into_suite();
     let doctests = if settings.collect_doctests && module_type == ModuleType::Test {
@@ -172,7 +174,10 @@ fn collect_source_for_scheduling(
     }
 
     let mut bindings = DecoratorBindings::default();
-    let mut static_results = StaticResults::default();
+    let mut static_results = StaticResults::new(module_type);
+    if !is_valid {
+        static_results.mark(NameEvidence::Unknown);
+    }
     let classes = module_classes(&module_body);
     for statement in &module_body {
         if let Stmt::ClassDef(class) = statement {
@@ -186,7 +191,7 @@ fn collect_source_for_scheduling(
                 true,
             );
         }
-        static_results.observe(statement);
+        static_results.observe(statement, bindings.latest(), settings);
         let expansion = match statement {
             Stmt::FunctionDef(function) => StaticExpansion::new(function, bindings.latest()),
             _ => StaticExpansion::Unknown,
@@ -732,70 +737,199 @@ async def test_metadata(a: int, b: int) -> None:
     }
 
     #[rstest]
-    #[case::plain("def test_a(tmp_path): pass", true, true)]
-    #[case::pytest_mark("@pytest.mark.slow\ndef test_a(): pass", true, true)]
-    #[case::karva_tag("@karva.tags.slow\ndef test_a(): pass", true, true)]
+    #[case::plain("def test_a(tmp_path): pass", NameEvidence::Exact, true)]
+    #[case::pytest_mark("@pytest.mark.slow\ndef test_a(): pass", NameEvidence::Exact, true)]
+    #[case::karva_tag("@karva.tags.skip\ndef test_a(): pass", NameEvidence::Exact, true)]
+    #[case::mark_condition(
+        "@pytest.mark.skipif(sys.platform == 'win32', reason='')\ndef test_a(): pass",
+        NameEvidence::Exact,
+        true
+    )]
     #[case::parameters(
         "@pytest.mark.parametrize('x', [1, (2,)])\ndef test_a(x): pass",
-        true,
+        NameEvidence::Exact,
         false
     )]
-    #[case::skip_in_body("def test_a(): pytest.skip()", true, true)]
-    #[case::nested_generator("def test_a():\n    def inner(): yield", true, true)]
+    #[case::skip_in_body("def test_a(): pytest.skip()", NameEvidence::Exact, true)]
+    #[case::nested_generator("def test_a():\n    def inner(): yield", NameEvidence::Exact, true)]
+    #[case::helpers(
+        "def helper(): globals()\nclass Helper(dict):\n    size: int = 1\ndef test_a(): pass",
+        NameEvidence::Exact,
+        true
+    )]
+    #[case::fixture(
+        "@pytest.fixture\ndef value(): return 1\ndef test_a(): pass",
+        NameEvidence::Exact,
+        true
+    )]
+    #[case::standard_calls(
+        "pattern = re.compile('a')\nsizes = [n * 2 for n in range(3)]\ndef test_a(): pass",
+        NameEvidence::Exact,
+        true
+    )]
+    #[case::module_import("import numpy as np\ndef test_a(): pass", NameEvidence::Exact, true)]
+    #[case::imported_name(
+        "from numpy import array\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
+    #[case::conditional_import(
+        "try:\n    from fast import dumps\nexcept ImportError as error:\n    dumps = None\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
+    #[case::unseen_call(
+        "import numpy as np\nvalues = np.zeros(3)\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
+    #[case::opaque_decorator(
+        "import plugin\n@plugin.fixture\ndef value(): pass\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
+    #[case::harmless_helper(
+        "def make(): return 1\nvalue = make()\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
     #[case::ids(
         "@pytest.mark.parametrize('x', [1], ids=['one'])\ndef test_a(x): pass",
-        false,
+        NameEvidence::Unknown,
+        false
+    )]
+    #[case::indirect(
+        "@pytest.mark.parametrize('x', [1], indirect=True)\ndef test_a(x): pass",
+        NameEvidence::Unknown,
         false
     )]
     #[case::param_object(
         "@pytest.mark.parametrize('x', [pytest.param(1, id='one')])\ndef test_a(x): pass",
-        false,
+        NameEvidence::Unknown,
         false
     )]
-    #[case::no_cases("@pytest.mark.parametrize('x', [])\ndef test_a(x): pass", false, false)]
+    #[case::no_cases(
+        "@pytest.mark.parametrize('x', [])\ndef test_a(x): pass",
+        NameEvidence::Unknown,
+        false
+    )]
     #[case::dynamic_cases(
         "@pytest.mark.parametrize('x', cases())\ndef test_a(x): pass",
-        false,
+        NameEvidence::Unknown,
         false
     )]
     #[case::class_marks(
         "@pytest.mark.parametrize('x', [1, 2])\nclass TestGroup:\n    def test_a(self, x): pass",
-        false,
+        NameEvidence::Unknown,
         false
     )]
-    #[case::unknown_decorator("@decorate\ndef test_a(): pass", false, false)]
-    #[case::module_tags("pytestmark = marks\ndef test_a(): pass", false, false)]
-    #[case::generator("def test_a(): yield", false, true)]
-    #[case::duplicate("def test_a(): pass\ndef test_a(): pass", false, true)]
-    #[case::conditional_duplicate(
-        "def test_a(): pass\nif flag:\n    def test_a(): pass",
-        false,
+    #[case::unknown_decorator("@decorate\ndef test_a(): pass", NameEvidence::Unknown, false)]
+    #[case::module_tags("pytestmark = marks\ndef test_a(): pass", NameEvidence::Unknown, false)]
+    #[case::generator("def test_a(): yield", NameEvidence::Unknown, true)]
+    #[case::duplicate("def test_a(): pass\ndef test_a(): pass", NameEvidence::Unknown, true)]
+    #[case::conditional_test(
+        "def test_a(): pass\nif flag:\n    def test_b(): pass",
+        NameEvidence::Unknown,
         true
     )]
-    #[case::rebound("def test_a(): pass\ntest_a = wrap(test_a)", false, true)]
-    #[case::deleted("def test_a(): pass\ndel test_a", false, true)]
-    #[case::imported_over("def test_a(): pass\nfrom other import test_a", false, true)]
-    #[case::star_import("def test_a(): pass\nfrom other import *", false, true)]
+    #[case::rebound(
+        "def test_a(): pass\ntest_a = wrap(test_a)",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::passed_on("def test_a(): pass\nregister(test_a)", NameEvidence::Unknown, true)]
+    #[case::deleted("def test_a(): pass\ndel test_a", NameEvidence::Unknown, true)]
+    #[case::imported_over(
+        "def test_a(): pass\nfrom other import test_a",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::imported_test(
+        "from other import test_b\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::imported_class(
+        "from other import TestBase\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::star_import("def test_a(): pass\nfrom other import *", NameEvidence::Unknown, true)]
+    #[case::test_class(
+        "class TestThings:\n    def test_b(self): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        false
+    )]
+    #[case::unittest_class(
+        "import unittest\nclass Things(unittest.TestCase): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::class_with_unseen_base(
+        "from other import Base\nclass Things(Base): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::class_with_test_method(
+        "class Things:\n    def test_b(self): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::fixture_parameters(
+        "@pytest.fixture(params=[1, 2])\ndef value(request): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::generate_hook(
+        "def pytest_generate_tests(metafunc): pass\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::namespace_write(
+        "globals()['test_b'] = print\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::namespace_helper(
+        "def install(): globals()['test_b'] = print\ninstall()\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
+    #[case::module_by_name(
+        "import other\nother.install(__name__)\ndef test_a(): pass",
+        NameEvidence::MaybeParametrized,
+        true
+    )]
+    #[case::logger_by_name(
+        "import logging\nlog = logging.getLogger(__name__)\ndef test_a(): pass",
+        NameEvidence::Exact,
+        true
+    )]
     #[case::module_skip(
         "if flag:\n    pytest.skip(allow_module_level=True)\ndef test_a(): pass",
-        false,
+        NameEvidence::Unknown,
         true
     )]
-    #[case::importorskip("np = pytest.importorskip('numpy')\ndef test_a(): pass", false, true)]
+    #[case::importorskip(
+        "np = pytest.importorskip('numpy')\ndef test_a(): pass",
+        NameEvidence::Unknown,
+        true
+    )]
     #[case::renamed_importorskip(
         "from pytest import importorskip as need\nneed('numpy')\ndef test_a(): pass",
-        false,
+        NameEvidence::Unknown,
         true
     )]
-    #[case::doctest("'''\n>>> 1\n1\n'''\ndef test_a(): pass", false, true)]
-    fn scheduling_collection_records_static_results(
+    #[case::doctest("'''\n>>> 1\n1\n'''\ndef test_a(): pass", NameEvidence::Unknown, true)]
+    #[case::syntax_error("def test_a(): pass\ndef broken(:", NameEvidence::Unknown, true)]
+    fn scheduling_collection_records_name_evidence(
         #[case] source: &str,
-        #[case] predictable: bool,
+        #[case] evidence: NameEvidence,
         #[case] exact_name: bool,
     ) {
         let source = format!("{source}\n");
         let source = source.strip_prefix("'''").map_or_else(
-            || format!("import karva\nimport pytest\n{source}"),
+            || format!("import karva\nimport pytest\nimport re\nimport sys\n{source}"),
             |docstring| format!("'''{docstring}"),
         );
         let (_temp_dir, root, path) = python_file("test_sample.py", &source);
@@ -808,7 +942,7 @@ async def test_metadata(a: int, b: int) -> None:
             .expect("collect file")
             .expect("module should collect");
 
-        assert_eq!(module.has_predictable_results(), predictable);
+        assert_eq!(module.name_evidence(), evidence);
         assert_eq!(
             module.has_exact_test_name(&module.test_function_defs[0]),
             exact_name
