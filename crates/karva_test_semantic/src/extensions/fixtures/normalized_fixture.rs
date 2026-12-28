@@ -106,6 +106,15 @@ pub enum FixtureContext {
     Request,
 }
 
+/// How an async fixture receives the selected `AnyIO` backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendArgument {
+    /// Pass the declared fixture argument to Python.
+    Explicit,
+    /// Resolve the backend for scheduling without passing it to Python.
+    Implicit,
+}
+
 /// A normalized fixture represents a concrete instance of a fixture ready for execution.
 ///
 /// All fixtures — both user-defined and framework-provided — share this single
@@ -113,11 +122,8 @@ pub enum FixtureContext {
 /// and normalized the same way as user-defined ones.
 #[derive(Debug)]
 pub struct NormalizedFixture {
-    /// Run setup and teardown on the selected AnyIO runner.
-    pub(crate) anyio: bool,
-
-    /// The backend is a scheduling dependency only, absent from the signature.
-    pub(crate) inject_backend: bool,
+    /// Route setup and teardown through the selected `AnyIO` runner when present.
+    pub(crate) anyio: Option<BackendArgument>,
 
     /// Qualified identity and immutable source definition.
     pub(crate) identity: FixtureIdentity,
@@ -213,10 +219,10 @@ impl NormalizedFixture {
         instance: Option<&Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let positional = instance.map(|instance| (instance.clone_ref(py),));
-        if self.anyio {
+        if let Some(argument) = self.anyio {
             let kwargs = PyDict::new(py);
             for (name, value) in fixture_arguments {
-                if !self.inject_backend || *name != "anyio_backend" {
+                if argument == BackendArgument::Explicit || *name != "anyio_backend" {
                     kwargs.set_item(*name, value)?;
                 }
             }

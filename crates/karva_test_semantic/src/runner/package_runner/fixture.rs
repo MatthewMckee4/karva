@@ -740,7 +740,7 @@ impl FixtureRuntime {
         if generator.is_some() || request_callbacks.is_some() {
             *finalizer = Some(Finalizer {
                 generator,
-                is_async: fixture.statement().is_async && !fixture.anyio,
+                is_async: fixture.statement().is_async && fixture.anyio.is_none(),
                 definition: Rc::clone(fixture.definition()),
                 callbacks: request_callbacks,
             });
@@ -1050,11 +1050,11 @@ fn get_value_and_generator(
     fixture: &NormalizedFixture,
     fixture_call_result: Py<PyAny>,
 ) -> PyResult<(Py<PyAny>, Option<Py<PyAny>>)> {
-    if fixture.is_generator && fixture.statement().is_async && !fixture.anyio {
+    if fixture.is_generator && fixture.statement().is_async && fixture.anyio.is_none() {
         let anext_coroutine = fixture_call_result.bind(py).call_method0("__anext__")?;
         let value = run_coroutine(py, anext_coroutine.unbind())?;
         Ok((value, Some(fixture_call_result)))
-    } else if fixture.is_generator || fixture.anyio {
+    } else if fixture.is_generator || fixture.anyio.is_some() {
         let mut iterator = fixture_call_result
             .bind(py)
             .cast::<PyIterator>()

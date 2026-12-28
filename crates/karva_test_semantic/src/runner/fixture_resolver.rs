@@ -12,9 +12,9 @@ use crate::discovery::models::definition::{
 };
 use crate::discovery::{DiscoveredPackage, DiscoveredTestFunction};
 use crate::extensions::fixtures::{
-    DiscoveredFixture, FixtureContext, FixtureDependency, FixtureId, FixtureIdentity,
-    FixtureLookup, FixturePlan, FixtureScope, HasFixtures, NormalizedFixture, RejectedFixture,
-    get_auto_use_fixtures,
+    BackendArgument, DiscoveredFixture, FixtureContext, FixtureDependency, FixtureId,
+    FixtureIdentity, FixtureLookup, FixturePlan, FixtureScope, HasFixtures, NormalizedFixture,
+    RejectedFixture, get_auto_use_fixtures,
 };
 
 /// Compiles fixture lookup results into an arena for one request context.
@@ -374,10 +374,14 @@ impl<'a> FixturePlanCompiler<'a> {
         let anyio = self.request.anyio
             && fixture.stmt_function_def().is_async
             && fixture.name().function_name() != "anyio_backend";
-        let inject_backend = anyio && !required_fixtures.contains(&"anyio_backend");
-        if inject_backend {
-            required_fixtures.push("anyio_backend");
-        }
+        let backend = anyio.then(|| {
+            if required_fixtures.contains(&"anyio_backend") {
+                BackendArgument::Explicit
+            } else {
+                required_fixtures.push("anyio_backend");
+                BackendArgument::Implicit
+            }
+        });
         let takes_request = required_fixtures.contains(&"request");
         let dependent_fixtures = path.enter(fixture, |path| {
             self.get_dependent_fixtures(py, fixture, &required_fixtures, path)
@@ -428,8 +432,7 @@ impl<'a> FixturePlanCompiler<'a> {
             uses_parameters,
             scope: fixture.scope(),
             package_owner: package_owner.to_path_buf(),
-            anyio,
-            inject_backend,
+            anyio: backend,
             is_generator: fixture.is_generator(),
             is_method: fixture.is_method(),
             method_class: fixture.method_class().map(|class| class.clone_ref(py)),
