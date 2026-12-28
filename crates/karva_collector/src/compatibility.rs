@@ -441,7 +441,7 @@ def request_handler(request):
     fn reports_anyio_plugin_marks_without_importing_source() {
         let findings = check_pytest_file(
             Utf8Path::new("tests/test_anyio.py"),
-            r#"
+            r"
 import pytest as pt
 
 @pt.mark.anyio
@@ -452,7 +452,7 @@ class TestGroup:
     @pt.mark.anyio()
     async def test_method(self):
         pass
-"#,
+",
             PythonVersion::PY312,
         );
         assert_eq!(
@@ -473,7 +473,7 @@ class TestGroup:
     fn reports_module_anyio_mark_and_respects_shadowing() {
         let findings = check_pytest_file(
             Utf8Path::new("tests/test_anyio.py"),
-            r#"
+            r"
 import pytest
 
 pytestmark = pytest.mark.anyio
@@ -485,7 +485,7 @@ pytest = object()
 @pytest.mark.anyio
 def test_shadowed_mark():
     pass
-"#,
+",
             PythonVersion::PY312,
         );
         assert_eq!(
