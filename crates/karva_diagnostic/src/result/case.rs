@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use camino::Utf8Path;
@@ -38,6 +39,9 @@ struct TestCaseIdentity {
 
     /// Fully qualified user-visible test name.
     full_name: String,
+
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    parameter_indices: BTreeMap<String, usize>,
 }
 
 /// Final execution data grouped separately from user-visible test identity.
@@ -201,6 +205,11 @@ impl<D> TestCaseResult<D> {
         &self.identity.full_name
     }
 
+    /// Returns argument positions for matching variants across runs of the same suite.
+    pub fn parameter_indices(&self) -> &BTreeMap<String, usize> {
+        &self.identity.parameter_indices
+    }
+
     /// Returns the final semantic outcome.
     pub fn outcome(&self) -> &TestCaseOutcome<D> {
         &self.payload.outcome
@@ -275,6 +284,7 @@ impl TestCaseIdentity {
             module_name: function_name.module_path().module_name().to_string(),
             name,
             full_name: test_case_name.to_string(),
+            parameter_indices: test_case_name.parameter_indices().clone(),
         }
     }
 
@@ -285,6 +295,7 @@ impl TestCaseIdentity {
             module_name: module_name.to_string(),
             name: name.to_string(),
             full_name: full_name.to_string(),
+            parameter_indices: BTreeMap::new(),
         }
     }
 }
@@ -326,8 +337,19 @@ impl<D> TestCaseResultPayload<D> {
 impl TestCaseResult<RenderedDiagnostic> {
     /// Reconstructs an ordinary passing result from its lossless IPC identity.
     pub fn passed(module_name: String, name: String, duration: Duration) -> Self {
+        Self::passed_with_parameters(module_name, name, duration, BTreeMap::new())
+    }
+
+    /// Reconstructs a compact passing worker event with its parameter positions intact.
+    pub fn passed_with_parameters(
+        module_name: String,
+        name: String,
+        duration: Duration,
+        parameter_indices: BTreeMap<String, usize>,
+    ) -> Self {
         Self {
             identity: TestCaseIdentity {
+                parameter_indices,
                 full_name: format!("{module_name}::{name}"),
                 module_name,
                 name,
