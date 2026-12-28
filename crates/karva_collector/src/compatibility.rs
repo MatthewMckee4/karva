@@ -289,7 +289,7 @@ impl<'a> Visitor<'a> for RequestVisitor<'a> {
                 self.path,
                 "pytest-option",
                 call.range(),
-                format!("Karva does not support `request.config.getoption` for `{name}`."),
+                format!("`request.config.getoption` reads `{name}` from pytest configuration."),
                 "No matching declaration found in the scanned files. Check pytest plugins and other conftests.",
                 self.lines,
             );
@@ -445,7 +445,10 @@ def test_images(request):
             codes("def test_api(request): request.config.getoption('--mode', request.session)"),
             ["pytest-option", "pytest-request-attribute"]
         );
-        assert!(codes("def test_api(request): request.param.getoption('--mode')").is_empty());
+        assert_eq!(
+            codes("def test_api(request): request.param.getoption('--mode')").len(),
+            0
+        );
     }
 
     fn codes(source: &str) -> Vec<&'static str> {
