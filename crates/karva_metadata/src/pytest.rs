@@ -18,6 +18,9 @@ pub struct PytestOptions {
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
 
+    /// Explicit imported-test policy in native pytest TOML.
+    collect_imported_tests: Option<bool>,
+
     /// Legacy pytest options stored in `pyproject.toml`.
     ini_options: Option<PytestIniOptions>,
 }
@@ -138,12 +141,11 @@ impl PytestOptions {
         }
     }
 
-    /// Imports pytest's explicit imported-test-class policy when Karva has no override.
+    /// Imports pytest's explicit imported-test policy when Karva has no override.
     pub(super) fn apply_imported_test_collection(&self, config: &mut Config) {
         let Some(value) = self
-            .ini_options
-            .as_ref()
-            .and_then(|options| options.collect_imported_tests)
+            .collect_imported_tests
+            .or_else(|| self.ini_options.as_ref()?.collect_imported_tests)
         else {
             return;
         };

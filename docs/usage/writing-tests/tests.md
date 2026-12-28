@@ -93,11 +93,15 @@ If setup fails, Karva reports an error and does not run the test body or its
 method teardown. A teardown failure is reported with the test result. When the
 test body and teardown both fail, Karva retains both diagnostics.
 
-Pytest suites that import a test function or class directly can opt into pytest-compatible
-collection with `collect_imported_tests = true` under
-`[tool.pytest.ini_options]`, or `collect-imported-tests = true` in Karva's test
-settings. The default is `false` so existing suites do not run imported tests
-twice. Only explicit project-local `from ... import ...` bindings are included.
+Karva collects imported tests when it infers pytest discovery from directory-only
+`testpaths` and there is no `karva.toml` or `[tool.karva]`. Use
+`uv run karva test --pytest-discovery=false` to disable both inferred defaults.
+
+Set `collect-imported-tests` in Karva's test settings to control imported tests
+independently. It overrides `collect_imported_tests` under `[tool.pytest]` or
+`[tool.pytest.ini_options]`. A test can run in both its original module and the
+module that imports it. Only explicit project-local `from ... import ...` bindings
+are included.
 Aliases use the importing module’s name and fixtures. Karva respects local
 shadowing and `__test__ = False`.
 
