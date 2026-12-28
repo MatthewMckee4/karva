@@ -63,7 +63,7 @@ def test_tmpdir(tmpdir):
 fn test_tmpdir_mkdir_child() {
     let test_context = TestContext::with_file(
         "test.py",
-        r#"
+        r"
 import pathlib
 
 def test_tmpdir_mkdir_child(tmpdir):
@@ -80,7 +80,7 @@ def test_tmpdir_mkdir_child(tmpdir):
     kwargs_child = tmpdir / 'kwargs-child'
     assert kwargs_child.mkdir(mode=0o700, parents=False, exist_ok=False) is None
     assert kwargs_child.is_dir()
-"#,
+",
     );
 
     assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
@@ -98,14 +98,14 @@ def test_tmpdir_mkdir_child(tmpdir):
 fn test_tmpdir_mkdir_child_existing_raises() {
     let test_context = TestContext::with_file(
         "test.py",
-        r#"
+        r"
 import karva
 
 def test_tmpdir_mkdir_child_existing_raises(tmpdir):
     tmpdir.mkdir('child')
     with karva.raises(FileExistsError):
         tmpdir.mkdir('child')
-"#,
+",
     );
 
     assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
