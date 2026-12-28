@@ -43,6 +43,9 @@ pub(super) struct FixturePlanCompiler<'a> {
     /// Root fixture lookup outcomes reused across validation and resolution.
     root_fixture_lookups: HashMap<String, FixtureLookup<'a>>,
 
+    /// Normalized IDs selected for dynamic request lookup.
+    root_fixture_ids: HashMap<String, FixtureId>,
+
     /// Arena under construction.
     fixtures: Vec<NormalizedFixture>,
     indirect_fixtures: &'a HashSet<QualifiedFunctionName>,
@@ -204,6 +207,7 @@ impl<'a> FixturePlanCompiler<'a> {
             fixture_ids: HashMap::new(),
             request: FixtureRequest::default(),
             root_fixture_lookups: HashMap::new(),
+            root_fixture_ids: HashMap::new(),
             fixtures: Vec::new(),
             indirect_fixtures,
         }
@@ -300,7 +304,30 @@ impl<'a> FixturePlanCompiler<'a> {
     /// Finishes the immutable arena after all requested root groups are compiled.
     pub(super) fn finish(self, _py: Python<'_>) -> FixturePlan {
         let selected_len = self.fixtures.len();
-        FixturePlan::new(self.fixtures, selected_len)
+        FixturePlan::new(self.fixtures, selected_len, self.root_fixture_ids)
+    }
+
+    /// Normalizes every fixture visible from the current provider chain.
+    ///
+    /// Dynamic lookup can name a fixture that is absent from the test
+    /// signature, so its definition must be available in the shared arena.
+    /// Invalid, unrelated fixtures are skipped and remain reportable only when
+    /// a test explicitly requests them.
+    pub(super) fn resolve_dynamic_fixtures(&mut self, py: Python<'_>) {
+        let mut names = self.current.fixture_names();
+        for parent in self.parents {
+            names.extend(parent.fixture_names());
+        }
+        names.extend(
+            self.class_fixtures
+                .iter()
+                .map(|fixture| fixture.name().function_name()),
+        );
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let _ = self.resolve_root_fixtures(py, &[name]);
+        }
     }
 
     /// Normalizes a fixture and its dependencies recursively.
@@ -566,7 +593,9 @@ impl<'a> FixturePlanCompiler<'a> {
             if !self.request.names.direct.contains(name)
                 && let FixtureLookup::Found(fixture) = self.lookup_root_fixture(name)
             {
-                fixtures.push(self.normalize_fixture(py, fixture, &mut path)?);
+                let id = self.normalize_fixture(py, fixture, &mut path)?;
+                self.root_fixture_ids.insert(name.to_owned(), id);
+                fixtures.push(id);
             }
         }
         Ok(fixtures)

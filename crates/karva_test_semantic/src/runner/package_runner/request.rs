@@ -1,16 +1,18 @@
 //! Creates the read-only fixture context only for tests that need it.
 
+use super::fixture::{FixtureInputs, FixtureRuntime};
 use super::variant::VariantInput;
 use crate::extensions::fixtures::{
     FixtureDependency, FixtureIdentity, FixtureScope, NormalizedFixture,
 };
 use crate::extensions::tags::parametrize::FixtureParameter;
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyModule};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// Shared metadata for one invocation, including all indirect parameter values.
 pub(super) struct RequestContext {
@@ -27,6 +29,12 @@ pub(super) struct RequestContext {
     module_markers: Vec<Py<PyAny>>,
     /// Finalizers registered through the function-level request object.
     pub(super) function_finalizers: FinalizerCallbacks,
+    runtime: Weak<FixtureRuntime>,
+    plan: Rc<crate::extensions::fixtures::FixturePlan>,
+    module_owner: Option<Utf8PathBuf>,
+    class_owner: Option<Utf8PathBuf>,
+    test_instance: Option<Py<PyAny>>,
+    direct: HashMap<String, Arc<Py<PyAny>>>,
 }
 
 /// Callbacks registered through the function-level `request` object.
@@ -37,6 +45,10 @@ impl RequestContext {
         py: Python<'_>,
         input: &VariantInput<'_>,
         cwd: &Utf8Path,
+        runtime: &Rc<FixtureRuntime>,
+        module_owner: Option<&Utf8Path>,
+        class_owner: Option<&Utf8Path>,
+        test_instance: Option<&Py<PyAny>>,
     ) -> PyResult<Rc<Self>> {
         let plan = &input.fixtures.plan;
         let test = input.test;
@@ -128,7 +140,58 @@ impl RequestContext {
             package_nodeid,
             module_markers: input.test.module_markers(py),
             function_finalizers: Rc::new(RefCell::new(Vec::new())),
+            runtime: Rc::downgrade(runtime),
+            plan: Rc::clone(&input.fixtures.plan),
+            module_owner: module_owner.map(Utf8PathBuf::from),
+            class_owner: class_owner.map(Utf8PathBuf::from),
+            test_instance: test_instance.map(|instance| instance.clone_ref(py)),
+            direct: input.params.clone(),
         }))
+    }
+
+    fn getfixturevalue(
+        self: &Rc<Self>,
+        py: Python<'_>,
+        name: &str,
+        requester: Option<&str>,
+        requester_scope: FixtureScope,
+        guard: &RequestGuard,
+    ) -> PyResult<Py<PyAny>> {
+        if !guard.active.get() {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "fixture request is no longer active",
+            ));
+        }
+        let id = self.plan.root_fixture(name).ok_or_else(|| {
+            pyo3::exceptions::PyLookupError::new_err(format!("fixture '{name}' not found"))
+        })?;
+        let fixture = self.plan.fixture(id);
+        let target_scope = self.fixture_scope(fixture);
+        if !requester_scope.can_use(target_scope) {
+            let requester = requester.unwrap_or("request");
+            return Err(pyo3::exceptions::PyLookupError::new_err(format!(
+                "ScopeMismatch: {}-scoped fixture '{requester}' cannot access {}-scoped fixture '{name}'",
+                requester_scope.name(),
+                target_scope.name(),
+            )));
+        }
+        let runtime = self.runtime.upgrade().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("fixture runtime is no longer active")
+        })?;
+        runtime
+            .run_fixture(
+                py,
+                &self.plan,
+                id,
+                FixtureInputs {
+                    module_owner: self.module_owner.as_deref(),
+                    class_owner: self.class_owner.as_deref(),
+                    request: Some(self),
+                    direct: Some(&self.direct),
+                    test_instance: self.test_instance.as_ref(),
+                },
+            )
+            .map_err(|error| error.error.clone_ref(py))
     }
 
     pub(super) fn request(
@@ -138,7 +201,8 @@ impl RequestContext {
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
         callbacks: Option<FinalizerCallbacks>,
-    ) -> PyResult<(Py<PyAny>, FinalizerCallbacks)> {
+    ) -> PyResult<(Py<PyAny>, Rc<RequestGuard>, FinalizerCallbacks)> {
+        let guard = Rc::new(RequestGuard::default());
         let finalizers = callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new())));
         let (node_name, nodeid, node_markers) = self.node_for_scope(py, scope);
         let state = Py::new(
@@ -147,6 +211,7 @@ impl RequestContext {
                 context: Rc::clone(self),
                 owner,
                 scope,
+                guard: Rc::downgrade(&guard),
                 finalizers: Rc::clone(&finalizers),
                 node_name,
                 nodeid,
@@ -159,7 +224,7 @@ impl RequestContext {
         if let Some(param) = param {
             request.setattr("param", param)?;
         }
-        Ok((request.unbind(), finalizers))
+        Ok((request.unbind(), guard, finalizers))
     }
 
     fn node_for_scope(
@@ -234,12 +299,31 @@ impl RequestContext {
     }
 }
 
+pub(super) struct RequestGuard {
+    active: std::cell::Cell<bool>,
+}
+
+impl Default for RequestGuard {
+    fn default() -> Self {
+        Self {
+            active: std::cell::Cell::new(true),
+        }
+    }
+}
+
+impl RequestGuard {
+    pub(super) fn deactivate(&self) {
+        self.active.set(false);
+    }
+}
+
 /// Python backing state for a read-only fixture request.
 #[pyclass(unsendable, module = "karva._karva", name = "_FixtureRequestState")]
 pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
+    guard: Weak<RequestGuard>,
     finalizers: FinalizerCallbacks,
     node_name: String,
     nodeid: String,
@@ -263,6 +347,21 @@ impl FixtureRequestState {
     #[getter]
     fn fixturenames(&self) -> Vec<String> {
         self.context.names.borrow().clone()
+    }
+
+    fn getfixturevalue(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        let guard = self.guard.upgrade().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("fixture request is no longer active")
+        })?;
+        self.context.getfixturevalue(
+            py,
+            name,
+            self.owner
+                .as_ref()
+                .map(|owner| owner.name().function_name()),
+            self.scope,
+            &guard,
+        )
     }
 
     #[getter]

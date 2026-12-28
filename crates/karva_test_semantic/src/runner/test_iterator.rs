@@ -249,6 +249,15 @@ impl PendingTestPlan {
         }
     }
 
+    /// Whether this plan can construct a request object for dynamic lookup.
+    pub(super) fn needs_request(&self, compiler: &FixturePlanCompiler<'_>) -> bool {
+        self.fixture_dependencies
+            .iter()
+            .chain(self.use_fixture_dependencies.iter())
+            .chain(self.auto_use_fixtures.iter())
+            .any(|id| compiler.fixture(*id).takes_request())
+    }
+
     /// Attaches the immutable arena shared by every test in the module.
     pub(super) fn finish(self, fixture_plan: Rc<FixturePlan>) -> CompiledTestPlan {
         CompiledTestPlan {

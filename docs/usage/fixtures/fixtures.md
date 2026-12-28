@@ -153,8 +153,33 @@ fixture or indirect parametrization.
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
 | `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
+| `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
 | `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
+
+`getfixturevalue` is useful when a fixture name is selected at runtime. The
+lookup uses the same fixture provider chain as an argument dependency:
+
+```py title="conftest.py"
+import karva
+
+
+@karva.fixture
+def backend():
+    return "sqlite"
+
+
+@karva.fixture
+def selected_backend(request: karva.FixtureRequest):
+    name = "backend"
+    return request.getfixturevalue(name)
+```
+
+The request's scope is enforced. A module-, package-, or session-scoped
+fixture cannot dynamically request a function-scoped fixture. A parametrized
+fixture also needs a parameter value supplied by the current test, usually
+through indirect parametrization. Requests are valid while the owning test or
+fixture is running and fail clearly if retained for later use.
 
 `request.node` provides the current test item to function-scoped fixtures. Its
 `name` and `nodeid` include the parametrization ID when one is present. Class-,
@@ -182,11 +207,11 @@ def check_node(request):
     return True
 ```
 
-Only these read-only node operations are supported. Dynamic fixture lookup,
-marker or node mutation, configuration access, and other pytest request
-internals remain unsupported. `request.addfinalizer()` is supported for
-cleanup callbacks. Use explicit fixture dependencies and generator fixtures
-when those features are sufficient.
+Only these read-only node operations are supported. Marker or node mutation,
+configuration access, and other pytest request internals remain unsupported.
+Dynamic fixture lookup is supported through `getfixturevalue`; use explicit
+fixture dependencies and generator fixtures when those features are
+sufficient.
 
 ```py title="test.py"
 import karva

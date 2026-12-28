@@ -318,12 +318,29 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     &test.class_fixtures,
                 );
                 let plan = PendingTestPlan::compile(py, test, &mut compiler);
+                let needs_request =
+                    test.required_fixtures().contains(&"request") || plan.needs_request(&compiler);
+                if needs_request {
+                    compiler.resolve_dynamic_fixtures(py);
+                }
                 let fixture_plan = Rc::new(compiler.finish(py));
                 plans.insert(
                     (module.path().clone(), test.name().to_string()),
                     plan.finish(fixture_plan),
                 );
             }
+            let has_request = module
+                .test_functions()
+                .iter()
+                .any(|test| test.required_fixtures().contains(&"request"));
+            if has_request
+                || shared_plans
+                    .iter()
+                    .any(|(_, plan)| plan.needs_request(&shared_compiler))
+            {
+                shared_compiler.resolve_dynamic_fixtures(py);
+            }
+
             let fixture_plan = Rc::new(shared_compiler.finish(py));
             for (name, plan) in shared_plans {
                 plans.insert(

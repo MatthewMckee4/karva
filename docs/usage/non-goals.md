@@ -16,8 +16,10 @@ It does not implement `unittest.TestCase` or class-lifetime xUnit hooks such as
 Karva does not support pytest plugins or hooks. Common plugin features may
 be built into Karva directly. The [request fixture](fixtures/fixtures.md#the-request-fixture)
 supports fixture identity, scope, active fixture names, parametrization
-through `request.param`, cleanup callbacks through `request.addfinalizer`, and
-read-only node identity and closest-marker lookup through `request.node`.
-Pytest's dynamic request APIs such as `getfixturevalue`, `applymarker`, `config`,
-and `session` remain unsupported. Use explicit fixture dependencies, generator
-fixtures, and parametrization instead.
+through `request.param`, runtime lookup through
+`request.getfixturevalue(name)`, and cleanup callbacks through
+`request.addfinalizer`, and read-only node identity and closest-marker lookup
+through `request.node`.
+Pytest's marker mutation APIs, `config`, and `session` remain unsupported. Use
+explicit fixture dependencies, generator fixtures, and parametrization for
+those cases.

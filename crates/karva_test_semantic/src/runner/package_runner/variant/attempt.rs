@@ -41,6 +41,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     setup_result,
                     skipped_setup,
                     function_finalizers,
+                    request_guards,
                 },
             setup_duration,
             output_capture,
@@ -66,7 +67,6 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             };
 
         let benchmark_active = benchmark_setup.is_some();
-        let mut finalizer_diagnostics = Vec::new();
         let method_setup_succeeded = method_setup_error.is_none();
         let body = match (method_setup_error, setup_result) {
             (Some(error), _) => {
@@ -115,10 +115,9 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let skipped = body.outcome.is_skipped();
         self.set_coverage_context(&settings.identity.qualified_name, CoveragePhase::Teardown);
         let teardown_start = Instant::now();
-        finalizer_diagnostics.extend(
-            self.package_runner
-                .clean_up_test_attempt(self.py, function_finalizers.as_ref()),
-        );
+        let mut finalizer_diagnostics = self
+            .package_runner
+            .clean_up_test_attempt(self.py, function_finalizers.as_ref());
         if let Some(method) = method_attempt
             && method_setup_ran
             && method_setup_succeeded
@@ -132,6 +131,9 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 &error,
                 self.package_runner.context.is_verbose(),
             ));
+        }
+        for guard in request_guards {
+            guard.deactivate();
         }
         // Argument references can keep fixture values alive after cache cleanup.
         // Include their destruction in teardown attribution and timing.

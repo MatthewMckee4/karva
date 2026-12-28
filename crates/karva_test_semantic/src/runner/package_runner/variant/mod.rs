@@ -244,6 +244,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                     setup_result: Ok(()),
                     skipped_setup: None,
                     function_finalizers: None,
+                    request_guards: Vec::new(),
                 }
             };
         PreparedTestAttempt {
