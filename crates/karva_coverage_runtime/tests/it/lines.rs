@@ -560,3 +560,28 @@ fn invalid_measurement_patterns(#[values("exclude", "partial")] kind: &str) {
         "),
     }
 }
+
+/// Trailing dots survive only in verbatim paths, so an ordinary spelling of the
+/// source would name a directory that does not exist.
+#[cfg(windows)]
+#[test]
+fn unexecuted_source_needing_a_verbatim_path_is_included() {
+    let context = TestContext::new("covered = 1");
+    let directory = fs_err::canonicalize(context.root())
+        .expect("verbatim project root")
+        .join("trailing.");
+    fs_err::create_dir(&directory).expect("directory with a trailing dot");
+    fs_err::write(directory.join("unused.py"), "unused = 1\n").expect("write source");
+
+    let coverage = context.collect(&[], &context.config());
+
+    let measured: Vec<_> = coverage
+        .files
+        .iter()
+        .map(|(path, file)| (path.file_name(), file.executable.len(), file.executed.len()))
+        .collect();
+    assert_eq!(
+        measured,
+        [(Some("unused.py"), 1, 0), (Some("sample.py"), 1, 1)]
+    );
+}
