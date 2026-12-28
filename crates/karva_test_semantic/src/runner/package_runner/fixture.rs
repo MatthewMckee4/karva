@@ -131,7 +131,13 @@ impl PackageRunner<'_, '_> {
                 .chain(&*input.fixtures.use_dependencies)
                 .chain(&*input.fixtures.auto_use)
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
-        let request = uses_request.then(|| RequestContext::new(input));
+        let request = uses_request.then(|| {
+            RequestContext::new(
+                input,
+                Rc::clone(&self.fixtures),
+                self.active_module.as_deref(),
+            )
+        });
         let active_request = request.as_ref();
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
@@ -416,7 +422,7 @@ impl FixtureRuntime {
 
     /// Runs one fixture. Cache borrows end before entering user Python.
     #[expect(clippy::result_large_err)]
-    fn run_fixture(
+    pub(super) fn run_fixture(
         &self,
         py: Python<'_>,
         fixture_plan: &FixturePlan,
@@ -634,10 +640,10 @@ impl FixtureRuntime {
 
 /// Case values and lifetime context shared by one fixture setup traversal.
 #[derive(Clone, Copy, Default)]
-struct FixtureInputs<'a> {
-    module_owner: Option<&'a Utf8Path>,
-    request: Option<&'a Rc<RequestContext>>,
-    direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+pub(super) struct FixtureInputs<'a> {
+    pub(super) module_owner: Option<&'a Utf8Path>,
+    pub(super) request: Option<&'a Rc<RequestContext>>,
+    pub(super) direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
 }
 
 fn request_setup_error(error: &PyErr) -> TestError {

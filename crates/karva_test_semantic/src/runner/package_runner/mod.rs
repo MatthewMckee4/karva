@@ -294,6 +294,18 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                 ));
             }
 
+            let has_request = module
+                .test_functions()
+                .iter()
+                .any(|test| test.required_fixtures().contains(&"request"));
+            if has_request
+                || module_plans
+                    .iter()
+                    .any(|(_, plan)| plan.needs_request(&compiler))
+            {
+                compiler.resolve_dynamic_fixtures(py);
+            }
+
             let fixture_plan = Rc::new(compiler.finish(py));
             for (name, plan) in module_plans {
                 plans.insert(

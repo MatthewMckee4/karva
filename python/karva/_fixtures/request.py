@@ -8,9 +8,9 @@ from karva._karva import _FixtureRequestState
 class FixtureRequest:
     """The supported context for a running test or parametrized fixture.
 
-    Karva currently exposes fixture identity and the active parameter. Dynamic
-    fixture lookup, node mutation, configuration access, and finalizer
-    registration remain unsupported compatibility features.
+    Karva exposes fixture identity, the active parameter, and dynamic fixture
+    lookup. Node mutation, configuration access, and finalizer registration
+    remain separate compatibility features.
     """
 
     param: Any
@@ -33,3 +33,7 @@ class FixtureRequest:
     @property
     def fixturenames(self) -> list[str]:
         return self._state.fixturenames
+
+    def getfixturevalue(self, fixture_name: str) -> Any:
+        """Resolve and return a fixture by its public name."""
+        return self._state.getfixturevalue(fixture_name)

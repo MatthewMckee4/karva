@@ -1,24 +1,35 @@
 //! Creates the read-only fixture context only for tests that need it.
 
+use super::fixture::{FixtureInputs, FixtureRuntime};
 use super::variant::VariantInput;
 use crate::extensions::fixtures::{
     FixtureDependency, FixtureIdentity, FixtureScope, NormalizedFixture,
 };
 use crate::extensions::tags::parametrize::FixtureParameter;
+use camino::Utf8PathBuf;
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyModule};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// Shared metadata for one invocation, including all indirect parameter values.
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    runtime: Weak<FixtureRuntime>,
+    plan: Rc<crate::extensions::fixtures::FixturePlan>,
+    module_owner: Option<Utf8PathBuf>,
+    direct: HashMap<String, Arc<Py<PyAny>>>,
 }
 
 impl RequestContext {
-    pub(super) fn new(input: &VariantInput<'_>) -> Rc<Self> {
+    pub(super) fn new(
+        input: &VariantInput<'_>,
+        runtime: Rc<FixtureRuntime>,
+        module_owner: Option<&camino::Utf8Path>,
+    ) -> Rc<Self> {
         let plan = &input.fixtures.plan;
         let test = input.test;
         let mut names = input.params.keys().cloned().collect::<Vec<_>>();
@@ -58,7 +69,48 @@ impl RequestContext {
         Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
+            runtime: Rc::downgrade(&runtime),
+            plan: Rc::clone(&input.fixtures.plan),
+            module_owner: module_owner.map(Utf8PathBuf::from),
+            direct: input.params.clone(),
         })
+    }
+
+    pub(super) fn getfixturevalue(
+        self: &Rc<Self>,
+        py: Python<'_>,
+        name: &str,
+        requester: Option<&str>,
+        requester_scope: FixtureScope,
+    ) -> PyResult<Py<PyAny>> {
+        let id = self.plan.root_fixture(name).ok_or_else(|| {
+            pyo3::exceptions::PyLookupError::new_err(format!("fixture '{name}' not found"))
+        })?;
+        let fixture = self.plan.fixture(id);
+        let target_scope = self.fixture_scope(fixture);
+        if !requester_scope.can_use(target_scope) {
+            let requester = requester.unwrap_or("request");
+            return Err(pyo3::exceptions::PyLookupError::new_err(format!(
+                "ScopeMismatch: {}-scoped fixture '{requester}' cannot access {}-scoped fixture '{name}'",
+                requester_scope.name(),
+                target_scope.name(),
+            )));
+        }
+        let runtime = self.runtime.upgrade().ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err("fixture runtime is no longer active")
+        })?;
+        runtime
+            .run_fixture(
+                py,
+                &self.plan,
+                id,
+                FixtureInputs {
+                    module_owner: self.module_owner.as_deref(),
+                    request: Some(self),
+                    direct: Some(&self.direct),
+                },
+            )
+            .map_err(|error| error.error.clone_ref(py))
     }
 
     pub(super) fn request(
@@ -125,6 +177,17 @@ impl FixtureRequestState {
     #[getter]
     fn fixturenames(&self) -> Vec<String> {
         self.context.names.borrow().clone()
+    }
+
+    fn getfixturevalue(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+        self.context.getfixturevalue(
+            py,
+            name,
+            self.owner
+                .as_ref()
+                .map(|owner| owner.name().function_name()),
+            self.scope,
+        )
     }
 }
 

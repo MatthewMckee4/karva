@@ -55,6 +55,9 @@ impl FixtureDependency {
 pub struct FixturePlan {
     fixtures: Vec<NormalizedFixture>,
 
+    /// Root-provider resolution used by request.getfixturevalue().
+    root_fixture_ids: std::collections::HashMap<String, FixtureId>,
+
     /// Cached once per graph so parametrized variants do not rescan fixtures.
     uses_benchmark: bool,
 }
@@ -65,7 +68,11 @@ impl FixturePlan {
         self.uses_benchmark
     }
 
-    pub(crate) fn new(fixtures: Vec<NormalizedFixture>, selected_len: usize) -> Self {
+    pub(crate) fn new(
+        fixtures: Vec<NormalizedFixture>,
+        selected_len: usize,
+        root_fixture_ids: std::collections::HashMap<String, FixtureId>,
+    ) -> Self {
         let uses_benchmark = fixtures[..selected_len].iter().any(|fixture| {
             fixture.function_name() == "benchmark"
                 && fixture.name().module_path().module_name() == "karva._builtins"
@@ -73,11 +80,17 @@ impl FixturePlan {
         Self {
             fixtures,
             uses_benchmark,
+            root_fixture_ids,
         }
     }
 
     pub(crate) fn fixture(&self, id: FixtureId) -> &NormalizedFixture {
         &self.fixtures[id.0]
+    }
+
+    /// Finds the normalized fixture selected by a test's provider chain.
+    pub(crate) fn root_fixture(&self, name: &str) -> Option<FixtureId> {
+        self.root_fixture_ids.get(name).copied()
     }
 }
 
