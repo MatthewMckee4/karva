@@ -2206,7 +2206,7 @@ fn configured_fixture_provider_preserves_dependency_cycles() {
         ),
         (
             "provider.py",
-            r#"
+            r"
 import pytest
 
 @pytest.fixture
@@ -2216,7 +2216,7 @@ def first(second):
 @pytest.fixture
 def second(first):
     return first
-"#,
+",
         ),
         ("test.py", "def test_cycle(first): pass"),
     ]);

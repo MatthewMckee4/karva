@@ -172,7 +172,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
                 match self.convert_explicit_plugin(py, &plugin_name) {
                     Ok(module) => discovered_package.add_plugin_module(module),
                     Err(error) => {
-                        tracing::debug!(plugin = plugin_name, %error, "Skipping unavailable pytest plugin")
+                        tracing::debug!(plugin = plugin_name, %error, "Skipping unavailable pytest plugin");
                     }
                 }
             }
