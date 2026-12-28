@@ -76,16 +76,7 @@ fn inspect_statement(
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
                     inspect_statement(path, &local, lines, member, findings);
-                    if matches!(
-                        method.name.as_str(),
-                        "__init__"
-                            | "__new__"
-                            | "setup_class"
-                            | "teardown_class"
-                            | "setup_method"
-                            | "teardown_method"
-                    ) || is_fixture_function_with_bindings(method, local.latest())
-                    {
+                    if matches!(method.name.as_str(), "__init__" | "__new__") {
                         findings.insert(finding(
                             path,
                             "pytest-test-class",
@@ -188,22 +179,51 @@ struct RequestVisitor<'a> {
 impl<'a> Visitor<'a> for RequestVisitor<'a> {
     fn visit_expr(&mut self, expression: &'a Expr) {
         if let Expr::Attribute(attribute) = expression
-            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id == "request")
-            && !matches!(
-                attribute.attr.as_str(),
-                "param" | "scope" | "fixturename" | "fixturenames"
-            )
+            && let Some(owner) = request_owner(&attribute.value)
+            && !supported_attribute(owner, attribute.attr.as_str())
         {
             self.findings.insert(finding(
                 self.path,
                 "pytest-request-attribute",
                 expression.range(),
-                format!("Karva does not support `request.{}`.", attribute.attr),
+                format!("Karva does not support `{owner}.{}`.", attribute.attr),
                 "Use an explicit Karva fixture or run this suite with pytest.",
                 self.lines,
             ));
         }
         walk_expr(self, expression);
+    }
+}
+
+/// Inspect direct request and node attributes without following user objects
+/// such as `request.param` or return values of dynamic fixture lookups.
+fn request_owner(value: &Expr) -> Option<&'static str> {
+    match value {
+        Expr::Name(name) if name.id == "request" => Some("request"),
+        Expr::Attribute(attribute)
+            if attribute.attr.as_str() == "node"
+                && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id == "request") =>
+        {
+            Some("request.node")
+        }
+        _ => None,
+    }
+}
+
+fn supported_attribute(owner: &str, attr: &str) -> bool {
+    match owner {
+        "request" => matches!(
+            attr,
+            "param"
+                | "scope"
+                | "fixturename"
+                | "fixturenames"
+                | "addfinalizer"
+                | "getfixturevalue"
+                | "node"
+        ),
+        "request.node" => matches!(attr, "name" | "nodeid" | "get_closest_marker"),
+        _ => false,
     }
 }
 
@@ -231,7 +251,7 @@ import pytest
 pytest_plugins = ["third_party_plugin"]
 
 class TestGroup:
-    def setup_class(cls):
+    def __init__(self):
         pass
 
 @pytest.fixture
@@ -297,6 +317,37 @@ class TestGroup:
     }
 
     #[test]
+    fn checks_only_unsupported_members_on_requests_and_nodes() {
+        let findings = check_pytest_file(
+            Utf8Path::new("test_request.py"),
+            r#"
+import pytest
+
+class TestGroup:
+    @classmethod
+    def setup_class(cls): pass
+    @classmethod
+    def teardown_class(cls): pass
+    def setup_method(self): pass
+    def teardown_method(self): pass
+    @pytest.fixture
+    def value(self, request):
+        request.addfinalizer(lambda: None)
+        return request.getfixturevalue(request.param.name)
+    def test_one(self, request, value):
+        assert request.node.get_closest_marker("slow")
+        assert request.node.name in request.node.nodeid
+        request.node.add_marker("later")
+        assert request.config
+"#,
+            PythonVersion::PY312,
+        );
+        assert_eq!(findings.len(), 2);
+        assert!(findings[0].message.contains("request.node.add_marker"));
+        assert!(findings[1].message.contains("request.config"));
+    }
+
+    #[test]
     fn accepts_direct_parametrization_and_unrelated_request_names() {
         let findings = check_pytest_file(
             Utf8Path::new("tests/test_clean.py"),
@@ -351,7 +402,7 @@ def configured(request):
             r"
 class TestHelper:
     __test__ = False
-    def setup_class(cls):
+    def __init__(self):
         pass
 ",
             PythonVersion::PY312,
