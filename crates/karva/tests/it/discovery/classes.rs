@@ -330,9 +330,7 @@ class TestChild(Base):
 
 #[test]
 fn inherited_failure_with_long_base_uses_base_source() {
-    let padding = (0..200)
-        .map(|index| format!("padding_{index} = {index}\n"))
-        .collect::<String>();
+    let padding = "# padding\n".repeat(200);
     let base =
         format!("{padding}\nclass Base:\n    def test_inherited(self):\n        assert False\n");
     let context = TestContext::with_files([
