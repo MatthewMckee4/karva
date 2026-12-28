@@ -1358,6 +1358,61 @@ passes silently when filters were given. Use `fail` to always fail,
 
 ---
 
+#### `pytest-discovery`
+
+Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
+when no explicit filename patterns are configured.
+
+**Default value**: `false`
+
+**Type**: `true | false`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    pytest-discovery = true
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    pytest-discovery = true
+    ```
+
+---
+
+#### `python-files`
+
+Limit directory discovery to Python files matching these glob patterns.
+Overrides pytest's `python_files`. An empty list selects no test files.
+Explicit file selectors and `conftest.py` are unaffected.
+
+**Default value**: `["*.py"]`
+
+**Type**: `list[str]`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    python-files = ["spec_*.py", "*_spec.py"]
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    python-files = ["spec_*.py", "*_spec.py"]
+    ```
+
+---
+
 #### `random-seed`
 
 Seed used to randomize test order when [`shuffle`](#shuffle) is enabled.

@@ -7,29 +7,55 @@ use crate::options::{Config, DEFAULT_PROFILE, TestOptions};
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
 /// Supported subset of `[tool.pytest]`; unrelated pytest options are ignored.
 pub struct PytestOptions {
+    /// Filename patterns from native pytest TOML configuration.
+    python_files: Option<PytestList>,
+
     /// Legacy pytest options stored in `pyproject.toml`.
     ini_options: Option<PytestIniOptions>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
-/// Warning policy from `[tool.pytest.ini_options]`.
+/// Supported settings from `[tool.pytest.ini_options]`.
 struct PytestIniOptions {
+    /// Shell-style filename patterns for directory collection.
+    python_files: Option<PytestList>,
+
     /// Ordered Python warning filters; later matching entries win.
-    filterwarnings: Option<WarningFilters>,
+    filterwarnings: Option<PytestList>,
 
     /// Whether pytest collects test classes imported with `from module import TestClass`.
     collect_imported_tests: Option<bool>,
 }
 
-/// Pytest accepts either a TOML array or a newline-separated INI value.
+/// Pytest accepts either a TOML array or a string split according to the option.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(untagged)]
-enum WarningFilters {
-    Lines(String),
+enum PytestList {
+    String(String),
     List(Vec<String>),
 }
 
 impl PytestOptions {
+    /// Import explicit patterns only. Unconfigured projects keep broad discovery.
+    pub(super) fn apply_python_files(&self, config: &mut Config) {
+        let Some(patterns) = self
+            .python_files
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.python_files.as_ref())
+        else {
+            return;
+        };
+        let options = config
+            .profile
+            .entry(DEFAULT_PROFILE.to_owned())
+            .or_default();
+        let test = options.test.get_or_insert_default();
+        test.python_files.get_or_insert_with(|| match patterns {
+            PytestList::List(patterns) => patterns.clone(),
+            PytestList::String(line) => line.split_whitespace().map(str::to_owned).collect(),
+        });
+    }
+
     /// Imports warning policy into the default profile without overriding an
     /// explicit Karva list, including an empty list. Normal profile and CLI
     /// resolution can replace the imported policy later.
@@ -46,8 +72,8 @@ impl PytestOptions {
             let test = options.test.get_or_insert_with(TestOptions::default);
             if test.warning_filters.is_none() {
                 test.warning_filters = Some(match filters {
-                    WarningFilters::List(filters) => filters.clone(),
-                    WarningFilters::Lines(lines) => lines
+                    PytestList::List(filters) => filters.clone(),
+                    PytestList::String(lines) => lines
                         .lines()
                         .map(str::trim)
                         .filter(|line| !line.is_empty())

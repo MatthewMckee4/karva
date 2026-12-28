@@ -4,6 +4,7 @@ use std::thread;
 use anyhow::{Context as _, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use crossbeam_channel::unbounded;
+use globset::{GlobBuilder, GlobSet};
 use ignore::types::Types;
 use ignore::{WalkBuilder, WalkState};
 use karva_collector::{
@@ -22,6 +23,9 @@ pub struct ParallelCollector<'a> {
     /// Syntax and discovery rules shared with single-file collection.
     settings: CollectionSettings<'a>,
 
+    /// Optional directory-only filter, compiled once for all roots.
+    python_files: Option<GlobSet>,
+
     /// Keep discovery within the requested execution parallelism.
     num_workers: usize,
 }
@@ -38,7 +42,25 @@ impl<'a> ParallelCollector<'a> {
             cwd,
             settings,
             num_workers,
+            python_files: None,
         }
+    }
+
+    /// Match relative patterns against trailing path components at any depth.
+    pub(super) fn with_python_files(mut self, patterns: Option<&[String]>) -> Result<Self> {
+        if let Some(patterns) = patterns {
+            let mut builder = GlobSet::builder();
+            for pattern in patterns {
+                builder.add(
+                    GlobBuilder::new(&format!("**/{pattern}"))
+                        .literal_separator(true)
+                        .build()
+                        .with_context(|| format!("invalid python-files pattern `{pattern}`"))?,
+                );
+            }
+            self.python_files = Some(builder.build()?);
+        }
+        Ok(self)
     }
 
     /// Walks a directory concurrently while serializing package mutation on a receiver thread.
@@ -104,6 +126,13 @@ impl<'a> ParallelCollector<'a> {
                 let Ok(file_path) = Utf8PathBuf::from_path_buf(entry.into_path()) else {
                     return WalkState::Continue;
                 };
+
+                if let Some(patterns) = &self.python_files
+                    && matches!(ModuleType::from(&file_path), ModuleType::Test)
+                    && !patterns.is_match(&file_path)
+                {
+                    return WalkState::Continue;
+                }
 
                 match collect_file_for_scheduling(&file_path, self.cwd, &self.settings, &[]) {
                     Ok(Some(module)) => {

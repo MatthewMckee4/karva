@@ -920,6 +920,23 @@
             }
           ]
         },
+        "pytest-discovery": {
+          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "python-files": {
+          "description": "Limit directory discovery to Python files matching these glob patterns.\nOverrides pytest's `python_files`. An empty list selects no test files.\nExplicit file selectors and `conftest.py` are unaffected.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "random-seed": {
           "description": "Seed used to randomize test order when [`shuffle`](#shuffle) is enabled.\n\nWhen omitted, Karva generates and prints a seed for the run. Setting a\nseed does not enable shuffling by itself.",
           "type": [

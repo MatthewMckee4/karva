@@ -20,7 +20,8 @@ pub(super) fn collect_tests(project: &Project, num_workers: usize) -> Result<Col
     tracing::debug!(target: "karva_runner::orchestration", path_count = test_paths.len(), "Found test paths");
 
     let collector =
-        ParallelCollector::new(project.cwd(), collection_settings(project), num_workers);
+        ParallelCollector::new(project.cwd(), collection_settings(project), num_workers)
+            .with_python_files(project.settings().test().python_files.as_deref())?;
     let collection_start_time = std::time::Instant::now();
     let collected = collector.collect_all(test_paths)?;
     tracing::info!(target: "karva_runner::orchestration",
