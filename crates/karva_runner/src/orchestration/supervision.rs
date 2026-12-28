@@ -1,6 +1,7 @@
 //! Worker supervision state and its focused process/event façade.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -112,8 +113,10 @@ impl WorkerSupervisor {
     }
 
     /// Writes inline snapshots received from every generation; call after the final events.
-    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) {
-        self.dispatcher.apply_inline_updates(cwd);
+    ///
+    /// Returns the contents written to each changed file, keyed by canonical path.
+    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) -> HashMap<PathBuf, String> {
+        self.dispatcher.apply_inline_updates(cwd)
     }
 
     /// Takes final aggregation after materializing deferred crash results.

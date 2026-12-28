@@ -48,7 +48,7 @@ colored = { workspace = true }
 crossbeam-channel = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }
-notify-debouncer-mini = { workspace = true }
+notify = { workspace = true }
 pyo3 = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true }
