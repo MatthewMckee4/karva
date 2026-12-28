@@ -152,7 +152,7 @@ const READER_INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Interrupts one reader thread, tolerating a stream already closed by its peer.
 fn shutdown_reader(stream: &ControllerStream) -> Result<()> {
     stream
-        .shutdown()
+        .interrupt()
         .or_else(|error| {
             if error.kind() == ErrorKind::NotConnected {
                 Ok(())

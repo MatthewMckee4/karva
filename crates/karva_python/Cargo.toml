@@ -23,5 +23,8 @@ karva_worker = { workspace = true }
 
 pyo3 = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { workspace = true }
+
 [lints]
 workspace = true

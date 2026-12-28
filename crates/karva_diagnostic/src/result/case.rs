@@ -283,7 +283,7 @@ impl TestCaseIdentity {
         Self {
             module_name: function_name.module_path().module_name().to_string(),
             name,
-            full_name: test_case_name.to_string(),
+            full_name: test_case_name.full_name(),
             parameter_indices: test_case_name.parameter_indices().clone(),
         }
     }

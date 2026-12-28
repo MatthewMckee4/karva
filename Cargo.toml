@@ -66,6 +66,7 @@ libc = { version = "0.2.178" }
 lsp-server = { version = "0.10.0" }
 lsp-types = { package = "gen-lsp-types", version = "0.10.0", features = ["url"] }
 markdown = { version = "1.0.0" }
+mimalloc = { version = "0.1.48", default-features = false }
 notify = { version = "8.2.0" }
 once_cell = { version = "1.21.3" }
 pretty_assertions = { version = "1.4.1" }
