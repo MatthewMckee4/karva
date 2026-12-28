@@ -186,4 +186,35 @@ impl DiscoveredTestFunction {
     pub(crate) fn source_file(&self) -> &SourceFile {
         self.definition.source_file()
     }
+
+    /// Returns the discovered class object for pytest-style class lifecycle hooks.
+    pub(crate) fn class_object(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.method
+            .as_ref()
+            .map(|method| method.class.clone_ref(py).into_any())
+    }
+
+    /// Invokes one class-level xUnit lifecycle hook when it exists.
+    pub(crate) fn run_class_hook(
+        py: Python<'_>,
+        class: &Bound<'_, PyAny>,
+        name: &str,
+    ) -> PyResult<bool> {
+        let Ok(hook) = class.getattr(name) else {
+            return Ok(false);
+        };
+        let takes_class = py
+            .import("inspect")?
+            .getattr("signature")?
+            .call1((&hook,))
+            .and_then(|signature| signature.getattr("parameters"))?
+            .len()?
+            > 0;
+        if takes_class {
+            hook.call1((class,))?;
+        } else {
+            hook.call0()?;
+        }
+        Ok(true)
+    }
 }

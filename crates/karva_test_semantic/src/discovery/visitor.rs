@@ -1006,12 +1006,7 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
 
 /// Reject setup that would silently change test behavior if skipped.
 fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), String> {
-    for lifecycle in [
-        "setup_method",
-        "teardown_method",
-        "setup_class",
-        "teardown_class",
-    ] {
+    for lifecycle in ["setup_method", "teardown_method"] {
         if class.getattr(lifecycle).is_ok() {
             return Err(format!(
                 "test class `{name}` uses unsupported xUnit lifecycle method `{lifecycle}`"

@@ -35,6 +35,178 @@ class TestCounter:
 }
 
 #[test]
+fn class_hooks_run_once_around_all_methods_and_support_inheritance() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+events = []
+
+class Base:
+    def setup_class(cls):
+        events.append("setup:" + cls.__name__)
+
+    def teardown_class(cls):
+        events.append("teardown:" + cls.__name__)
+
+class TestHooks(Base):
+    def test_first(self):
+        events.append("first")
+
+    def test_second(self):
+        events.append("second")
+
+def test_hook_order():
+    assert events == ["setup:TestHooks", "first", "second", "teardown:TestHooks"]
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestHooks::test_first
+            PASS [TIME] test_classes::TestHooks::test_second
+            PASS [TIME] test_classes::test_hook_order
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_hooks_are_not_repeated_for_retries() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import os
+
+setups = 0
+teardowns = 0
+
+class TestRetryHooks:
+    @classmethod
+    def setup_class(cls):
+        global setups
+        setups += 1
+
+    @classmethod
+    def teardown_class(cls):
+        global teardowns
+        teardowns += 1
+
+    def test_flaky(self):
+        assert setups == 1
+        if os.environ["KARVA_ATTEMPT"] == "1":
+            assert False
+
+def test_after_class():
+    assert teardowns == 1
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+      TRY 1 FAIL [TIME] test_classes::TestRetryHooks::test_flaky
+      TRY 2 PASS [TIME] test_classes::TestRetryHooks::test_flaky
+            PASS [TIME] test_classes::test_after_class
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (1 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test_classes::TestRetryHooks::test_flaky
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn skipped_class_does_not_run_class_hooks() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+events = []
+
+@pytest.mark.skip(reason="disabled")
+class TestSkipped:
+    @classmethod
+    def setup_class(cls):
+        events.append("setup")
+
+    @classmethod
+    def teardown_class(cls):
+        events.append("teardown")
+
+    def test_never_runs(self):
+        assert False
+
+def test_hooks_were_not_called():
+    assert events == []
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::test_hooks_were_not_called
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_setup_failure_blocks_methods_and_skips_teardown() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestBroken:
+    @classmethod
+    def setup_class(cls):
+        raise RuntimeError("class setup failed")
+
+    @classmethod
+    def teardown_class(cls):
+        raise AssertionError("must not run")
+
+    def test_first(self):
+        assert False
+
+    def test_second(self):
+        assert False
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+           ERROR [TIME] test_classes::TestBroken::test_first
+           ERROR [TIME] test_classes::TestBroken::test_second
+
+    failures:
+
+    test_classes::TestBroken::test_first:
+    test_classes::TestBroken::test_second:
+
+    error[class-lifecycle]: Class `<temp_dir>/test_classes.py::TestBroken` setup_class failed: RuntimeError: class setup failed
+
+    ────────────
+         Summary [TIME] 2 tests run: 0 passed, 2 errors, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn class_marks_skip_and_xfail_are_inherited() {
     let context = TestContext::with_file(
         "test_classes.py",
