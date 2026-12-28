@@ -32,6 +32,9 @@ pub struct ModuleDefinitions {
     /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
     pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
 
+    /// Sparse method metadata, including the source of inherited tests.
+    pub selectors: Option<Box<karva_collector::Selectors>>,
+
     pub doctests: Vec<CollectedDoctest>,
 
     pub fixtures: Vec<StmtFunctionDef>,
@@ -417,6 +420,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         stmt_function_def: StmtFunctionDef,
         case_filter: Option<Vec<usize>>,
         selector: String,
+        source_file: Option<SourceFile>,
     ) {
         self.try_import_module();
 
@@ -516,6 +520,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 selector,
                 function: py_function.unbind(),
                 method,
+                source_file,
             },
             case_filter,
             class_fixtures,
@@ -967,6 +972,7 @@ pub fn discover(
     let ModuleDefinitions {
         body,
         tests: test_function_defs,
+        selectors,
         doctests,
         fixtures: fixture_function_defs,
     } = definitions;
@@ -1011,7 +1017,12 @@ pub fn discover(
             continue;
         }
 
-        visitor.process_test_function(test_function_def, case_filter, selector);
+        visitor.process_test_function(
+            test_function_def,
+            case_filter,
+            selector,
+            selectors.as_ref().and_then(|s| s.source(index)).cloned(),
+        );
     }
 
     visitor.process_doctests(doctests);

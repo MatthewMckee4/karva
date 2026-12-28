@@ -35,12 +35,12 @@ class TestCheckout:
 Run a method with `uv run karva test tests/test_checkout.py::TestCheckout::test_receipt`.
 Use `__test__ = False` to exclude a class.
 
-Karva can discover inherited methods from base classes in the same file.
-Function-scoped fixtures defined on a test class are supported. They receive
-the same instance as the test method, including for class-level autouse setup.
-Imported base classes and class-scoped fixture lifetimes are not supported yet.
-Compare the collected cases before switching suites that use these patterns.
-Custom constructors and xUnit lifecycle methods produce diagnostics.
+Karva discovers inherited methods from the same file and direct project-local
+imports such as `from base import Base`. Function-scoped fixtures defined on
+a test class receive the same instance as the test method. Broader fixtures
+share a separate instance of the concrete class. Use `scope="class"` to
+share a fixture across methods. Custom constructors and xUnit lifecycle
+methods produce diagnostics.
 
 ## Project and path discovery
 

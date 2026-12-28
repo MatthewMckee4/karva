@@ -143,7 +143,22 @@ impl PackageRunner<'_, '_> {
                 .chain(&*input.fixtures.use_dependencies)
                 .chain(&*input.fixtures.auto_use)
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
-        let request = uses_request.then(|| RequestContext::new(input));
+        let request = if uses_request {
+            match RequestContext::new(py, input, self.context.cwd()) {
+                Ok(request) => Some(request),
+                Err(error) => {
+                    return PreparedFixtures {
+                        test_instance: None,
+                        function_arguments: FixtureArguments::default(),
+                        setup_result: Err(request_setup_error(&error)),
+                        skipped_setup: None,
+                        function_finalizers: None,
+                    };
+                }
+            }
+        } else {
+            None
+        };
         let active_request = request.as_ref();
         let (test_instance, instance_error) = match input.test.new_instance(py) {
             Ok(instance) => (instance, None),

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use karva_python_semantic::QualifiedFunctionName;
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
+use pyo3::types::{PyList, PyModule};
 use ruff_python_ast::{Parameters, StmtFunctionDef};
 use ruff_source_file::SourceFile;
 use ruff_text_size::TextRange;
@@ -25,6 +25,7 @@ pub(in crate::discovery) struct Binding {
     pub(in crate::discovery) selector: String,
     pub(in crate::discovery) function: Py<PyAny>,
     pub(in crate::discovery) method: Option<Method>,
+    pub(in crate::discovery) source_file: Option<SourceFile>,
 }
 
 /// Represents a single executable test discovered from Python source code.
@@ -69,6 +70,7 @@ impl DiscoveredTestFunction {
             selector,
             function: py_function,
             method,
+            source_file,
         } = binding;
         let name = QualifiedFunctionName::new(selector, module.module_path().clone());
 
@@ -93,7 +95,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::function(
                 name,
                 stmt_function_def,
-                module.source_file(),
+                source_file.unwrap_or_else(|| module.source_file()),
             )),
             py_function,
             method,
@@ -208,5 +210,53 @@ impl DiscoveredTestFunction {
 
     pub(crate) fn source_file(&self) -> &SourceFile {
         self.definition.source_file()
+    }
+
+    /// Returns markers attached to this test, nearest node first.
+    pub(crate) fn markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        collect_pytest_marks(self.py_function.bind(py), &mut markers);
+        if let Some(owner) = &self.method {
+            collect_pytest_marks(owner.class.bind(py).as_any(), &mut markers);
+        }
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+
+    /// Returns only marks attached to the containing module.
+    pub(crate) fn module_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+
+    /// Returns marks attached to the containing class and module, nearest node first.
+    pub(crate) fn class_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        if let Some(owner) = &self.method {
+            collect_pytest_marks(owner.class.bind(py).as_any(), &mut markers);
+        }
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+}
+
+fn collect_pytest_marks(value: &Bound<'_, PyAny>, markers: &mut Vec<Py<PyAny>>) {
+    let Ok(marks) = value
+        .getattr("pytestmark")
+        .or_else(|_| value.get_item("pytestmark"))
+    else {
+        return;
+    };
+    if let Ok(list) = marks.cast::<PyList>() {
+        markers.extend(list.iter().map(Bound::unbind));
+    } else {
+        markers.push(marks.unbind());
     }
 }
