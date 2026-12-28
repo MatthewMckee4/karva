@@ -146,6 +146,11 @@ class FixtureRequest:
         return _CONFIG
 
     @property
+    def cls(self) -> type | None:
+        """The test class for a function- or class-scoped request."""
+        return self._state.cls
+
+    @property
     def node(self) -> _Node:
         return _Node(
             self._state.node_name,

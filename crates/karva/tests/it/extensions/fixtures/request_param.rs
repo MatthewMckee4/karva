@@ -50,6 +50,7 @@ fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")]
                 assert request.node.name == "test_node"
                 assert request.node.nodeid.endswith("::test_node")
                 marker = request.node.get_closest_marker("case")
+                assert request.cls is None
                 assert [m.name for m in request.node.iter_markers()] == ["case"]
                 assert list(request.node.iter_markers("missing")) == []
                 assert marker.name == "case"
@@ -187,6 +188,7 @@ fn request_node_uses_scope_node_for_module_fixtures(#[values("karva", "pytest")]
 
             @{framework}.fixture(scope="module")
             def inspect_node(request):
+                assert not hasattr(request, "cls")
                 assert request.node.name == "test_node.py"
                 assert request.node.nodeid == "test_node.py"
                 return True
@@ -221,10 +223,13 @@ fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] 
             @{framework}.fixture(scope="class")
             def inspect_node(request):
                 if request.node.name == "TestThing":
+                    assert request.cls is TestThing
+                    request.cls.ready = True
                     assert request.node.nodeid == "test_node.py::TestThing"
                     assert request.node.get_closest_marker("classmark").name == "classmark"
                     assert request.node.get_closest_marker("modulemark").name == "modulemark"
                 else:
+                    assert request.cls is None
                     assert request.node.name == "test_module"
                     assert request.node.nodeid == "test_node.py::test_module"
                     assert request.node.get_closest_marker("classmark") is None
@@ -236,6 +241,7 @@ fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] 
             class TestThing:
                 @pytest.mark.methodmark
                 def test_class(self, inspect_node):
+                    assert self.ready
                     assert inspect_node
 
             def test_module(inspect_node):

@@ -21,6 +21,7 @@ pub(super) struct RequestContext {
     node_name: String,
     nodeid: String,
     node_markers: Vec<Py<PyAny>>,
+    test_class: Option<Py<PyAny>>,
     class_node_name: Option<String>,
     class_nodeid: Option<String>,
     class_markers: Vec<Py<PyAny>>,
@@ -133,6 +134,7 @@ impl RequestContext {
                 .into_iter()
                 .chain(input.test.markers(py))
                 .collect(),
+            test_class: input.test.class_object(py),
             class_node_name,
             class_nodeid,
             class_markers: input.test.class_markers(py),
@@ -362,6 +364,21 @@ impl FixtureRequestState {
             self.scope,
             &guard,
         )
+    }
+
+    #[getter]
+    fn cls(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if !matches!(self.scope, FixtureScope::Function | FixtureScope::Class) {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(format!(
+                "cls not available in {}-scoped context",
+                self.scope.name()
+            )));
+        }
+        Ok(self
+            .context
+            .test_class
+            .as_ref()
+            .map(|class| class.clone_ref(py)))
     }
 
     #[getter]

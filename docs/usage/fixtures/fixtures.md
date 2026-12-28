@@ -154,6 +154,7 @@ fixture or indirect parametrization.
 | `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
+| `cls` | The test class or `None` for a standalone test. Available in function and class scopes. |
 | `node` | A read-only node with `name`, `nodeid`, `iter_markers()`, and `get_closest_marker()`. |
 | `config.getoption(name, default=..., skip=False)` | Look up an explicit value in `KARVA_PYTEST_OPTIONS`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
