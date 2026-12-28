@@ -604,6 +604,123 @@ def test_modify(value):
     ");
 }
 
+/// Karva scans every module at first and follows changes once enough have been
+/// visited. 3,000 modules reach the second strategy within 50 attempts.
+#[rstest]
+fn restores_registries_however_they_appear(#[values(10, 3000)] modules: usize) {
+    let context = TestContext::new();
+    context.write_file(
+        "test.py",
+        &r#"
+import os
+import sys
+import types
+import warnings
+import karva
+
+KEY = "__warningregistry__"
+modules = [types.ModuleType(f"generated{index}") for index in range(MODULES)]
+sys.modules.update({module.__name__: module for module in modules})
+sys.modules["alias"] = modules[0]  # Reachable twice, like `posixpath`.
+removed = types.ModuleType("removed")
+namespace = types.SimpleNamespace()
+sys.modules["namespace"] = namespace
+sys.modules["blocked"] = None
+
+original = {"sentinel": 1}
+modules[0].__warningregistry__ = original
+namespace.__warningregistry__ = {"namespace": 1}
+
+def leftovers():
+    return [
+        name for name, module in list(sys.modules.items())
+        if hasattr(module, KEY) and module not in (*modules[:3], namespace)
+    ]
+
+def warn_from(module, message):
+    exec(f"import warnings; warnings.warn({message!r})", module.__dict__)
+
+def warn_from_c(module):
+    # `PyErr_WarnEx` attributes the warning to the calling frame.
+    exec("import ctypes; ctypes.pythonapi.PyErr_WarnEx("
+         "ctypes.py_object(UserWarning), b'raised in C', ctypes.c_ssize_t(1))",
+         module.__dict__)
+
+@karva.fixture(scope="session", auto_use=True)
+def session_warning():
+    warn_from(modules[1], "session setup")
+    yield
+    assert modules[0].__warningregistry__ is original
+    assert original == {"sentinel": 1}
+    assert namespace.__warningregistry__ == {"namespace": 1}
+    assert leftovers() == []
+    warn_from(modules[1], "session teardown")
+
+@karva.fixture(scope="module", auto_use=True)
+def module_warning(session_warning):
+    warn_from(modules[2], "module setup")
+    yield
+
+@karva.tags.parametrize("value", list(range(60)))
+def test_registries(value):
+    assert modules[0].__warningregistry__ == {}
+    assert namespace.__warningregistry__ == {}
+    if value:
+        assert leftovers() == []
+
+    warn_from(modules[0], "existing")
+    warn_from(modules[0], "existing")
+    warn_from(modules[3], "new")
+    warn_from_c(modules[4])
+    modules[5].__warningregistry__ = {"manual": value}
+    vars(modules[6])["".join(["__warning", "registry__"])] = {}
+    namespace.__warningregistry__ = {"replaced": value}
+
+    sys.modules.pop("imported", None)
+    import imported
+    replacement = types.ModuleType("replaced")
+    replacement.__warningregistry__ = {}
+    sys.modules["replaced"] = replacement
+    if sys.modules.pop("removed", None) is None:
+        removed.__warningregistry__ = {"while removed": value}
+        sys.modules["removed"] = removed
+
+    warnings.simplefilter("ignore")
+    warn_from(modules[7], "ignored")
+    assert value != 30 or os.environ["KARVA_ATTEMPT"] == "2"
+"#
+        .replace("MODULES", &modules.to_string()),
+    );
+    context.write_file(
+        "imported.py",
+        "import warnings\nwarnings.warn('imported during test')\n",
+    );
+    insta::allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel().args([
+            "--status-level=none", "--retry=1",
+        ]), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+
+        warnings:
+          <string>:1: UserWarning: existing (61 emitted)
+          <string>:1: UserWarning: module setup (1 emitted)
+          <string>:1: UserWarning: new (61 emitted)
+          <string>:1: UserWarning: raised in C (61 emitted)
+          <string>:1: UserWarning: session setup (1 emitted)
+          <string>:1: UserWarning: session teardown (1 emitted)
+          imported.py:2: UserWarning: imported during test (61 emitted)
+
+        ────────────
+             Summary [TIME] 60 tests run: 60 passed (1 flaky), 0 skipped
+           FLAKY 2/2 [TIME] test::test_registries(value=30)
+
+        ----- stderr -----
+        ");
+    }
+}
+
 #[test]
 fn cached_filter_syntax_resolves_replaced_categories() {
     let context = TestContext::with_file(

@@ -1,13 +1,15 @@
 //! Python warning capture spanning collection or one setup/call/teardown attempt.
 
 use karva_diagnostic::{Diagnostic, Severity, TestWarning};
-use pyo3::exceptions::PyAttributeError;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyList};
 
+use self::registries::registry_namespaces;
 use crate::Context;
+
+mod registries;
 
 /// An entered Python capture window that must be finished after user code.
 pub struct WarningCapture(Py<PyAny>);
@@ -84,11 +86,9 @@ struct SavedRegistry {
 impl WarningRegistries {
     /// Clears suppression while keeping original objects alive for restoration.
     fn start(&mut self, py: Python<'_>) -> PyResult<()> {
-        let modules = module_snapshot(py)?;
         let key = intern!(py, "__warningregistry__");
-        for module in modules.iter_borrowed() {
-            if let Some(namespace) = module_namespace(&module)?
-                && let Some(registry) = namespace.get_item(key)?
+        for namespace in registry_namespaces(py)? {
+            if let Some(registry) = namespace.get_item(key)?
                 && registry.is_instance_of::<PyDict>()
             {
                 self.saved.push(SavedRegistry {
@@ -96,20 +96,21 @@ impl WarningRegistries {
                     original: registry.clone().unbind(),
                     contents: registry.call_method0("copy")?.unbind(),
                 });
-                registry.call_method0("clear")?;
             }
+        }
+        // Clearing only after every copy keeps the contents of a registry that is
+        // reachable twice, such as `posixpath` through `os.path`.
+        for saved in &self.saved {
+            saved.original.bind(py).call_method0("clear")?;
         }
         Ok(())
     }
 
     /// Removes registries created inside the window and restores saved contents.
     fn finish(&mut self, py: Python<'_>) -> PyResult<()> {
-        let modules = module_snapshot(py)?;
         let key = intern!(py, "__warningregistry__");
-        for module in modules.iter_borrowed() {
-            if let Some(namespace) = module_namespace(&module)?
-                && namespace.contains(key)?
-            {
+        for namespace in registry_namespaces(py)? {
+            if namespace.contains(key)? {
                 namespace.del_item(key)?;
             }
         }
@@ -120,28 +121,6 @@ impl WarningRegistries {
             saved.namespace.bind(py).set_item(key, original)?;
         }
         Ok(())
-    }
-}
-
-/// Freezes iteration before registry callbacks can change the imported modules.
-fn module_snapshot(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
-    let modules = py.import("sys")?.getattr("modules")?;
-    py.get_type::<PyTuple>()
-        .call1((modules.call_method0("values")?,))?
-        .cast_into()
-        .map_err(Into::into)
-}
-
-/// Uses module dictionaries directly, preserving support for non-module entries
-/// in `sys.modules` that expose a dictionary namespace.
-fn module_namespace<'py>(module: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyDict>>> {
-    if let Ok(module) = module.cast::<PyModule>() {
-        return Ok(Some(module.dict()));
-    }
-    match module.getattr(intern!(module.py(), "__dict__")) {
-        Ok(namespace) => Ok(namespace.cast_into::<PyDict>().ok()),
-        Err(error) if error.is_instance_of::<PyAttributeError>(module.py()) => Ok(None),
-        Err(error) => Err(error),
     }
 }
 
