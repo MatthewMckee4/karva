@@ -25,6 +25,11 @@ The checker also warns about other pytest hooks, unsupported test class
 constructors and unsupported `request` attributes. It reports syntax and UTF-8
 errors and continues checking the remaining files.
 
+For literal `request.config.getoption` calls, the checker points to matching
+`parser.addoption` declarations in scanned parent or local conftests and possible
+plugin modules. Include these files in the scan. Karva does not run
+`pytest_addoption` or infer option values.
+
 After the check passes, compare `uv run karva test` with your pytest run.
 The checker scans Python files regardless of test filename patterns. It
 cannot verify collection, imports or runtime behaviour.

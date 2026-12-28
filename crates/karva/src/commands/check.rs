@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use ignore::WalkBuilder;
 use karva_cli::CheckCommand;
-use karva_collector::{CompatibilityFinding, check_pytest_file};
+use karva_collector::{CompatibilityFinding, PytestCompatibility};
 use karva_python_semantic::current_python_version;
 
 use crate::ExitStatus;
@@ -40,6 +40,7 @@ pub fn check(args: CheckCommand) -> Result<ExitStatus> {
     }
     let mut findings = BTreeSet::new();
     let version = current_python_version();
+    let mut report = PytestCompatibility::default();
     for path in paths {
         let bytes = std::fs::read(&path).with_context(|| format!("failed to read `{path}`"))?;
         let Ok(source) = String::from_utf8(bytes) else {
@@ -53,8 +54,9 @@ pub fn check(args: CheckCommand) -> Result<ExitStatus> {
             });
             continue;
         };
-        findings.extend(check_pytest_file(&path, &source, version));
+        report.check_file(&path, &source, version);
     }
+    findings.extend(report.findings(&cwd));
     let mut stdout = std::io::stdout().lock();
     for finding in &findings {
         write_finding(&mut stdout, finding, &cwd)?;
