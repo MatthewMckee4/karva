@@ -48,6 +48,7 @@ __all__ = [
     "capsys",
     "capsysbinary",
     "class_mocker",
+    "doctest_namespace",
     "mocker",
     "module_mocker",
     "monkeypatch",
@@ -613,3 +614,9 @@ def anyio_backend_options(anyio_backend: object) -> dict[str, object]:
     from karva._anyio import backend_spec
 
     return backend_spec(anyio_backend)[1]
+
+
+@fixture(scope="session")
+def doctest_namespace() -> dict[str, object]:
+    """Provide names to inject into each doctest in this session."""
+    return {}

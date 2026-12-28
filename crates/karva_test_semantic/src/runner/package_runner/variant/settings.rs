@@ -71,6 +71,8 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let signature = self.input.test.parameters();
         // Fixture-only parameters still distinguish cases in reports and snapshots.
         let render_parameters = |name_only: &[&str]| {
+            // Doctest wrapper arguments are internal and must not change case IDs.
+            let signature = signature?;
             let call_arguments = function_arguments
                 .iter()
                 .map(|(name, value)| (name.as_str(), value));
@@ -81,7 +83,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             render_test_parameters(
                 self.py,
                 call_arguments.chain(fixture_only_arguments),
-                signature,
+                Some(signature),
                 name_only,
             )
         };

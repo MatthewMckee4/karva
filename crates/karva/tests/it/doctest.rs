@@ -685,3 +685,104 @@ def broken():
     </testsuites>
     "#);
 }
+
+#[test]
+fn doctest_namespace_is_shared_but_examples_have_private_globals() {
+    let context = TestContext::with_file(
+        "test_namespace.py",
+        r#"
+"""
+>>> answer
+42
+>>> answer = 0
+"""
+
+import pytest
+
+answer = -1
+
+@pytest.fixture(scope="session", autouse=True)
+def populate(doctest_namespace):
+    doctest_namespace["answer"] = 42
+
+def test_regular(doctest_namespace):
+    assert doctest_namespace["answer"] == 42
+    assert answer == -1
+
+def documented():
+    """
+    >>> answer
+    42
+    """
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_namespace::test_regular(doctest_namespace)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--doctest-modules"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_namespace::doctest:@module
+            PASS [TIME] test_namespace::test_regular(doctest_namespace)
+            PASS [TIME] test_namespace::doctest:documented
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn doctest_namespace_excludes_names_created_by_other_docstrings() {
+    let context = TestContext::with_file(
+        "test_private.py",
+        r#"
+"""
+>>> private_name = 42
+"""
+
+def documented():
+    """
+    >>> private_name
+    42
+    """
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--doctest-modules"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_private::doctest:@module
+            FAIL [TIME] test_private::doctest:documented
+
+    failures:
+
+    test_private::doctest:documented:
+
+    error[test-failure]: Test `doctest:documented` failed
+     --> test_private.py:8:5
+      |
+    8 |     >>> private_name
+      |     ^^^
+    info: Unexpected exception:
+            NameError: name 'private_name' is not defined
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

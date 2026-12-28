@@ -24,7 +24,7 @@ def _block(label, value):
 
 
 def _function(test):
-    def run():
+    def run(doctest_namespace):
         fresh = doctest.DocTest(
             test.examples,
             test.globs,
@@ -33,6 +33,7 @@ def _function(test):
             test.lineno,
             test.docstring,
         )
+        fresh.globs.update(doctest_namespace)
         try:
             doctest.DebugRunner().run(fresh)
         except doctest.DocTestFailure as error:
@@ -56,7 +57,7 @@ def _function(test):
 
 
 def _missing(reason):
-    def run():
+    def run(doctest_namespace):
         import karva
 
         karva.skip(reason)
@@ -84,7 +85,7 @@ fn runtime(py: Python<'_>) -> PyResult<&Bound<'_, PyDict>> {
         .map(|namespace| namespace.bind(py))
 }
 
-/// Returns zero-argument callables keyed by their stdlib doctest object name.
+/// Maps stdlib doctest names to callables that accept the `doctest_namespace` fixture.
 pub fn find_doctest_functions<'py>(
     py: Python<'py>,
     module: &Bound<'py, PyModule>,

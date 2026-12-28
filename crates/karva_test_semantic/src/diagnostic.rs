@@ -965,21 +965,23 @@ fn handle_failed_function_call(
         Span::from(source_file.clone()).with_range(primary_range.unwrap_or(range)),
     ));
 
-    if !arguments.is_empty() {
+    if let Some(parameters) = parameters
+        && !arguments.is_empty()
+    {
         diagnostic.info(format!(
             "{} ran with arguments:",
             function_kind.capitalised()
         ));
-    }
 
-    for (name, value) in arguments.iter_in_signature_order(parameters) {
-        let truncated_value = truncated_str(value.bind(py));
-        let truncated_name = truncate_string(name);
-        let argument = SubDiagnostic::new(
-            Severity::Info,
-            format!("  `{truncated_name}`: `{truncated_value}`"),
-        );
-        diagnostic.sub(argument);
+        for (name, value) in arguments.iter_in_signature_order(Some(parameters)) {
+            let truncated_value = truncated_str(value.bind(py));
+            let truncated_name = truncate_string(name);
+            let argument = SubDiagnostic::new(
+                Severity::Info,
+                format!("  `{truncated_name}`: `{truncated_value}`"),
+            );
+            diagnostic.sub(argument);
+        }
     }
 
     if let Some(exception) = exception_group::extract(py, error) {
