@@ -21,8 +21,10 @@ karva_coverage_runtime = { workspace = true }
 karva_test_semantic = { workspace = true }
 karva_worker = { workspace = true }
 
-mimalloc = { workspace = true }
 pyo3 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = { workspace = true }
 
 [lints]
 workspace = true
