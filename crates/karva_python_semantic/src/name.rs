@@ -110,7 +110,7 @@ impl TestCacheKey {
     ///
     /// A case number too large for `usize` stays part of the name, so that no
     /// two keys split the same way.
-    pub(crate) fn parts(&self) -> (&str, Option<ParameterCase>) {
+    pub(super) fn parts(&self) -> (&str, Option<ParameterCase>) {
         self.case_suffix()
             .and_then(|(function, case)| {
                 let case = match case.split_once(':') {
