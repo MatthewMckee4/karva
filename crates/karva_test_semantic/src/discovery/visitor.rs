@@ -1237,7 +1237,7 @@ pub fn discover(
 /// The plugin has already been imported by the caller; this function only
 /// parses its source and inspects fixture definitions. It does not discover
 /// plugins transitively or load entry points.
-pub(crate) fn discover_explicit_plugin(
+pub(super) fn discover_explicit_plugin(
     context: &Context,
     py: Python,
     module: &mut DiscoveredModule,

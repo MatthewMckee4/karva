@@ -247,15 +247,15 @@ import karva
 
 @karva.fixture
 def tmp_path(tmp_path):
-    return tmp_path / "child"
+    assert tmp_path.is_dir()
+    return "child"
 "#,
         ),
         (
             "child/test.py",
             r#"
 def test_tmp_path(tmp_path):
-    assert tmp_path.name == "child"
-    assert tmp_path.parent.is_dir()
+    assert tmp_path == "child"
 "#,
         ),
     ]);
@@ -265,7 +265,7 @@ def test_tmp_path(tmp_path):
     exit_code: 0
     ----- stdout -----
         Starting 1 test across 1 worker
-            PASS [TIME] child.test::test_tmp_path(tmp_path=/private/var/folders/bn/_cj...)
+            PASS [TIME] child.test::test_tmp_path(tmp_path='child')
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
 

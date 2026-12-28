@@ -104,15 +104,12 @@ impl<'a> HasFixtures<'a> for DiscoveredPackage {
         fixture_name: &str,
     ) -> FixtureLookup<'a> {
         let mut providers = fixture_provider_modules(self);
-        if providers
-            .find(|module| {
-                module
-                    .fixtures()
-                    .iter()
-                    .any(|fixture| std::ptr::eq(fixture, current))
-            })
-            .is_none()
-        {
+        if !providers.any(|module| {
+            module
+                .fixtures()
+                .iter()
+                .any(|fixture| std::ptr::eq(fixture, current))
+        }) {
             return self.lookup_fixture(fixture_name);
         }
 
