@@ -331,6 +331,12 @@ pub(super) struct BuiltinFixture {
 
 const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
     BuiltinFixture {
+        name: "class_mocker",
+        scope: FixtureScope::Class,
+        signature: "class_mocker() -> Generator[MockerFixture, None, None]",
+        docstring: "Own mocks and patches for one test class.",
+    },
+    BuiltinFixture {
         name: "module_mocker",
         scope: FixtureScope::Module,
         signature: "module_mocker() -> Generator[MockerFixture, None, None]",
@@ -1569,7 +1575,7 @@ mod tests {
                 @fixture
                 def database(): pass
 
-                def test_example(database, tmp_path, mocker, module_mocker, package_mocker, session_mocker, request): pass
+                def test_example(database, tmp_path, mocker, class_mocker, module_mocker, package_mocker, session_mocker, request): pass
             "})
             .diagnostics
             .as_slice(),
