@@ -70,6 +70,7 @@ exec bwrap \
     --bind "$output_dir" "$output_dir" \
     --bind "$cache_dir" "$cache_dir" \
     --setenv HOME /tmp/karva-home \
+    --setenv PYTEST_ADDOPTS "-o cache_dir=/tmp/pytest-cache" \
     --setenv PYTHONDONTWRITEBYTECODE 1 \
     --chdir "$checkout" \
     -- "$@"
