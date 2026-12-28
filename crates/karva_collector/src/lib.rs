@@ -263,10 +263,11 @@ fn collect_source_for_scheduling_with_imports(
     let unittest = unittest_aliases(module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
+    let imported_bindings = DecoratorBindings::default();
     let imported_options = ClassMethodOptions {
         settings,
         function_names: &function_names,
-        bindings: &bindings,
+        bindings: &imported_bindings,
         constants: &imported_constants,
         imported_sources: &imported_sources,
         unittest: &unittest,
@@ -283,23 +284,16 @@ fn collect_source_for_scheduling_with_imports(
         if imports.collect_function(statement, &mut collected_module, &function_names, true) {
             continue;
         }
-        if let Stmt::ClassDef(class) = statement {
-            collect_class_methods(
-                &mut collected_module,
-                class,
-                &classes,
-                class.name.as_str(),
-                &ClassMethodOptions {
-                    settings,
-                    function_names: &function_names,
-                    bindings: &bindings,
-                    constants: &constants,
-                    imported_sources: &imported_sources,
-                    unittest: &unittest,
-                    scheduling_only: true,
-                },
-            );
-        }
+        collect_local_class(
+            &mut collected_module,
+            statement,
+            &classes,
+            &ClassMethodOptions {
+                bindings: &bindings,
+                constants: &constants,
+                ..imported_options
+            },
+        );
         static_results.observe(statement, bindings.latest(), settings);
         let expansion = match statement {
             Stmt::FunctionDef(function) => StaticExpansion::new(function, bindings.latest()),
@@ -412,10 +406,11 @@ fn collect_source_from_body(
     let unittest = unittest_aliases(&module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
+    let imported_bindings = DecoratorBindings::default();
     let imported_options = ClassMethodOptions {
         settings,
         function_names: &function_names,
-        bindings: &bindings,
+        bindings: &imported_bindings,
         constants: &imported_constants,
         imported_sources: &imported_sources,
         unittest: &unittest,
@@ -432,23 +427,16 @@ fn collect_source_from_body(
         if imports.collect_function(statement, &mut collected_module, &function_names, false) {
             continue;
         }
-        if let Stmt::ClassDef(class) = statement {
-            collect_class_methods(
-                &mut collected_module,
-                class,
-                &classes,
-                class.name.as_str(),
-                &ClassMethodOptions {
-                    settings,
-                    function_names: &function_names,
-                    bindings: &bindings,
-                    constants: &constants,
-                    imported_sources: &imported_sources,
-                    unittest: &unittest,
-                    scheduling_only: false,
-                },
-            );
-        }
+        collect_local_class(
+            &mut collected_module,
+            statement,
+            &classes,
+            &ClassMethodOptions {
+                bindings: &bindings,
+                constants: &constants,
+                ..imported_options
+            },
+        );
         if let (Some(selection), Stmt::FunctionDef(function)) = (
             select_function(
                 statement,
@@ -491,7 +479,7 @@ fn collect_imported_test_classes(
         if local_classes.contains_key(name.as_str()) || !seen.insert(name.as_str()) {
             continue;
         }
-        collect_class_methods(module, class, classes, name, options);
+        collect_class_methods(module, class, classes, name, options, None);
     }
 }
 
@@ -785,6 +773,47 @@ struct ClassMethodOptions<'a> {
     scheduling_only: bool,
 }
 
+/// A classmethod returning `type(...)` can publish a subclass under a module
+/// binding. Schedule only known inherited methods and verify the result in Python.
+fn collect_local_class(
+    module: &mut CollectedModule,
+    statement: &Stmt,
+    classes: &HashMap<&str, &StmtClassDef>,
+    options: &ClassMethodOptions<'_>,
+) {
+    if let Stmt::ClassDef(class) = statement {
+        collect_class_methods(module, class, classes, class.name.as_str(), options, None);
+    } else if let Stmt::Assign(assign) = statement
+        && let [Expr::Name(target)] = assign.targets.as_slice()
+        && !classes.contains_key(target.id.as_str())
+        && let Expr::Call(call) = assign.value.as_ref()
+        && let Expr::Attribute(factory) = call.func.as_ref()
+        && let Expr::Name(receiver) = factory.value.as_ref()
+        && let Some(base) = classes.get(receiver.id.as_str())
+    {
+        collect_class_methods(
+            module,
+            base,
+            classes,
+            target.id.as_str(),
+            options,
+            Some((receiver.id.as_str(), factory.attr.as_str())),
+        );
+    }
+}
+
+fn is_subclass_factory(method: &StmtFunctionDef) -> bool {
+    let Some(Stmt::Return(ret)) = method.body.last() else {
+        return false;
+    };
+    let Some(Expr::Call(call)) = ret.value.as_deref() else {
+        return false;
+    };
+    matches!(call.func.as_ref(), Expr::Name(name) if name.id == "type")
+        && call.arguments.args.len() == 3
+        && method.decorator_list.iter().any(|decorator| matches!(&decorator.expression, Expr::Name(name) if name.id == "classmethod"))
+}
+
 /// Collect pytest and unittest methods, including methods inherited from
 /// classes declared in the same module. The child declaration wins when it overrides a method.
 fn collect_class_methods(
@@ -793,10 +822,11 @@ fn collect_class_methods(
     classes: &HashMap<&str, &StmtClassDef>,
     class_name: &str,
     options: &ClassMethodOptions<'_>,
+    factory: Option<(&str, &str)>,
 ) {
     let unittest = is_unittest_class(class, classes, options.unittest, &mut Vec::new());
-    if (!unittest && !class_name.starts_with("Test"))
-        || class.body.iter().any(|statement| {
+    if (!unittest && (factory.is_some() || !class_name.starts_with("Test")))
+        || factory.is_none() && class.body.iter().any(|statement| {
             matches!(statement, Stmt::Assign(assign)
                 if assign.targets.iter().any(|target| matches!(target, Expr::Name(name) if name.id == "__test__"))
                     && matches!(assign.value.as_ref(), Expr::BooleanLiteral(value) if !value.value))
@@ -814,6 +844,14 @@ fn collect_class_methods(
             .any(|statement| matches!(statement, Stmt::Assign(_) | Stmt::AnnAssign(_)));
     let mut methods = Vec::new();
     collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
+    if let Some((_, name)) = factory
+        && !methods
+            .iter()
+            .any(|(_, method)| method.name.as_str() == name && is_subclass_factory(method))
+    {
+        return;
+    }
+    let mut factory_base = factory.map(|(base, _)| base);
     for (owner, function) in methods {
         let selector = format!("{class_name}::{}", function.name);
         let prefix = if unittest {
@@ -847,6 +885,13 @@ fn collect_class_methods(
         if let Some(index) = selection.add_to(module, function) {
             module.has_unittest |= unittest;
             module.set_test_function_selector(index, selector);
+            if let Some(base) = factory_base.take() {
+                module
+                    .test_function_selectors
+                    .get_or_insert_with(Box::default)
+                    .factory_bases
+                    .insert(class_name.to_owned(), base.to_owned());
+            }
             if let Some(source) = options.imported_sources.get(owner) {
                 module.set_test_function_source(index, (*source).clone());
             }

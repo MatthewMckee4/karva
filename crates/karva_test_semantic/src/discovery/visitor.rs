@@ -556,6 +556,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         stmt_function_def: StmtFunctionDef,
         cases: SelectedCases,
         selector: String,
+        factory_base: Option<&str>,
         source_file: Option<SourceFile>,
         generation_hooks: &[Py<PyAny>],
     ) {
@@ -580,15 +581,17 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 let Some(unittest) = *self
                     .valid_classes
                     .entry(class_name.to_owned())
-                    .or_insert_with(|| match validate_test_class(&class, class_name) {
-                        Ok(unittest) => unittest,
-                        Err(error) => {
-                            self.issues
-                                .push(DiscoveryIssue::Error(DiscoveryError::Import {
-                                    module_name: self.module.name().to_string(),
-                                    reason: error,
-                                }));
-                            None
+                    .or_insert_with(|| {
+                        match validate_test_class(&class, class_name, &py_module, factory_base) {
+                            Ok(unittest) => unittest,
+                            Err(error) => {
+                                self.issues
+                                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                        module_name: self.module.name().to_string(),
+                                        reason: error,
+                                    }));
+                                None
+                            }
                         }
                     })
                 else {
@@ -1227,10 +1230,14 @@ pub fn discover(
             continue;
         }
 
+        let factory_base = selector
+            .split_once("::")
+            .and_then(|(class, _)| selectors.as_ref()?.factory_base(class));
         visitor.process_test_function(
             test_function_def,
             cases,
             selector,
+            factory_base,
             selectors.as_ref().and_then(|s| s.source(index)).cloned(),
             generation_hooks,
         );
@@ -1409,7 +1416,21 @@ fn test_enabled(object: &Bound<'_, PyAny>, name: &str) -> Result<bool, String> {
 
 /// Return whether the class uses unittest, or exclude it when an inherited
 /// or computed pytest collection flag disables it at import time.
-fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<Option<bool>, String> {
+fn validate_test_class(
+    class: &Bound<'_, PyAny>,
+    name: &str,
+    module: &Bound<'_, PyModule>,
+    factory_base: Option<&str>,
+) -> Result<Option<bool>, String> {
+    if let Some(base) = factory_base {
+        let (Ok(ty), Ok(Some(parent))) = (class.cast::<PyType>(), module.dict().get_item(base))
+        else {
+            return Ok(None);
+        };
+        if class.is(&parent) || !ty.is_subclass(&parent).unwrap_or(false) {
+            return Ok(None);
+        }
+    }
     if !test_enabled(class, name)? {
         return Ok(None);
     }
@@ -1438,7 +1459,7 @@ fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<Option<bo
             ));
         }
     }
-    Ok(Some(false))
+    Ok(factory_base.is_none().then_some(false))
 }
 
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.

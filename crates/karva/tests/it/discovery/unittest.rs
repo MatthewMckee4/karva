@@ -481,3 +481,87 @@ class Counter(unittest.TestCase):
     ----- stderr -----
     ");
 }
+
+#[test]
+fn generated_subclasses() {
+    let context = TestContext::with_files([
+        (
+            "helpers.py",
+            r#"
+import unittest
+
+class Template(unittest.TestCase):
+    __test__ = False
+
+    @classmethod
+    def make(cls, value):
+        bases = (cls,) if value else (object,)
+        return type("Generated", bases, dict(__test__=True, value=value))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ready = cls.value
+
+    def setUp(self):
+        self.assertEqual(self.ready, self.value)
+
+    def testValue(self):
+        self.assertEqual(self.value, 1)
+
+"#,
+        ),
+        (
+            "test_cases.py",
+            r"
+from helpers import Template
+
+class Backend(Template):
+    pass
+
+working = Backend.make(1)
+broken = Backend.make(2)
+TestUnrelated = Backend.make(0)
+",
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] test_cases::working::testValue
+            FAIL [TIME] test_cases::broken::testValue
+
+    failures:
+
+    test_cases::broken::testValue:
+
+    error[test-failure]: Test `broken::testValue` failed
+      --> helpers.py:19:9
+       |
+    19 |     def testValue(self):
+       |         ^^^^^^^^^
+    info: Test failed here
+      --> helpers.py:20:9
+       |
+    20 |         self.assertEqual(self.value, 1)
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: 2 != 1
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command_no_parallel().arg("test_cases.py::working::testValue"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_cases::working::testValue
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
