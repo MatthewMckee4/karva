@@ -1171,6 +1171,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "camino",
+ "dunce",
  "fs-err",
  "insta",
  "karva_coverage",
