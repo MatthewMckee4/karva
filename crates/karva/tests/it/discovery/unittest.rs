@@ -512,7 +512,7 @@ class Template(unittest.TestCase):
         ),
         (
             "test_cases.py",
-            r#"
+            r"
 from helpers import Template
 
 class Backend(Template):
@@ -521,7 +521,7 @@ class Backend(Template):
 working = Backend.make(1)
 broken = Backend.make(2)
 TestUnrelated = Backend.make(0)
-"#,
+",
         ),
     ]);
     assert_cmd_snapshot!(context.command_no_parallel(), @"
