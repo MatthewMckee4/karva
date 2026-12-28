@@ -55,6 +55,7 @@ impl WorkerClient {
     ) -> Result<(Self, WorkerSelection)> {
         let stream = ControllerStream::connect(endpoint)?;
         stream.set_nodelay(true)?;
+        stream.reserve_burst();
         let reader = stream.try_clone()?;
         let writer = Arc::new(Mutex::new(WorkerWriter {
             stream: BufWriter::new(stream),

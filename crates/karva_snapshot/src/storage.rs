@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
@@ -8,6 +9,7 @@ use fs_err as fs;
 use tempfile::NamedTempFile;
 
 use crate::format::SnapshotFile;
+use crate::inline::{InlineValue, apply_inline_values, rewrite_inline_snapshot};
 
 /// Return the snapshots directory for a given test file.
 ///
@@ -228,7 +230,14 @@ pub fn accept_pending(pending_path: &Utf8Path) -> io::Result<()> {
     {
         let content = snapshot.content.trim_end();
         let function_name = extract_function_name(snapshot.metadata.source.as_deref());
-        crate::inline::rewrite_inline_snapshot(source_file, line, content, function_name)?;
+        rewrite_inline_snapshot(
+            source_file,
+            InlineValue {
+                line,
+                content,
+                function_name,
+            },
+        )?;
         return fs::remove_file(pending_path);
     }
 
@@ -299,17 +308,15 @@ fn process_inline_snapshots(
 ) -> io::Result<()> {
     for (source_file, group) in inline_by_source.iter_mut() {
         group.sort_by_key(|info| Reverse(info.line));
-        let mut source = fs::read_to_string(source_file)?;
-        for item in group.iter() {
-            let content = item.content.trim_end();
-            source = crate::inline::apply_inline_snapshot_update(
-                &source,
-                source_file,
-                item.line,
-                content,
-                item.function_name.as_deref(),
-            )?;
-        }
+        let source = apply_inline_values(
+            fs::read_to_string(source_file)?,
+            source_file,
+            group.iter().map(|item| InlineValue {
+                line: item.line,
+                content: item.content.trim_end(),
+                function_name: item.function_name.as_deref(),
+            }),
+        )?;
         write_file_atomically(Utf8Path::new(source_file), source.as_bytes())?;
         for item in group.iter() {
             fs::remove_file(item.pending_path)?;
@@ -437,30 +444,46 @@ fn base_function_name(name: &str) -> &str {
     name
 }
 
-/// Check whether a function definition `def {name}(` exists in a file.
-fn function_exists_in_file(path: &Utf8Path, name: &str) -> io::Result<bool> {
-    let content = fs::read_to_string(path).map_err(|err| {
-        io::Error::new(
-            err.kind(),
-            format!("failed to read source file `{path}`: {err}"),
-        )
-    })?;
-    Ok(content
-        .lines()
-        .any(|line| line_declares_function(line, name)))
+/// Functions declared by each test file read so far, so that checking many
+/// snapshots of one file reads it once.
+#[derive(Default)]
+struct DeclaredFunctions {
+    by_file: HashMap<Utf8PathBuf, HashSet<String>>,
 }
 
-fn line_declares_function(line: &str, name: &str) -> bool {
-    let trimmed = line.trim_start();
-    let Some(rest) = trimmed
-        .strip_prefix("def ")
-        .or_else(|| trimmed.strip_prefix("async def "))
-    else {
-        return false;
-    };
+impl DeclaredFunctions {
+    /// Check whether a function definition `def {name}(` exists in a file.
+    fn contains(&mut self, path: Utf8PathBuf, name: &str) -> io::Result<bool> {
+        let functions = match self.by_file.entry(path) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let path = entry.key();
+                let content = fs::read_to_string(path).map_err(|err| {
+                    io::Error::new(
+                        err.kind(),
+                        format!("failed to read source file `{path}`: {err}"),
+                    )
+                })?;
+                let functions = content
+                    .lines()
+                    .filter_map(declared_function)
+                    .map(String::from)
+                    .collect();
+                entry.insert(functions)
+            }
+        };
+        Ok(functions.contains(name))
+    }
+}
 
-    rest.strip_prefix(name)
-        .is_some_and(|after_name| after_name.trim_start().starts_with('('))
+/// Return the name of the function whose definition starts on this line.
+fn declared_function(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let rest = trimmed
+        .strip_prefix("def ")
+        .or_else(|| trimmed.strip_prefix("async def "))?;
+    let (name, _) = rest.split_once('(')?;
+    Some(name.trim_end())
 }
 
 /// Recursively find all committed snapshot files (`.snap`, not `.snap.new`).
@@ -509,10 +532,11 @@ pub fn find_all_snapshots(root: &Utf8Path) -> io::Result<Vec<AnySnapshotInfo>> {
 /// Find all snapshot files whose source test no longer exists.
 pub fn find_unreferenced_snapshots(root: &Utf8Path) -> io::Result<Vec<UnreferencedSnapshot>> {
     let snapshots = find_snapshots(root)?;
+    let mut declared_functions = DeclaredFunctions::default();
     let mut unreferenced = Vec::new();
 
     for info in &snapshots {
-        let reason = check_snapshot_reference(info)?;
+        let reason = check_snapshot_reference(info, &mut declared_functions)?;
         if let Some(reason) = reason {
             unreferenced.push(UnreferencedSnapshot {
                 snap_path: info.snap_path.clone(),
@@ -524,7 +548,10 @@ pub fn find_unreferenced_snapshots(root: &Utf8Path) -> io::Result<Vec<Unreferenc
     Ok(unreferenced)
 }
 
-fn check_snapshot_reference(info: &SnapshotInfo) -> io::Result<Option<UnreferencedReason>> {
+fn check_snapshot_reference(
+    info: &SnapshotInfo,
+    declared_functions: &mut DeclaredFunctions,
+) -> io::Result<Option<UnreferencedReason>> {
     let Some(snapshot) = read_snapshot(&info.snap_path)? else {
         return Ok(None);
     };
@@ -552,7 +579,7 @@ fn check_snapshot_reference(info: &SnapshotInfo) -> io::Result<Option<Unreferenc
     }
 
     let func_name = base_function_name(snapshot_name);
-    if !function_exists_in_file(&test_file, func_name)? {
+    if !declared_functions.contains(test_file, func_name)? {
         return Ok(Some(UnreferencedReason::FunctionNotFound {
             file: file_name.to_string(),
             function: func_name.to_string(),
@@ -911,11 +938,13 @@ mod tests {
 
     #[test]
     fn function_declaration_allows_space_before_parameters() {
-        assert!(line_declares_function("def test_foo ():", "test_foo"));
-        assert!(line_declares_function(
-            "async def test_foo \t():",
-            "test_foo"
-        ));
+        assert_eq!(declared_function("def test_foo ():"), Some("test_foo"));
+        assert_eq!(
+            declared_function("    async def test_foo \t():"),
+            Some("test_foo")
+        );
+        assert_eq!(declared_function("def test_foo"), None);
+        assert_eq!(declared_function("undef test_foo():"), None);
     }
 
     #[test]

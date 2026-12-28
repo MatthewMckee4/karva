@@ -30,7 +30,7 @@ pub(super) struct VariantSettings {
 pub(super) struct VariantIdentitySettings {
     /// User-visible test name including parameter and fixture identity.
     pub(super) qualified_test_name: QualifiedTestName,
-    /// Cached string form used by coverage.
+    /// Cached string form used by coverage, warnings, and `KARVA_TEST_NAME`.
     pub(super) qualified_name: String,
     /// Snapshot identity restored before each attempt.
     pub(super) snapshot_context: SnapshotContext,
@@ -75,8 +75,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value));
             let fixture_only_arguments = self.input.params.iter().filter_map(|(name, value)| {
-                signature
-                    .is_some_and(|signature| signature.index(name).is_none())
+                (!self.input.test.accepts_parameter(name))
                     .then_some((name.as_str(), value.as_ref()))
             });
             render_test_parameters(
@@ -125,7 +124,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             .with_case(self.input.identity.case)
             .with_parameter_indices(self.input.identity.parameter_indices.clone())
         });
-        let qualified_name = qualified_test_name.to_string();
+        let qualified_name = qualified_test_name.full_name();
         let tag_names = self.input.tags.tag_names();
         let evaluation_context = EvalContext {
             test_name: &qualified_name,

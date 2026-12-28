@@ -732,12 +732,9 @@ impl Tags {
     /// Checks parametrize names, values, and the case count used by the controller.
     pub(crate) fn validate_parametrize(
         &self,
-        function: &StmtFunctionDef,
         counted_cases: Option<usize>,
-        mut is_fixture_parameter: impl FnMut(&str) -> bool,
+        mut accepts_name: impl FnMut(&str) -> bool,
     ) -> Result<(), InvalidParametrizeError> {
-        let mut accepts_name =
-            |name: &str| function.parameters.index(name).is_some() || is_fixture_parameter(name);
         let mut seen_names = HashSet::new();
 
         for tag in &self.inner {

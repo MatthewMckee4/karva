@@ -7,8 +7,19 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+#[cfg(unix)]
+use rustix::net::sockopt;
 
 use super::ControllerEndpoint;
+
+/// Socket room for frames sent while the controller's reader is not running.
+///
+/// The controller drops whatever a worker leaves unread 50 ms after it exits, so
+/// this must stay small enough to decode well within that window.
+// Receipt: a test sends about 200 bytes. On the 253,352-test README benchmark
+// with 14 workers, 64 KiB and 256 KiB both cut CPU time from 28.5 s to 25 s.
+#[cfg(unix)]
+const BURST_BYTES: usize = 64 * 1024;
 
 /// Connected local stream shared by the worker and controller reader.
 pub enum ControllerStream {
@@ -102,7 +113,39 @@ impl ControllerStream {
         }
     }
 
-    /// Interrupts a reader or closes a worker connection.
+    /// Makes room for a burst of small frames, returning whether it is available.
+    ///
+    /// macOS gives Unix sockets 8 KiB, about 40 tests, so a worker would block
+    /// whenever the controller's reader waited for a busy processor. Larger
+    /// system defaults are kept. TCP connections keep their own buffering.
+    pub fn reserve_burst(&self) -> bool {
+        match self {
+            Self::Tcp(_) => false,
+            #[cfg(unix)]
+            Self::Unix(stream) => reserve_unix_burst(stream).is_ok(),
+        }
+    }
+
+    /// Stops a blocked write now, and a blocked read now or at its read timeout.
+    ///
+    /// The caller must have set a read timeout. On macOS, shutting down the
+    /// reading side clears that timeout, and a read that starts waiting at the
+    /// same moment can miss the wakeup and then block forever. Only the writing
+    /// side is shut down there, so the timeout still ends the read.
+    pub fn interrupt(&self) -> io::Result<()> {
+        let direction = if cfg!(target_os = "macos") {
+            Shutdown::Write
+        } else {
+            Shutdown::Both
+        };
+        match self {
+            Self::Tcp(stream) => stream.shutdown(direction),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(direction),
+        }
+    }
+
+    /// Closes both directions of a connection.
     pub fn shutdown(&self) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
@@ -110,6 +153,18 @@ impl ControllerStream {
             Self::Unix(stream) => stream.shutdown(Shutdown::Both),
         }
     }
+}
+
+/// Grows whichever socket buffers are smaller than one burst.
+#[cfg(unix)]
+fn reserve_unix_burst(stream: &UnixStream) -> rustix::io::Result<()> {
+    if sockopt::socket_send_buffer_size(stream)? < BURST_BYTES {
+        sockopt::set_socket_send_buffer_size(stream, BURST_BYTES)?;
+    }
+    if sockopt::socket_recv_buffer_size(stream)? < BURST_BYTES {
+        sockopt::set_socket_recv_buffer_size(stream, BURST_BYTES)?;
+    }
+    Ok(())
 }
 
 impl Read for ControllerStream {

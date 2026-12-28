@@ -24,6 +24,7 @@ use crate::runner::fixture_resolver::FixturePlanCompiler;
 use crate::runner::scoped_storage::ScopeKey;
 use crate::runner::{FixtureArguments, FixtureCache};
 use crate::utils::run_coroutine;
+use crate::warnings::rescan_registries;
 
 use super::PackageRunner;
 use super::failure::TestError;
@@ -43,6 +44,7 @@ impl PackageRunner<'_, '_> {
         current_package: &'a Utf8Path,
         scope: FixtureScope,
     ) -> Result<(), TestError> {
+        rescan_registries();
         let module_owner = self.active_module.clone();
         let scope_key = scope_key(scope, current_package, module_owner.as_deref(), None);
         let mut compiler = FixturePlanCompiler::new(
@@ -117,6 +119,7 @@ impl PackageRunner<'_, '_> {
 
     /// Cleans one scope and promotes teardown failures to run diagnostics.
     pub(super) fn report_scope_cleanup(&mut self, py: Python<'_>, scope: ScopeKey<'_>) {
+        rescan_registries();
         if self.fixtures.cache.borrow().has_values(scope) {
             self.context.flush_test_results();
         }
@@ -284,9 +287,8 @@ impl PackageRunner<'_, '_> {
             });
         }
 
-        let parameters = input.test.parameters();
         for (name, value) in &input.params {
-            if parameters.is_none_or(|parameters| parameters.index(name).is_some()) {
+            if input.test.accepts_parameter(name) {
                 function_arguments.insert(name.clone(), value.clone_ref(py));
             }
         }
