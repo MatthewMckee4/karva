@@ -3,9 +3,7 @@
 use std::collections::BTreeSet;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use karva_python_semantic::{
-    DecoratorBindings, KnownBinding, VisibleBindings, is_fixture_function_with_bindings,
-};
+use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
@@ -74,9 +72,6 @@ fn inspect_statement(
 ) {
     match statement {
         Stmt::ClassDef(class) if class.name.starts_with("Test") && !is_disabled_class(class) => {
-            if let Some(range) = anyio_marker_range(&class.decorator_list, bindings.latest()) {
-                findings.insert(anyio_finding(path, range, lines));
-            }
             let mut local = bindings.clone();
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
@@ -111,9 +106,6 @@ fn inspect_statement(
                     lines,
                 ));
             }
-            if let Some(range) = anyio_marker_range(&function.decorator_list, bindings.latest()) {
-                findings.insert(anyio_finding(path, range, lines));
-            }
             if has_parameter(function, "request")
                 && (function.name.starts_with("test")
                     || is_fixture_function_with_bindings(function, bindings.latest()))
@@ -125,12 +117,6 @@ fn inspect_statement(
                 }
                 .visit_body(&function.body);
             }
-        }
-        Stmt::Assign(assign)
-            if assign.targets.iter().any(is_pytestmark)
-                && contains_anyio_marker(&assign.value, bindings.latest()) =>
-        {
-            findings.insert(anyio_finding(path, assign.range(), lines));
         }
         Stmt::Assign(assign) if assign.targets.iter().any(is_pytest_plugins) => {
             findings.insert(finding(
@@ -155,58 +141,6 @@ fn has_parameter(function: &StmtFunctionDef, name: &str) -> bool {
 
 fn is_pytest_plugins(expression: &Expr) -> bool {
     matches!(expression, Expr::Name(name) if name.id == "pytest_plugins")
-}
-
-fn is_pytestmark(expression: &Expr) -> bool {
-    matches!(expression, Expr::Name(name) if name.id == "pytestmark")
-}
-
-fn anyio_finding(path: &Utf8Path, range: TextRange, lines: &LineIndex) -> CompatibilityFinding {
-    finding(
-        path,
-        "pytest-anyio",
-        range,
-        "Karva does not load AnyIO's pytest plugin, so `pytest.mark.anyio` backend parametrization and `anyio_backend*` fixtures are unavailable.",
-        "Use Karva's native async support with explicit parameters and fixtures, or keep this test on pytest.",
-        lines,
-    )
-}
-
-fn anyio_marker_range(
-    decorators: &[ruff_python_ast::Decorator],
-    bindings: VisibleBindings<'_>,
-) -> Option<TextRange> {
-    decorators
-        .iter()
-        .find(|decorator| is_anyio_marker(&decorator.expression, bindings))
-        .map(Ranged::range)
-}
-
-fn contains_anyio_marker(expression: &Expr, bindings: VisibleBindings<'_>) -> bool {
-    match expression {
-        Expr::List(list) => list
-            .elts
-            .iter()
-            .any(|element| contains_anyio_marker(element, bindings)),
-        Expr::Tuple(tuple) => tuple
-            .elts
-            .iter()
-            .any(|element| contains_anyio_marker(element, bindings)),
-        _ => is_anyio_marker(expression, bindings),
-    }
-}
-
-fn is_anyio_marker(expression: &Expr, bindings: VisibleBindings<'_>) -> bool {
-    let expression = match expression {
-        Expr::Call(call) => call.func.as_ref(),
-        expression => expression,
-    };
-    matches!(
-        expression,
-        Expr::Attribute(attribute)
-            if attribute.attr.as_str() == "anyio"
-                && bindings.binding_for(attribute.value.as_ref()) == Some(KnownBinding::PytestMark)
-    )
 }
 
 fn is_disabled_class(class: &ruff_python_ast::StmtClassDef) -> bool {
@@ -444,7 +378,7 @@ def request_handler(request):
     }
 
     #[test]
-    fn reports_anyio_plugin_marks_without_importing_source() {
+    fn accepts_anyio_marks_without_importing_source() {
         let findings = check_pytest_file(
             Utf8Path::new("tests/test_anyio.py"),
             r"
@@ -461,46 +395,7 @@ class TestGroup:
 ",
             PythonVersion::PY312,
         );
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| finding.code)
-                .collect::<Vec<_>>(),
-            vec!["pytest-anyio", "pytest-anyio"]
-        );
-        assert!(
-            findings
-                .iter()
-                .all(|finding| finding.message.contains("AnyIO's pytest plugin"))
-        );
-    }
-
-    #[test]
-    fn reports_module_anyio_mark_and_respects_shadowing() {
-        let findings = check_pytest_file(
-            Utf8Path::new("tests/test_anyio.py"),
-            r"
-import pytest
-
-pytestmark = pytest.mark.anyio
-
-def test_module_mark():
-    pass
-
-pytest = object()
-@pytest.mark.anyio
-def test_shadowed_mark():
-    pass
-",
-            PythonVersion::PY312,
-        );
-        assert_eq!(
-            findings
-                .iter()
-                .map(|finding| finding.code)
-                .collect::<Vec<_>>(),
-            vec!["pytest-anyio"]
-        );
+        assert_eq!(findings.len(), 0);
     }
 
     #[test]

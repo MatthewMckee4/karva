@@ -175,11 +175,28 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             .context
             .settings()
             .junit_flaky_fail_status_for(&evaluation_context);
-        let async_patch_result = if self.input.test.is_async() {
-            crate::utils::patch_async_test_function(self.py, &self.input.test.py_function)
-        } else {
-            Ok(false)
-        };
+        let async_patch_result =
+            if self.input.test.is_async() && function_arguments.anyio_backend.is_some() {
+                // The native Hypothesis adapter always drives asyncio, even in a Trio case.
+                if self
+                    .input
+                    .test
+                    .py_function
+                    .bind(self.py)
+                    .hasattr("hypothesis")
+                    .unwrap_or(false)
+                {
+                    Err(pyo3::exceptions::PyValueError::new_err(
+                        "AnyIO backend selection for Hypothesis tests is unsupported",
+                    ))
+                } else {
+                    Ok(false)
+                }
+            } else if self.input.test.is_async() {
+                crate::utils::patch_async_test_function(self.py, &self.input.test.py_function)
+            } else {
+                Ok(false)
+            };
         let is_async = self.input.test.is_async() && matches!(&async_patch_result, Ok(false));
         let mut snapshot_test_name = name.function_name().to_string();
         if self.input.identity.id.is_none() && fixture_names.is_empty() {

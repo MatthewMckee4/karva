@@ -571,6 +571,20 @@ impl Tags {
         Ok(tags)
     }
 
+    pub(crate) fn enable_anyio(&mut self, py: Python<'_>, requested: bool) {
+        if requested || self.inner.iter().any(|tag| tag.name() == "anyio") {
+            for tag in &mut self.inner {
+                if let Tag::Parametrize(parameters) = tag {
+                    parameters.use_pytest_ids(py);
+                }
+            }
+            self.inner.insert(
+                0,
+                Tag::UseFixtures(UseFixturesTag::new(vec!["anyio_backend".into()])),
+            );
+        }
+    }
+
     pub(crate) fn extend(&mut self, other: &Self) {
         self.inner.extend(other.inner.iter().cloned());
     }
@@ -612,7 +626,8 @@ impl Tags {
         for tag in &self.inner {
             match tag {
                 Tag::Custom(custom)
-                    if custom.name() != "benchmark" && !registered.contains_key(custom.name()) =>
+                    if !matches!(custom.name(), "benchmark" | "anyio")
+                        && !registered.contains_key(custom.name()) =>
                 {
                     unknown.push(custom.name());
                 }

@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from karva._benchmark import Benchmark
     from karva._fixtures.mocker import MockerFixture
+    from karva._fixtures.request import FixtureRequest
 from karva._fixtures.monkeypatch import MockEnv
 from karva._fixtures.recwarn import WarningsRecorder
 from karva._fixtures.tmpdir import LegacyPath, TempPathFactory
@@ -37,6 +38,9 @@ from karva._karva import fixture
 __all__ = [
     "CaptureResult",
     "MockEnv",
+    "anyio_backend",
+    "anyio_backend_name",
+    "anyio_backend_options",
     "benchmark",
     "capfd",
     "capfdbinary",
@@ -581,3 +585,31 @@ def recwarn() -> Generator[WarningsRecorder, None, None]:
     with wrec:
         warnings.simplefilter("default")
         yield wrec
+
+
+def _anyio_backends() -> list[str]:
+    from importlib.util import find_spec
+
+    return ["asyncio", "trio"] if find_spec("trio") else ["asyncio"]
+
+
+_BACKENDS = _anyio_backends()
+
+
+@fixture(scope="module", params=_BACKENDS, ids=_BACKENDS)
+def anyio_backend(request: FixtureRequest) -> object:
+    return request.param
+
+
+@fixture
+def anyio_backend_name(anyio_backend: object) -> str:
+    from karva._anyio import backend_spec
+
+    return backend_spec(anyio_backend)[0]
+
+
+@fixture
+def anyio_backend_options(anyio_backend: object) -> dict[str, object]:
+    from karva._anyio import backend_spec
+
+    return backend_spec(anyio_backend)[1]

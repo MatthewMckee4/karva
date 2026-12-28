@@ -842,3 +842,235 @@ warning-filters = ["ignore:'asyncio\\.(DefaultEventLoopPolicy|set_event_loop_pol
     ----- stderr -----
     ");
 }
+
+#[test]
+fn anyio_backends_share_fixture_task_and_cleanup() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import anyio
+import pytest
+import sniffio
+
+events = []
+
+@pytest.fixture(scope="module")
+async def resource():
+    backend = sniffio.current_async_library()
+    events.append(("setup", backend))
+    async with anyio.create_task_group() as group:
+        yield anyio.get_current_task().id
+        group.cancel_scope.cancel()
+    events.append(("close", backend))
+
+@pytest.fixture
+async def current(resource):
+    assert anyio.get_current_task().id == resource
+    return sniffio.current_async_library()
+
+@pytest.mark.anyio
+async def test_backend(current, resource, anyio_backend_name, anyio_backend_options, request):
+    assert current == anyio_backend_name == sniffio.current_async_library()
+    assert anyio_backend_options == {}
+    assert anyio.get_current_task().id == resource
+    assert current in request.node.nodeid
+    await anyio.sleep(0)
+
+@pytest.mark.anyio
+async def test_again(resource):
+    assert anyio.get_current_task().id == resource
+    assert events.count(("setup", sniffio.current_async_library())) == 1
+    if sniffio.current_async_library() == "trio":
+        assert ("close", "asyncio") in events
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_backend(asyncio)
+            PASS [TIME] test::test_again(asyncio)
+            PASS [TIME] test::test_backend(trio)
+            PASS [TIME] test::test_again(trio)
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn anyio_explicit_backend_and_skip() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import asyncio
+import pytest
+
+pytestmark = pytest.mark.anyio
+
+@pytest.fixture
+def anyio_backend():
+    return ("asyncio", {"debug": True})
+
+async def test_only_asyncio():
+    assert asyncio.get_running_loop().get_debug()
+
+@pytest.mark.parametrize("anyio_backend", ["trio", pytest.param("invalid", marks=pytest.mark.skip(reason="disabled"))])
+async def test_override(anyio_backend):
+    import trio
+    assert trio.lowlevel.current_task()
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_only_asyncio
+            PASS [TIME] test::test_override(trio)
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn anyio_invalid_backend() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["unknown"])
+async def test_unknown(anyio_backend):
+    raise AssertionError("must not run")
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test::test_unknown(unknown)
+
+    failures:
+
+    test::test_unknown(unknown):
+
+    error[test-failure]: Test `test_unknown` failed
+     --> test.py:6:11
+      |
+    6 | async def test_unknown(anyio_backend):
+      |           ^^^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `anyio_backend`: `unknown`
+    info: Unsupported anyio_backend 'unknown'. Choose 'asyncio' or 'trio'.
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn anyio_select_combined_case() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+import trio
+
+class TestBackend:
+    pytestmark = pytest.mark.anyio
+
+    @pytest.mark.parametrize("value", ["first", "second"])
+    async def test_selected(self, value, request):
+        assert trio.lowlevel.current_task()
+        assert value == "second"
+        assert request.node.name == "test_selected[trio-second]"
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args(["-E", r#"test(="test::TestBackend::test_selected(trio-second)")"#]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::TestBackend::test_selected(trio-second)
+    ────────────
+         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn anyio_asyncio_only_cleanup_after_failure() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import asyncio
+import pytest
+
+closed = []
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+@pytest.fixture
+async def connection(anyio_backend):
+    loop = asyncio.get_running_loop()
+    try:
+        yield anyio_backend
+    finally:
+        assert loop is asyncio.get_running_loop()
+        closed.append(loop)
+
+@pytest.mark.anyio
+async def test_failure(connection):
+    assert connection == "asyncio"
+    raise ValueError("body failed")
+
+async def test_cleanup(anyio_backend):
+    assert len(closed) == 1
+    assert closed[0].is_closed()
+    assert asyncio.get_running_loop() is not closed[0]
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            FAIL [TIME] test::test_failure(connection='asyncio')
+            PASS [TIME] test::test_cleanup(anyio_backend='asyncio')
+
+    failures:
+
+    test::test_failure(connection='asyncio'):
+
+    error[test-failure]: Test `test_failure` failed
+      --> test.py:21:11
+       |
+    21 | async def test_failure(connection):
+       |           ^^^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `connection`: `asyncio`
+    info: Test failed here
+      --> test.py:23:5
+       |
+    23 |     raise ValueError("body failed")
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: body failed
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    "#);
+}

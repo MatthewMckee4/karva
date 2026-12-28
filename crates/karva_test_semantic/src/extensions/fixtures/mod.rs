@@ -20,7 +20,7 @@ mod utils;
 
 pub use finalizer::Finalizer;
 pub use normalized_fixture::{
-    FixtureContext, FixtureDependency, FixtureId, FixturePlan, NormalizedFixture,
+    BackendArgument, FixtureContext, FixtureDependency, FixtureId, FixturePlan, NormalizedFixture,
 };
 pub use scope::FixtureScope;
 pub use traits::{FixtureLookup, HasFixtures};

@@ -262,7 +262,27 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let (test_result, call_duration) = match prepared_call {
             Ok((callable, keyword_arguments)) => {
                 let call_start = Instant::now();
-                let result = if let Some(seconds) = settings.execution.timeout_seconds {
+                let result = if settings.execution.is_async
+                    && let Some(backend) = &function_arguments.anyio_backend
+                {
+                    self.py
+                        .import("karva._anyio")
+                        .and_then(|module| {
+                            let spec = module
+                                .call_method1("backend_spec", (backend,))
+                                .inspect_err(|error| error.set_traceback(self.py, None))?;
+                            module.call_method1(
+                                "run_test",
+                                (
+                                    spec,
+                                    &callable,
+                                    keyword_arguments.as_ref(),
+                                    settings.execution.timeout_seconds,
+                                ),
+                            )
+                        })
+                        .map(Bound::unbind)
+                } else if let Some(seconds) = settings.execution.timeout_seconds {
                     if settings.execution.is_async {
                         run_async_test_with_timeout(
                             self.py,

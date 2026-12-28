@@ -2462,6 +2462,9 @@ def test_2(): pass
     [DATETIME] DEBUG Trying to parse `tmp_path_factory` as a fixture
     [DATETIME] DEBUG Trying to parse `tmpdir_factory` as a fixture
     [DATETIME] DEBUG Trying to parse `recwarn` as a fixture
+    [DATETIME] DEBUG Trying to parse `anyio_backend` as a fixture
+    [DATETIME] DEBUG Trying to parse `anyio_backend_name` as a fixture
+    [DATETIME] DEBUG Trying to parse `anyio_backend_options` as a fixture
     [DATETIME] DEBUG Running test `test::test_1`
     [DATETIME] DEBUG Running test `test::test_2`
     [DATETIME] INFO Worker 0 completed successfully in [TIME]
@@ -2592,6 +2595,9 @@ def test_1(): pass
     1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `tmp_path_factory` as a fixture
     1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `tmpdir_factory` as a fixture
     1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `recwarn` as a fixture
+    1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `anyio_backend` as a fixture
+    1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `anyio_backend_name` as a fixture
+    1   [TIME] DEBUG karva_test_semantic::extensions::fixtures Trying to parse `anyio_backend_options` as a fixture
     1   [TIME] DEBUG karva_test_semantic::runner::package_runner::variant Running test `test::test_1`
     1   [TIME] INFO karva_runner::orchestration Worker 0 completed successfully in [TIME]
     1   [TIME] INFO karva_runner::orchestration All workers completed
