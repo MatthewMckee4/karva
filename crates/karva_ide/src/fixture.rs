@@ -331,6 +331,24 @@ pub(super) struct BuiltinFixture {
 
 const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
     BuiltinFixture {
+        name: "anyio_backend",
+        scope: FixtureScope::Module,
+        signature: "anyio_backend(request: FixtureRequest) -> object",
+        docstring: "Select the AnyIO backend for this test variant.",
+    },
+    BuiltinFixture {
+        name: "anyio_backend_name",
+        scope: FixtureScope::Function,
+        signature: "anyio_backend_name(anyio_backend: object) -> str",
+        docstring: "Return the selected AnyIO backend name.",
+    },
+    BuiltinFixture {
+        name: "anyio_backend_options",
+        scope: FixtureScope::Function,
+        signature: "anyio_backend_options(anyio_backend: object) -> dict[str, object]",
+        docstring: "Return the options for the selected AnyIO backend.",
+    },
+    BuiltinFixture {
         name: "class_mocker",
         scope: FixtureScope::Class,
         signature: "class_mocker() -> Generator[MockerFixture, None, None]",
@@ -868,6 +886,7 @@ fn parse_fixture(
                     }
                     _ => metadata.auto_use = None,
                 },
+                "params" | "ids" => {}
                 _ => invalid.push(InvalidMetadata {
                     range: keyword.range,
                     message: format!("Unsupported fixture argument `{name}`"),
@@ -1967,6 +1986,23 @@ mod tests {
 
         assert_eq!(analysis.fixture_model.local()[0].name, "database");
         assert_eq!(analysis.diagnostics.as_slice(), []);
+    }
+
+    #[test]
+    fn resolves_parameterized_fixtures_and_anyio_builtins() {
+        assert_eq!(
+            analyze(indoc! {r"
+                from karva import fixture
+
+                @fixture(params=[1, 2], ids=str)
+                def value(request): return request.param
+
+                def test_example(value, anyio_backend, anyio_backend_name, anyio_backend_options): pass
+            "})
+            .diagnostics
+            .as_slice(),
+            []
+        );
     }
 
     #[test]
