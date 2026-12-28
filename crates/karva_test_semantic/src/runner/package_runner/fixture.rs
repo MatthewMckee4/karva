@@ -8,11 +8,11 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_diagnostic::{Diagnostic, FixtureFailure, FixtureUsage, Severity, TestExecutionOutcome};
-use pyo3::exceptions::PyLookupError;
+use pyo3::exceptions::{PyLookupError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
 
-use crate::diagnostic::fixture_resolution_diagnostic;
+use crate::diagnostic::{fixture_resolution_diagnostic, request_finalizer_diagnostic};
 use crate::discovery::models::definition::FunctionDefinition;
 use crate::extensions::fixtures::{
     Finalizer, FixtureDependency, FixtureId, FixtureIdentity, FixturePlan, FixtureScope,
@@ -27,7 +27,7 @@ use crate::utils::run_coroutine;
 
 use super::PackageRunner;
 use super::failure::TestError;
-use super::request::RequestContext;
+use super::request::{RequestContext, RequestGuard};
 
 impl PackageRunner<'_, '_> {
     /// Resolves and runs auto-use fixtures at the start of one scope.
@@ -44,9 +44,14 @@ impl PackageRunner<'_, '_> {
         scope: FixtureScope,
     ) -> Result<(), TestError> {
         let module_owner = self.active_module.clone();
-        let scope_key = scope_key(scope, current_package, module_owner.as_deref());
-        let mut compiler =
-            FixturePlanCompiler::new(parents, current, current_package, &self.indirect_fixtures);
+        let scope_key = scope_key(scope, current_package, module_owner.as_deref(), None);
+        let mut compiler = FixturePlanCompiler::new(
+            parents,
+            current,
+            current_package,
+            &self.indirect_fixtures,
+            &[],
+        );
         let mut auto_use_fixtures = match compiler.get_normalized_auto_use_fixtures(py, scope) {
             Ok(fixtures) => fixtures,
             Err(error) => {
@@ -83,8 +88,15 @@ impl PackageRunner<'_, '_> {
     }
 
     /// Runs function-scoped finalizers and clears their cached fixture values.
-    pub(super) fn clean_up_test_attempt(&self, py: Python<'_>) -> Vec<Diagnostic> {
+    pub(super) fn clean_up_test_attempt(
+        &self,
+        py: Python<'_>,
+        function_finalizers: Option<&crate::runner::package_runner::request::FinalizerCallbacks>,
+    ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
+        if let Some(finalizers) = function_finalizers {
+            diagnostics.extend(run_request_finalizers(py, finalizers));
+        }
         diagnostics.extend(self.clean_up_scope(py, ScopeKey::Function));
         diagnostics
     }
@@ -118,6 +130,8 @@ impl PackageRunner<'_, '_> {
         &self,
         py: Python<'_>,
         input: &super::variant::VariantInput<'_>,
+        test_instance: Option<&Py<PyAny>>,
+        mut before_function_scope: Option<&mut dyn FnMut() -> bool>,
     ) -> PreparedFixtures {
         let fixture_plan = &input.fixtures.plan;
         let takes_request = input.test.required_fixtures().contains(&"request")
@@ -131,12 +145,37 @@ impl PackageRunner<'_, '_> {
                 .chain(&*input.fixtures.use_dependencies)
                 .chain(&*input.fixtures.auto_use)
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
-        let request = uses_request.then(|| RequestContext::new(input));
+        let request = if uses_request {
+            match RequestContext::new(
+                py,
+                input,
+                self.context.cwd(),
+                &self.fixtures,
+                self.active_module.as_deref(),
+                input.class_owner.as_deref(),
+                test_instance,
+            ) {
+                Ok(request) => Some(request),
+                Err(error) => {
+                    return PreparedFixtures {
+                        function_arguments: FixtureArguments::default(),
+                        setup_result: Err(request_setup_error(&error)),
+                        skipped_setup: None,
+                        function_finalizers: None,
+                        request_guards: Vec::new(),
+                    };
+                }
+            }
+        } else {
+            None
+        };
         let active_request = request.as_ref();
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
+            class_owner: input.class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
+            test_instance,
         };
         let mut requests: Vec<_> = input
             .fixtures
@@ -162,23 +201,48 @@ impl PackageRunner<'_, '_> {
         let mut function_arguments = FixtureArguments::default();
         let mut setup_scopes_by_fixture = HashMap::new();
 
-        // Run broader dependencies before function-scoped autouse fixtures.
-        let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
-            fixture_setup_order(
-                fixture_plan,
-                id,
-                active_request,
-                &mut setup_scopes_by_fixture,
-            )
-            .scope
-                == FixtureScope::Function
-        });
-        let setup_scopes = if has_function_auto_use {
+        // Run broader dependencies before function-scoped fixtures when method
+        // hooks or autouse fixtures need a boundary. Keep the existing lazy
+        // path for ordinary tests.
+        let setup_scopes = if before_function_scope.is_some() || !input.fixtures.auto_use.is_empty()
+        {
             FixtureScope::Function.scopes_above()
         } else {
-            &[FixtureScope::Function]
+            let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
+                fixture_setup_order(
+                    fixture_plan,
+                    id,
+                    active_request,
+                    &mut setup_scopes_by_fixture,
+                )
+                .scope
+                    == FixtureScope::Function
+            });
+            if has_function_auto_use {
+                FixtureScope::Function.scopes_above()
+            } else {
+                &[FixtureScope::Function]
+            }
         };
         for &scope in setup_scopes.iter().rev() {
+            if scope == FixtureScope::Function {
+                if !fixture_call_errors.is_empty() {
+                    break;
+                }
+                if before_function_scope
+                    .as_mut()
+                    .is_some_and(|before| !before())
+                {
+                    return PreparedFixtures {
+                        function_finalizers: request
+                            .map(|request| Rc::clone(&request.function_finalizers)),
+                        function_arguments: FixtureArguments::default(),
+                        setup_result: Ok(()),
+                        skipped_setup: None,
+                        request_guards: Vec::new(),
+                    };
+                }
+            }
             let mut pass = SetupPass {
                 scope,
                 visited: HashSet::new(),
@@ -227,10 +291,18 @@ impl PackageRunner<'_, '_> {
             }
         }
 
+        let mut request_guards = Vec::new();
         let test_request = if takes_request && let Some(request) = &request {
             request
-                .request(py, None, FixtureScope::Function, None)
-                .map(|value| {
+                .request(
+                    py,
+                    None,
+                    FixtureScope::Function,
+                    None,
+                    Some(Rc::clone(&request.function_finalizers)),
+                )
+                .map(|(value, guard, _)| {
+                    request_guards.push(guard);
                     function_arguments.insert("request".to_owned(), value);
                 })
         } else {
@@ -249,6 +321,8 @@ impl PackageRunner<'_, '_> {
             function_arguments,
             setup_result,
             skipped_setup,
+            function_finalizers: request.map(|request| Rc::clone(&request.function_finalizers)),
+            request_guards,
         }
     }
 }
@@ -272,10 +346,12 @@ pub(in crate::runner) struct FixtureInstance {
     scope: FixtureScope,
     package_owner: Utf8PathBuf,
     module_owner: Option<Utf8PathBuf>,
+    class_owner: Option<Utf8PathBuf>,
     parameter: Option<FixtureParameter>,
     result: Result<Py<PyAny>, Box<FixtureCallError>>,
     has_parameters: bool,
     finalizer: RefCell<Option<Finalizer>>,
+    request_guards: Vec<Rc<RequestGuard>>,
     dependencies: Vec<Weak<Self>>,
     dependents: RefCell<Vec<Weak<Self>>>,
     retired: Cell<bool>,
@@ -291,6 +367,7 @@ impl FixtureInstance {
             self.scope,
             &self.package_owner,
             self.module_owner.as_deref(),
+            self.class_owner.as_deref(),
         )
     }
 
@@ -343,6 +420,9 @@ impl FixtureRuntime {
             let diagnostics = finalizer.run(py);
             self.cleanup_diagnostics.borrow_mut().extend(diagnostics);
         }
+        for guard in &fixture.request_guards {
+            guard.deactivate();
+        }
         self.cache.borrow_mut().remove(fixture);
     }
 
@@ -388,6 +468,7 @@ impl FixtureRuntime {
             effective_scope,
             fixture.package_owner(),
             inputs.module_owner,
+            inputs.class_owner,
         );
         if self
             .cache
@@ -416,7 +497,7 @@ impl FixtureRuntime {
 
     /// Runs one fixture. Cache borrows end before entering user Python.
     #[expect(clippy::result_large_err)]
-    fn run_fixture(
+    pub(super) fn run_fixture(
         &self,
         py: Python<'_>,
         fixture_plan: &FixturePlan,
@@ -427,7 +508,12 @@ impl FixtureRuntime {
         let module_owner = inputs.module_owner;
         let fixture = fixture_plan.fixture(fixture_id);
         let effective_scope = fixture_scope(fixture, request);
-        let scope = scope_key(effective_scope, fixture.package_owner(), module_owner);
+        let scope = scope_key(
+            effective_scope,
+            fixture.package_owner(),
+            module_owner,
+            inputs.class_owner,
+        );
         let parameter = request.and_then(|request| request.indirect.get(fixture.function_name()));
         if fixture.parameters.is_some() && parameter.is_none() {
             let message = format!(
@@ -475,7 +561,15 @@ impl FixtureRuntime {
             dependencies: Vec::new(),
         });
         let mut finalizer = None;
-        let result = self.call_fixture(py, fixture_plan, fixture, inputs, &mut finalizer);
+        let mut request_guards = Vec::new();
+        let result = self.call_fixture(
+            py,
+            fixture_plan,
+            fixture,
+            inputs,
+            &mut finalizer,
+            &mut request_guards,
+        );
         let dependencies = self
             .active
             .borrow_mut()
@@ -493,11 +587,17 @@ impl FixtureRuntime {
             } else {
                 None
             },
+            class_owner: if effective_scope == FixtureScope::Class {
+                inputs.class_owner.map(Utf8Path::to_path_buf)
+            } else {
+                None
+            },
             parameter: parameter.cloned(),
             result: result.map_err(Box::new),
             has_parameters: parameter.is_some()
                 || dependencies.iter().any(|item| item.has_parameters),
             finalizer: RefCell::new(finalizer),
+            request_guards,
             dependencies: dependencies.iter().map(Rc::downgrade).collect(),
             dependents: RefCell::default(),
             retired: Cell::new(false),
@@ -526,6 +626,7 @@ impl FixtureRuntime {
         fixture: &NormalizedFixture,
         inputs: FixtureInputs<'_>,
         finalizer: &mut Option<Finalizer>,
+        request_guards: &mut Vec<Rc<RequestGuard>>,
     ) -> Result<Py<PyAny>, FixtureCallError> {
         let request = inputs.request;
         let mut arguments = Vec::new();
@@ -569,11 +670,12 @@ impl FixtureRuntime {
             arguments.push((name, value));
         }
 
+        let mut request_callbacks = None;
         let result = (|| {
             if fixture.takes_request()
                 && let Some(request) = request
             {
-                let value = request.request(
+                let (value, guard, callbacks) = request.request(
                     py,
                     Some(fixture.identity().clone()),
                     request.fixture_scope(fixture),
@@ -581,21 +683,53 @@ impl FixtureRuntime {
                         .indirect
                         .get(fixture.function_name())
                         .map(|param| param.value.as_ref()),
+                    None,
                 )?;
+                request_guards.push(guard);
+                request_callbacks = Some(callbacks);
                 arguments.push(("request", value));
             }
-            let result = fixture.call(py, &arguments)?;
+            let method_instance = if fixture.is_method {
+                if scope == FixtureScope::Function {
+                    inputs.test_instance.map(|instance| instance.clone_ref(py))
+                } else {
+                    let Some(class) = fixture.method_class.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no owning test class",
+                            fixture.function_name()
+                        )));
+                    };
+                    let Some(cell) = fixture.method_instance.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no retained instance",
+                            fixture.function_name()
+                        )));
+                    };
+                    let mut retained = cell.borrow_mut();
+                    Some(if let Some(instance) = retained.as_ref() {
+                        instance.clone_ref(py)
+                    } else {
+                        let instance = class.call0(py)?;
+                        *retained = Some(instance.clone_ref(py));
+                        instance
+                    })
+                }
+            } else {
+                None
+            };
+            let result = fixture.call(py, &arguments, method_instance.as_ref())?;
             get_value_and_generator(py, fixture, result)
         })();
         let (value, generator) = match result {
             Ok((value, generator)) => (Ok(value), generator),
             Err(error) => (Err(error), None),
         };
-        if generator.is_some() {
+        if generator.is_some() || request_callbacks.is_some() {
             *finalizer = Some(Finalizer {
                 generator,
                 is_async: fixture.statement().is_async,
                 definition: Rc::clone(fixture.definition()),
+                callbacks: request_callbacks,
             });
         }
         value.map_err(|error| {
@@ -632,12 +766,28 @@ impl FixtureRuntime {
     }
 }
 
+/// Runs test-level request callbacks in reverse registration order.
+fn run_request_finalizers(
+    py: Python<'_>,
+    callbacks: &crate::runner::package_runner::request::FinalizerCallbacks,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    while let Some(callback) = { callbacks.borrow_mut().pop() } {
+        if let Err(error) = callback.bind(py).call0() {
+            diagnostics.push(request_finalizer_diagnostic(py, &error));
+        }
+    }
+    diagnostics
+}
+
 /// Case values and lifetime context shared by one fixture setup traversal.
 #[derive(Clone, Copy, Default)]
-struct FixtureInputs<'a> {
-    module_owner: Option<&'a Utf8Path>,
-    request: Option<&'a Rc<RequestContext>>,
-    direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+pub(super) struct FixtureInputs<'a> {
+    pub(super) module_owner: Option<&'a Utf8Path>,
+    pub(super) class_owner: Option<&'a Utf8Path>,
+    pub(super) request: Option<&'a Rc<RequestContext>>,
+    pub(super) direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+    pub(super) test_instance: Option<&'a Py<PyAny>>,
 }
 
 fn request_setup_error(error: &PyErr) -> TestError {
@@ -710,11 +860,13 @@ fn scope_key<'a>(
     scope: FixtureScope,
     package_owner: &'a Utf8Path,
     module_owner: Option<&'a Utf8Path>,
+    class_owner: Option<&'a Utf8Path>,
 ) -> ScopeKey<'a> {
     match scope {
         FixtureScope::Session => ScopeKey::Session,
         FixtureScope::Package => ScopeKey::Package(package_owner),
         FixtureScope::Module => ScopeKey::Module(module_owner.map_or(package_owner, |path| path)),
+        FixtureScope::Class => class_owner.map_or(ScopeKey::Function, ScopeKey::Class),
         FixtureScope::Function => ScopeKey::Function,
     }
 }
@@ -726,6 +878,9 @@ pub(super) struct PreparedFixtures {
     /// Whether fixture setup completed or blocked the test call.
     pub(super) setup_result: Result<(), TestError>,
     pub(super) skipped_setup: Option<TestExecutionOutcome>,
+    pub(super) function_finalizers:
+        Option<crate::runner::package_runner::request::FinalizerCallbacks>,
+    pub(super) request_guards: Vec<Rc<RequestGuard>>,
 }
 
 /// Raw fixture call error paired with its relationship to the blocked test.

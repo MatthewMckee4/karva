@@ -26,7 +26,7 @@ def test_tmp_path(tmp_path):
 
 ## Temporary Directory Factory
 
-A session-scoped factory for creating temporary directories. Use this when you need to allocate a temporary directory from a `session`, `package`, or `module`-scoped fixture — `tmp_path` itself is function-scoped and cannot be consumed by longer-lived fixtures.
+A session-scoped factory for creating temporary directories. Use this when you need to allocate a temporary directory from a `session`, `package`, `module`, or `class`-scoped fixture — `tmp_path` itself is function-scoped and cannot be consumed by longer-lived fixtures.
 
 You can use any of the following fixture names:
 

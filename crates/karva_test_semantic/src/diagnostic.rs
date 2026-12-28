@@ -575,6 +575,20 @@ pub fn invalid_fixture_finalizer_diagnostic(
     diagnostic
 }
 
+/// Reports a callback registered through a test-level fixture request.
+pub fn request_finalizer_diagnostic(py: Python<'_>, error: &PyErr) -> Diagnostic {
+    let mut diagnostic =
+        INVALID_FIXTURE_FINALIZER.diagnostic("A request.addfinalizer callback failed".to_string());
+    if let Some(exception) = exception_group::extract(py, error) {
+        diagnostic.set_exception(exception);
+    }
+    diagnostic.info(indent_continuation_lines(&format!(
+        "Finalizer callback raised: {}",
+        error.value(py)
+    )));
+    diagnostic
+}
+
 pub fn fixture_failure_diagnostic(
     py: Python,
     error: FixtureCallError,

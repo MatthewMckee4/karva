@@ -43,6 +43,9 @@ pub(super) struct TestVariant<'a> {
 
     pub id: Option<String>,
 
+    /// Display ID used by pytest's request node, including implicit IDs.
+    pub node_id: Option<String>,
+
     /// Zero-based declaration index of each parametrized argument, independent of execution order.
     pub parameter_indices: BTreeMap<String, usize>,
 
@@ -146,6 +149,11 @@ impl CompiledTestPlan {
     pub(super) fn shared_schedule(&self) -> Option<&SharedSchedule> {
         self.schedule.as_deref()
     }
+
+    /// Returns whether every variant is excluded by the test's skip policy.
+    pub(super) fn is_skipped(&self) -> bool {
+        self.runtime_tags.should_skip().0
+    }
 }
 
 impl PendingTestPlan {
@@ -246,6 +254,15 @@ impl PendingTestPlan {
         }
     }
 
+    /// Whether this plan can construct a request object for dynamic lookup.
+    pub(super) fn needs_request(&self, compiler: &FixturePlanCompiler<'_>) -> bool {
+        self.fixture_dependencies
+            .iter()
+            .chain(self.use_fixture_dependencies.iter())
+            .chain(self.auto_use_fixtures.iter())
+            .any(|id| compiler.fixture(*id).takes_request())
+    }
+
     /// Attaches the immutable arena shared by every test in the module.
     pub(super) fn finish(self, fixture_plan: Rc<FixturePlan>) -> CompiledTestPlan {
         CompiledTestPlan {
@@ -339,12 +356,13 @@ impl<'a> TestVariantIterator<'a> {
         param_args: crate::extensions::tags::parametrize::ParametrizationArgs,
     ) -> TestVariant<'a> {
         let mut tags = self.runtime_tags.clone();
-        tags.extend(&param_args.tags);
+        tags.extend_case(&param_args.tags);
 
         TestVariant {
             fixture_error: self.fixture_error.clone(),
             test: self.test,
             id: param_args.id().map(str::to_string),
+            node_id: param_args.display_id().map(str::to_string),
             parameter_indices: param_args.parameter_indices,
             params: param_args.values,
             indirect: param_args.indirect,

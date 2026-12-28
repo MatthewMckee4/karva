@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -55,6 +56,9 @@ impl FixtureDependency {
 pub struct FixturePlan {
     fixtures: Vec<NormalizedFixture>,
 
+    /// Root-provider resolution used by `request.getfixturevalue()`.
+    root_fixture_ids: std::collections::HashMap<String, FixtureId>,
+
     /// Cached once per graph so parametrized variants do not rescan fixtures.
     uses_benchmark: bool,
 }
@@ -65,19 +69,29 @@ impl FixturePlan {
         self.uses_benchmark
     }
 
-    pub(crate) fn new(fixtures: Vec<NormalizedFixture>, selected_len: usize) -> Self {
+    pub(crate) fn new(
+        fixtures: Vec<NormalizedFixture>,
+        selected_len: usize,
+        root_fixture_ids: std::collections::HashMap<String, FixtureId>,
+    ) -> Self {
         let uses_benchmark = fixtures[..selected_len].iter().any(|fixture| {
             fixture.function_name() == "benchmark"
                 && fixture.name().module_path().module_name() == "karva._builtins"
         });
         Self {
             fixtures,
+            root_fixture_ids,
             uses_benchmark,
         }
     }
 
     pub(crate) fn fixture(&self, id: FixtureId) -> &NormalizedFixture {
         &self.fixtures[id.0]
+    }
+
+    /// Finds the normalized fixture selected by a test's provider chain.
+    pub(crate) fn root_fixture(&self, name: &str) -> Option<FixtureId> {
+        self.root_fixture_ids.get(name).copied()
     }
 }
 
@@ -125,6 +139,15 @@ pub struct NormalizedFixture {
 
     /// Whether this fixture uses yield for teardown logic.
     pub(crate) is_generator: bool,
+
+    /// Whether this fixture is declared on a test class and needs the test instance.
+    pub(crate) is_method: bool,
+
+    /// Test class used to create the retained instance for non-function scopes.
+    pub(crate) method_class: Option<Py<PyAny>>,
+
+    /// Lazy instance shared by all fixtures on one concrete test class.
+    pub(crate) method_instance: Option<Rc<RefCell<Option<Py<PyAny>>>>>,
 
     /// Reference to the Python callable that produces the fixture value.
     pub(crate) py_function: Py<PyAny>,
@@ -181,15 +204,23 @@ impl NormalizedFixture {
         &self,
         py: Python,
         fixture_arguments: &[(&str, Py<PyAny>)],
+        instance: Option<&Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
+        let positional = instance.map(|instance| (instance.clone_ref(py),));
         let result = if fixture_arguments.is_empty() {
-            self.py_function.call0(py)
+            positional.map_or_else(
+                || self.py_function.call0(py),
+                |args| self.py_function.call(py, args, None),
+            )
         } else {
             let kwargs_dict = PyDict::new(py);
             for (name, value) in fixture_arguments {
                 kwargs_dict.set_item(*name, value)?;
             }
-            self.py_function.call(py, (), Some(&kwargs_dict))
+            positional.map_or_else(
+                || self.py_function.call(py, (), Some(&kwargs_dict)),
+                |args| self.py_function.call(py, args, Some(&kwargs_dict)),
+            )
         };
 
         if self.statement().is_async && !self.is_generator {

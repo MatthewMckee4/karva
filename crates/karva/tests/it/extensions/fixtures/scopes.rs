@@ -3,6 +3,200 @@ use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 
 use crate::common::TestContext;
+use crate::extensions::{get_auto_use_kw, get_parametrize_function};
+
+#[rstest]
+fn test_fixture_class_scope_is_shared_per_test_class(#[values("pytest", "karva")] framework: &str) {
+    let parametrize = get_parametrize_function(framework);
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+calls = []
+
+@{framework}.fixture(scope="class")
+def class_fixture():
+    calls.append("setup")
+    yield len(calls)
+    calls.append("teardown")
+
+class TestFirst:
+    @{parametrize}("value", [1, 2])
+    def test_one(self, value, class_fixture):
+        assert value in (1, 2)
+        assert class_fixture == 1
+    @{parametrize}("value", [3, 4])
+    def test_two(self, value, class_fixture):
+        assert value in (3, 4)
+        assert class_fixture == 1
+
+class TestSecond:
+    def test_three(self, class_fixture):
+        assert class_fixture == 3
+
+def test_module_function(class_fixture):
+    assert class_fixture == 5
+
+def test_module_function_second(class_fixture):
+    assert class_fixture == 7
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 5 tests across 1 worker
+                PASS [TIME] test::TestFirst::test_one(value=1, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_one(value=2, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_two(value=3, class_fixture=1)
+                PASS [TIME] test::TestFirst::test_two(value=4, class_fixture=1)
+                PASS [TIME] test::TestSecond::test_three(class_fixture=3)
+                PASS [TIME] test::test_module_function(class_fixture=5)
+                PASS [TIME] test::test_module_function_second(class_fixture=7)
+        ────────────
+             Summary [TIME] 7 tests run: 7 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[rstest]
+fn test_parametrized_class_scope_recreates_per_parameter(
+    #[values("pytest", "karva")] framework: &str,
+) {
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+@{framework}.fixture(scope="class", params=[10, 20])
+def value(request):
+    return request.param
+
+class TestValues:
+    def test_value(self, value):
+        assert value in (10, 20)
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 1 test across 1 worker
+                PASS [TIME] test::TestValues::test_value(10)
+                PASS [TIME] test::TestValues::test_value(20)
+        ────────────
+             Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[rstest]
+fn test_class_scope_autouse_runs_and_tears_down_per_class(
+    #[values("pytest", "karva")] framework: &str,
+) {
+    let auto_use_kw = get_auto_use_kw(framework);
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+events = []
+
+@{framework}.fixture(scope="class", {auto_use_kw}=True)
+def lifecycle():
+    events.append("setup")
+    yield
+    events.append("teardown")
+
+class TestFirst:
+    def test_one(self):
+        assert events == ["setup"]
+    def test_two(self):
+        assert events == ["setup"]
+
+class TestSecond:
+    def test_three(self):
+        assert events == ["setup", "teardown", "setup"]
+
+def test_module_function():
+    assert events == ["setup", "teardown", "setup", "teardown", "setup"]
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 4 tests across 1 worker
+                PASS [TIME] test::TestFirst::test_one
+                PASS [TIME] test::TestFirst::test_two
+                PASS [TIME] test::TestSecond::test_three
+                PASS [TIME] test::test_module_function
+        ────────────
+             Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[rstest]
+fn test_parametrized_module_function_gets_a_class_lifetime_per_case(
+    #[values("pytest", "karva")] framework: &str,
+) {
+    let parametrize = get_parametrize_function(framework);
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+calls = []
+
+@{framework}.fixture(scope="class")
+def class_fixture():
+    calls.append("setup")
+    yield len(calls)
+    calls.append("teardown")
+
+@{parametrize}("value", [1, 2])
+def test_value(value, class_fixture):
+    assert class_fixture == (1 if value == 1 else 3)
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 1 test across 1 worker
+                PASS [TIME] test::test_value(value=1, class_fixture=1)
+                PASS [TIME] test::test_value(value=2, class_fixture=3)
+        ────────────
+             Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
 
 #[rstest]
 fn test_fixture_module_scope(#[values("pytest", "karva")] framework: &str) {

@@ -1,4 +1,5 @@
 use indoc::indoc;
+use insta::allow_duplicates;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 
@@ -28,6 +29,256 @@ fn fixture_params_expand_cases(#[values("karva", "pytest")] framework: &str) {
             PASS [TIME] test::test_encoding(ascii)
     ────────────
          Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")] framework: &str) {
+    let marker = if framework == "pytest" {
+        "pytest.mark.case(\"method\", level=2)"
+    } else {
+        "karva.tags.case(\"method\", level=2)"
+    };
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node"
+                assert request.node.nodeid.endswith("::test_node")
+                marker = request.node.get_closest_marker("case")
+                assert marker.name == "case"
+                assert marker.args == ("method",)
+                assert marker.kwargs == {{"level": 2}}
+                assert request.node.get_closest_marker("missing") is None
+                return True
+
+            @{marker}
+            def test_node(inspect_node):
+                assert inspect_node
+        "#
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_parameter_identity_and_case_marker() {
+    let context = TestContext::with_file(
+        "test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node[one]"
+                marker = request.node.get_closest_marker("case")
+                assert marker.args == ("case",)
+                return True
+
+            @pytest.mark.parametrize(
+                "value",
+                [pytest.param(1, id="one", marks=pytest.mark.case("case"))],
+            )
+            def test_node(value, inspect_node):
+                assert value == 1
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(one)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_implicit_parameter_identity() {
+    let context = TestContext::with_file(
+        "test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node[1]"
+                assert request.node.nodeid == "test_node.py::test_node[1]"
+                return True
+
+            @pytest.mark.parametrize("value", [1])
+            def test_node(value, inspect_node):
+                assert value == 1
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(value=1, inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_root_relative_nodeid() {
+    let context = TestContext::with_file(
+        "nested/test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node"
+                assert request.node.nodeid == "nested/test_node.py::test_node"
+                return True
+
+            def test_node(inspect_node):
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] nested.test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_node_uses_scope_node_for_module_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture(scope="module")
+            def inspect_node(request):
+                assert request.node.name == "test_node.py"
+                assert request.node.nodeid == "test_node.py"
+                return True
+
+            def test_node(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+            import pytest
+
+            pytestmark = pytest.mark.modulemark
+
+            @{framework}.fixture(scope="class")
+            def inspect_node(request):
+                if request.node.name == "TestThing":
+                    assert request.node.nodeid == "test_node.py::TestThing"
+                    assert request.node.get_closest_marker("classmark").name == "classmark"
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                else:
+                    assert request.node.name == "test_module"
+                    assert request.node.nodeid == "test_node.py::test_module"
+                    assert request.node.get_closest_marker("classmark") is None
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                assert request.node.get_closest_marker("methodmark") is None
+                return True
+
+            @pytest.mark.classmark
+            class TestThing:
+                @pytest.mark.methodmark
+                def test_class(self, inspect_node):
+                    assert inspect_node
+
+            def test_module(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_node::TestThing::test_class(inspect_node=True)
+            PASS [TIME] test_node::test_module(inspect_node=True)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_root_relative_nodeid_for_package_fixture() {
+    let context = TestContext::with_files([
+        ("nested/__init__.py", ""),
+        (
+            "nested/test_node.py",
+            indoc! {r#"
+                import pytest
+
+                @pytest.fixture(scope="package")
+                def inspect_node(request):
+                    assert request.node.name == "nested"
+                    assert request.node.nodeid == "nested"
+                    return True
+
+                def test_node(inspect_node):
+                    assert inspect_node
+            "#},
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] nested.test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
 
     ----- stderr -----
     ");
@@ -452,6 +703,361 @@ fn autouse_parameterized_fixture_is_cached_for_derived_fixtures() {
             PASS [TIME] test::test_two(four)
     ────────────
          Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_addfinalizer_runs_callbacks_in_reverse_order(
+    #[values("karva", "pytest")] framework: &str,
+) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            events = []
+
+            @{framework}.fixture
+            def resource(request):
+                request.addfinalizer(lambda: events.append("first"))
+                request.addfinalizer(lambda: events.append("second"))
+                return "resource"
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_after(resource):
+                assert events == ["second", "first"]
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_after(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    }
+}
+
+#[test]
+fn request_addfinalizer_on_test_request_runs_after_test() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            def test_register(request):
+                request.addfinalizer(lambda: events.append("cleaned"))
+                assert events == []
+
+            def test_observe():
+                assert events == ["cleaned"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_register
+            PASS [TIME] test::test_observe
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_runs_callbacks_registered_after_yield() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def resource(request):
+                request.addfinalizer(lambda: events.append("setup"))
+                yield "resource"
+                request.addfinalizer(lambda: events.append("after-yield"))
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_observe(resource):
+                assert events == ["after-yield", "setup"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_observe(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_allows_callbacks_to_register_more_cleanup() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def resource(request):
+                def first():
+                    events.append("first")
+                    request.addfinalizer(lambda: events.append("nested"))
+                request.addfinalizer(first)
+                return "resource"
+
+            def test_resource(resource):
+                assert events == []
+
+            def test_observe(resource):
+                assert events == ["first", "nested"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_resource(resource='resource')
+            PASS [TIME] test::test_observe(resource='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_runs_when_fixture_setup_fails() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def broken(request):
+                request.addfinalizer(lambda: events.append("cleaned"))
+                raise RuntimeError("setup failed")
+
+            def test_broken(broken):
+                assert False
+
+            def test_observe():
+                assert events == ["cleaned"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+           ERROR [TIME] test::test_broken
+            PASS [TIME] test::test_observe
+
+    failures:
+
+    test::test_broken (requires fixture `broken`):
+
+    error[fixture-failure]: Fixture `broken` failed
+     --> test.py:6:5
+      |
+    6 | def broken(request):
+      |     ^^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'broken'>`
+    info: Fixture failed here
+     --> test.py:8:5
+      |
+    8 |     raise RuntimeError("setup failed")
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: setup failed
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn request_addfinalizer_preserves_body_failure_and_fixture_cleanup() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            events = []
+
+            @karva.fixture
+            def resource(request):
+                request.addfinalizer(lambda: events.append("cleaned"))
+                return "resource"
+
+            def test_failure(resource):
+                assert False, "body failed"
+
+            def test_observe():
+                assert events == ["cleaned"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            FAIL [TIME] test::test_failure(resource='resource')
+            PASS [TIME] test::test_observe
+
+    failures:
+
+    test::test_failure(resource='resource'):
+
+    error[test-failure]: Test `test_failure` failed
+      --> test.py:10:5
+       |
+    10 | def test_failure(resource):
+       |     ^^^^^^^^^^^^
+    info: Test ran with arguments:
+    info:   `resource`: `resource`
+    info: Test failed here
+      --> test.py:11:5
+       |
+    11 |     assert False, "body failed"
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: body failed
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn request_addfinalizer_handles_shared_scope_and_retries() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import os
+            import karva
+
+            events = []
+
+            @karva.fixture(scope="module")
+            def shared(request):
+                request.addfinalizer(lambda: events.append("shared"))
+                return "resource"
+
+            def test_retry(shared, request):
+                request.addfinalizer(lambda: events.append(os.environ["KARVA_ATTEMPT"]))
+                if os.environ["KARVA_ATTEMPT"] == "1":
+                    assert False, "retry"
+                assert events == ["1"]
+
+            def test_after(shared):
+                assert events == ["1", "2"]
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+      TRY 1 FAIL [TIME] test::test_retry(shared='resource', request)
+      TRY 2 PASS [TIME] test::test_retry(shared='resource', request)
+            PASS [TIME] test::test_after(shared='resource')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (1 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test::test_retry(shared='resource', request)
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_addfinalizer_preserves_multiple_cleanup_failures() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture
+            def broken(request):
+                def first():
+                    raise ValueError("first callback")
+                def second():
+                    raise TypeError("second callback")
+                request.addfinalizer(first)
+                request.addfinalizer(second)
+                yield "resource"
+                raise RuntimeError("generator teardown")
+
+            def test_broken(broken):
+                assert broken == "resource"
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_broken(broken='resource')
+
+    failures:
+
+    test::test_broken(broken='resource'):
+
+    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `broken`
+     --> test.py:4:5
+      |
+    4 | def broken(request):
+      |     ^^^^^^
+    info: Failed to reset fixture: generator teardown
+
+    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `broken`
+     --> test.py:4:5
+      |
+    4 | def broken(request):
+      |     ^^^^^^
+    info: Fixture finalizer callback failed: second callback
+
+    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `broken`
+     --> test.py:4:5
+      |
+    4 | def broken(request):
+      |     ^^^^^^
+    info: Fixture finalizer callback failed: first callback
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
 
     ----- stderr -----
     ");

@@ -54,6 +54,7 @@ pub(super) fn settings() -> CollectionSettings<'static> {
         test_function_prefix: "test_",
         respect_ignore_files: true,
         collect_fixtures: false,
+        collect_imported_tests: false,
         collect_doctests: false,
     }
 }

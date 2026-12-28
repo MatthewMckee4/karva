@@ -6,16 +6,18 @@ not mean support is planned.
 
 ## Class-Based Tests
 
-Karva runs [pytest-style test methods](writing-tests/tests.md#test-classes).
-It does not implement `unittest.TestCase` or xUnit setup and teardown hooks.
-Use fixtures for setup and cleanup.
+Karva does not implement `unittest.TestCase`. It runs
+[pytest-style test classes](writing-tests/tests.md#test-classes) with
+`setup_class`, `teardown_class`, `setup_method` and `teardown_method`.
 
 ## Pytest Plugin Compatibility
 
-Karva does not support pytest plugins or hooks. Common plugin features may
-be built into Karva directly. The [request fixture](fixtures/fixtures.md#the-request-fixture)
-supports fixture identity, scope, active fixture names, and parametrization
-through `request.param`. Pytest's dynamic request APIs such as
-`getfixturevalue`, `addfinalizer`, `applymarker`, `node`, `config`, and
-`session` are intentionally not supported; use explicit fixture dependencies,
-generator fixtures, and parametrization instead.
+Karva does not load pytest plugins or run pytest plugin hooks. Common plugin
+features may be built into Karva directly.
+
+The [request fixture](fixtures/fixtures.md#the-request-fixture) supports fixture
+identity, scope, active fixture names and parametrization. You can look up
+fixtures with `request.getfixturevalue(name)`, register cleanup callbacks with
+`request.addfinalizer(callback)` and inspect test identity and markers through
+`request.node`. Pytest's marker mutation APIs, `request.config` and
+`request.session` remain unsupported.

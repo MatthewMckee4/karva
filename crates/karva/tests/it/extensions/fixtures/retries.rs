@@ -3,6 +3,102 @@ use insta_cmd::assert_cmd_snapshot;
 use crate::common::TestContext;
 
 #[test]
+fn retry_keeps_class_fixture_until_class_finishes() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+import karva
+
+setups = 0
+teardowns = 0
+
+@karva.fixture(scope="class")
+def resource():
+    global setups, teardowns
+    setups += 1
+    yield setups
+    teardowns += 1
+
+class TestRetry:
+    def test_flaky(self, resource):
+        assert resource == 1
+        if os.environ["KARVA_ATTEMPT"] == "1":
+            assert False
+        assert setups == 1
+
+def test_after_class():
+    assert teardowns == 1
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+      TRY 1 FAIL [TIME] test::TestRetry::test_flaky(resource=1)
+      TRY 2 PASS [TIME] test::TestRetry::test_flaky(resource=1)
+            PASS [TIME] test::test_after_class
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (1 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test::TestRetry::test_flaky(resource=1)
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_fixture_tears_down_after_dependent_setup_failure() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+import karva
+
+setups = 0
+teardowns = 0
+
+@karva.fixture(scope="class")
+def resource():
+    global setups, teardowns
+    setups += 1
+    yield setups
+    teardowns += 1
+
+@karva.fixture
+def dependent(resource):
+    if os.environ["KARVA_ATTEMPT"] == "1":
+        raise RuntimeError("dependent setup failed")
+    return resource
+
+class TestRetry:
+    def test_flaky(self, dependent):
+        assert dependent == 1
+        assert setups == 1
+
+def test_after_class():
+    assert teardowns == 1
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+     TRY 1 ERROR [TIME] test::TestRetry::test_flaky
+      TRY 2 PASS [TIME] test::TestRetry::test_flaky
+            PASS [TIME] test::test_after_class
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (1 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test::TestRetry::test_flaky
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn retry_recreates_function_fixtures_and_keeps_broader_scopes() {
     let context = TestContext::with_file(
         "test.py",

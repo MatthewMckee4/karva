@@ -7,6 +7,9 @@ pub enum FixtureScope {
     #[default]
     Function,
 
+    /// Shared by tests in one test class.
+    Class,
+
     /// Shared by tests in one Python module.
     Module,
 
@@ -20,10 +23,11 @@ pub enum FixtureScope {
 impl FixtureScope {
     /// Returns a list of scopes above the current scope.
     pub(crate) fn scopes_above(self) -> &'static [Self] {
-        use FixtureScope::{Function, Module, Package, Session};
+        use FixtureScope::{Class, Function, Module, Package, Session};
 
         match self {
-            Function => &[Function, Module, Package, Session],
+            Function => &[Function, Class, Module, Package, Session],
+            Class => &[Class, Module, Package, Session],
             Module => &[Module, Package, Session],
             Package => &[Package, Session],
             Session => &[Session],
@@ -38,6 +42,7 @@ impl FixtureScope {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Function => "function",
+            Self::Class => "class",
             Self::Module => "module",
             Self::Package => "package",
             Self::Session => "session",
@@ -54,6 +59,7 @@ impl TryFrom<String> for FixtureScope {
             "session" => Ok(Self::Session),
             "package" => Ok(Self::Package),
             "function" => Ok(Self::Function),
+            "class" => Ok(Self::Class),
             _ => Err(format!("Invalid fixture scope `{s}`")),
         }
     }
@@ -103,14 +109,15 @@ pub fn fixture_scope(
 
 #[cfg(test)]
 mod tests {
-    use super::FixtureScope::{Function, Module, Package, Session};
+    use super::FixtureScope::{Class, Function, Module, Package, Session};
 
     #[test]
     fn scopes_above_returns_current_scope_through_session() {
         assert_eq!(
             Function.scopes_above(),
-            &[Function, Module, Package, Session]
+            &[Function, Class, Module, Package, Session]
         );
+        assert_eq!(Class.scopes_above(), &[Class, Module, Package, Session]);
         assert_eq!(Module.scopes_above(), &[Module, Package, Session]);
         assert_eq!(Package.scopes_above(), &[Package, Session]);
         assert_eq!(Session.scopes_above(), &[Session]);
@@ -119,11 +126,16 @@ mod tests {
     #[test]
     fn fixtures_can_only_use_same_or_broader_scopes() {
         assert!(Function.can_use(Function));
+        assert!(Function.can_use(Class));
         assert!(Function.can_use(Module));
         assert!(Function.can_use(Package));
         assert!(Function.can_use(Session));
 
+        assert!(!Class.can_use(Function));
+        assert!(Class.can_use(Class));
+        assert!(Class.can_use(Module));
         assert!(!Module.can_use(Function));
+        assert!(!Module.can_use(Class));
         assert!(Module.can_use(Module));
         assert!(Module.can_use(Package));
         assert!(Module.can_use(Session));
