@@ -24,6 +24,8 @@ class PytestCases:
         self.positions = {}
         self.results = {}
         self.plugins = {}
+        self.module_skips = set()
+        self.collection_errors = set()
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_generate_tests(self, metafunc):
@@ -58,6 +60,16 @@ class PytestCases:
             self.names[item.nodeid].append(aliases)
         self.positions.clear()
 
+    def pytest_collectreport(self, report):
+        """Record module-level collection outcomes separately from test items."""
+        if report.skipped and report.nodeid.endswith(".py"):
+            module = module_name(report.nodeid)
+            self.module_skips.add(module)
+        elif report.failed:
+            self.collection_errors.add(
+                module_name(report.nodeid) if report.nodeid else "<session>"
+            )
+
     def pytest_runtest_logreport(self, report):
         """Preserve unexpected passes and expected failures as distinct outcomes."""
         if report.when == "call" or not report.passed:
@@ -81,6 +93,67 @@ def case_key(base, indices):
     return f"{base}({json.dumps(indices, sort_keys=True)})"
 
 
+def module_name(nodeid):
+    """Convert a pytest module node ID to Karva's dotted module identity."""
+    path = nodeid.split("::", 1)[0].removesuffix(".py")
+    return path.replace("\\", ".").replace("/", ".")
+
+
+def is_module_result(test):
+    """Identify Karva's synthetic result for a module-level outcome."""
+    return test["full_name"].endswith("::<module>")
+
+
+def module_skips(tests):
+    """Return Karva module identities whose collection result was skipped."""
+    return {
+        test["full_name"].removesuffix("::<module>")
+        for test in tests
+        if is_module_result(test) and test["status"] == "skipped"
+    }
+
+
+def module_results(tests):
+    """Return every synthetic Karva module result, including errors."""
+    return {
+        test["full_name"].removesuffix("::<module>"): test["status"]
+        for test in tests
+        if is_module_result(test)
+    }
+
+
+def compare_module_skips(cases, tests):
+    """Compare module outcomes without including them in test-item matching."""
+    pytest_skips = cases.module_skips
+    karva_modules = module_results(tests)
+    karva_skips = {
+        module for module, status in karva_modules.items() if status == "skipped"
+    }
+    differences = {}
+    for module in sorted(pytest_skips - karva_skips):
+        key = f"{module}::<module>"
+        if module in karva_modules:
+            differences[key] = {
+                "kind": "mismatch",
+                "pytest": "skipped",
+                "karva": karva_modules[module],
+            }
+        else:
+            differences[key] = {"kind": "missing", "pytest": "skipped"}
+    for module in sorted(karva_skips - pytest_skips):
+        differences[f"{module}::<module>"] = {
+            "kind": "extra",
+            "karva": "skipped",
+        }
+    for module, status in sorted(karva_modules.items()):
+        if status != "skipped" and module not in pytest_skips:
+            differences[f"{module}::<module>"] = {
+                "kind": "module-error",
+                "karva": status,
+            }
+    return differences
+
+
 def compare(cases, tests):
     """Only compare one-to-one matches. Retain duplicate and unresolved identities."""
     # Match source positions only within the same pinned suite. Fixture scheduling
@@ -88,6 +161,8 @@ def compare(cases, tests):
     actual = defaultdict(list)
     indexed = set()
     for test in tests:
+        if is_module_result(test):
+            continue
         name = test["full_name"]
         base = name.partition("(")[0]
         if indices := test.get("parameter_indices"):
@@ -152,6 +227,18 @@ def compare(cases, tests):
     return differences
 
 
+def is_complete(cases, pytest_status, karva_status, report):
+    """Allow matching only when collection and both result reports completed."""
+    return (
+        pytest_status in (0, 1)
+        and karva_status in (0, 1)
+        and bool(report)
+        and bool(cases.names)
+        and cases.names.keys() == cases.results.keys()
+        and not cases.collection_errors
+    )
+
+
 def features(paths):
     """Inventory possible blockers in test sources, without assuming causality."""
     found = defaultdict(set)
@@ -197,23 +284,30 @@ def main(project, revision, output, fixtures, *paths):
     pytest_args = ["-o", "addopts=", "-q", *paths]
     status = pytest.main(pytest_args, plugins=[cases])
     tests = report.get("tests", [])
-    complete = (
-        status in (0, 1)
-        and run.returncode in (0, 1)
-        and bool(report)
-        and bool(cases.names)
-        and cases.names.keys() == cases.results.keys()
-    )
-    differences = compare(cases, tests) if complete else {}
+    complete = is_complete(cases, status, run.returncode, report)
+    item_tests = [test for test in tests if not is_module_result(test)]
+    differences = compare(cases, item_tests) if complete else {}
+    module_differences = compare_module_skips(cases, tests) if complete else {}
+    pytest_module_skips = sorted(cases.module_skips)
+    karva_module_skips = sorted(module_skips(tests))
+    karva_module_errors = {
+        module: status
+        for module, status in module_results(tests).items()
+        if status != "skipped"
+    }
     verdict = "inconclusive"
     if complete:
-        if status != run.returncode or report.get("run_diagnostics"):
+        if (
+            status != run.returncode
+            or report.get("run_diagnostics")
+            or module_differences
+        ):
             verdict = "different"
         elif not differences:
             verdict = "matched"
         elif any(
             d["kind"] in {"missing", "extra", "mismatch"} for d in differences.values()
-        ) or len(tests) != len(cases.names):
+        ) or len(item_tests) != len(cases.names):
             verdict = "different"
     data = {
         "project": project,
@@ -233,9 +327,16 @@ def main(project, revision, output, fixtures, *paths):
         "pytest_exit": int(status),
         "karva_exit": run.returncode,
         "pytest_cases": sum(map(len, cases.names.values())),
-        "karva_cases": len(tests),
+        "karva_cases": len(item_tests),
+        "pytest_module_skips": pytest_module_skips,
+        "karva_module_skips": karva_module_skips,
+        "pytest_module_skip_count": len(pytest_module_skips),
+        "karva_module_skip_count": len(karva_module_skips),
+        "karva_module_errors": karva_module_errors,
+        "module_skip_differences": module_differences,
+        "pytest_collection_errors": sorted(cases.collection_errors),
         "pytest_outcomes": Counter(cases.results.values()),
-        "karva_outcomes": Counter(test["status"] for test in tests),
+        "karva_outcomes": Counter(test["status"] for test in item_tests),
         "karva_errors": Counter(
             test["diagnostic"]["code"] for test in tests if "diagnostic" in test
         ),
