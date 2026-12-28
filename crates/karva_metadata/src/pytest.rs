@@ -1,5 +1,7 @@
 //! Imports supported pytest project settings as fallbacks for Karva configuration.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::options::{Config, DEFAULT_PROFILE, TestOptions};
@@ -9,6 +11,9 @@ use crate::options::{Config, DEFAULT_PROFILE, TestOptions};
 pub struct PytestOptions {
     /// Filename patterns from native pytest TOML configuration.
     python_files: Option<PytestList>,
+
+    /// An explicit collection scope signals that pytest controls discovery.
+    testpaths: Option<PytestList>,
 
     /// Legacy pytest options stored in `pyproject.toml`.
     ini_options: Option<PytestIniOptions>,
@@ -20,10 +25,13 @@ struct PytestIniOptions {
     /// Shell-style filename patterns for directory collection.
     python_files: Option<PytestList>,
 
+    /// An explicit collection scope signals that pytest controls discovery.
+    testpaths: Option<PytestList>,
+
     /// Ordered Python warning filters; later matching entries win.
     filterwarnings: Option<PytestList>,
 
-    /// Whether pytest collects test classes imported with `from module import TestClass`.
+    /// Whether pytest collects explicitly imported test functions and classes.
     collect_imported_tests: Option<bool>,
 }
 
@@ -36,7 +44,34 @@ enum PytestList {
 }
 
 impl PytestOptions {
-    /// Import explicit patterns only. Unconfigured projects keep broad discovery.
+    /// Pytest collects explicitly named files even outside its filename patterns.
+    /// Keep broad discovery if applying the defaults could hide such a file.
+    pub(super) fn has_directory_testpaths(&self) -> bool {
+        fn directories_only<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
+            let mut paths = paths
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .peekable();
+            paths.peek().is_some()
+                && paths.all(|path| {
+                    !Path::new(path)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                })
+        }
+
+        match self
+            .testpaths
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.testpaths.as_ref())
+        {
+            Some(PytestList::String(paths)) => directories_only(paths.split_whitespace()),
+            Some(PytestList::List(paths)) => directories_only(paths.iter().map(String::as_str)),
+            None => false,
+        }
+    }
+
+    /// Explicit patterns take precedence over either discovery default.
     pub(super) fn apply_python_files(&self, config: &mut Config) {
         let Some(patterns) = self
             .python_files

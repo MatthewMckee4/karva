@@ -1,8 +1,8 @@
 # Writing tests
 
 Karva collects module-level Python functions whose names start with `test` by
-default. Test files do not need a `test_` prefix: Karva searches every `.py`
-file under the selected paths and ignores files that contain no tests.
+default. Unless filename patterns apply, Karva searches every `.py` file
+under the selected paths and ignores files that contain no tests.
 
 ```python title="tests/check_calculator.py"
 def test_addition():
@@ -26,6 +26,11 @@ uses another naming convention.
 Run `uv run karva test --pytest-discovery testing/` to search for
 `test_*.py` and `*_test.py` at every depth. To make this the project default,
 set `pytest-discovery = true` under `[profile.default.test]` in `karva.toml`.
+
+If pytest `testpaths` in `pyproject.toml` names only directories and the project has
+neither `karva.toml` nor `[tool.karva]`, Karva uses these filename patterns
+automatically. Karva still searches the directories you select. Use
+`uv run karva test --pytest-discovery=false` to search all Python files.
 
 Karva automatically uses explicit `python_files` patterns from
 `[tool.pytest]` or `[tool.pytest.ini_options]` in `pyproject.toml`, even
@@ -88,13 +93,13 @@ If setup fails, Karva reports an error and does not run the test body or its
 method teardown. A teardown failure is reported with the test result. When the
 test body and teardown both fail, Karva retains both diagnostics.
 
-Pytest suites that import a test class directly can opt into pytest-compatible
+Pytest suites that import a test function or class directly can opt into pytest-compatible
 collection with `collect_imported_tests = true` under
 `[tool.pytest.ini_options]`, or `collect-imported-tests = true` in Karva's test
-settings. The default is `false` so existing suites do not run imported classes
-twice. Only explicit project-local `from ... import ...` bindings are included;
-aliases keep their importing-module class-qualified selectors, while local
-shadowing and `__test__ = False` remain respected.
+settings. The default is `false` so existing suites do not run imported tests
+twice. Only explicit project-local `from ... import ...` bindings are included.
+Aliases use the importing module’s name and fixtures. Karva respects local
+shadowing and `__test__ = False`.
 
 ## unittest classes
 

@@ -13,5 +13,5 @@ The [request fixture](fixtures/fixtures.md#the-request-fixture) supports fixture
 identity, scope, active fixture names and parametrization. You can look up
 fixtures with `request.getfixturevalue(name)`, register cleanup callbacks with
 `request.addfinalizer(callback)` and inspect test identity and markers through
-`request.node`. Pytest's marker mutation APIs, `request.config` and
+`request.node`. Only `getoption` is available on `request.config`. Marker mutation and
 `request.session` remain unsupported.

@@ -60,6 +60,23 @@ def missing_imports(lines):
     )
 
 
+def runner_failure(log):
+    """Recognize pytest plugin import failures that precede a case report."""
+    match = re.fullmatch(
+        rb'ImportError: Error importing plugin "[^"]+": No module named '
+        rb"'([a-zA-Z_][a-zA-Z_0-9.]*)'",
+        log.rstrip().rpartition(b"\n")[2],
+    )
+    if match:
+        module = match[1].decode("ascii")
+        return {
+            "verdict": "pytest blocked",
+            "missing_imports": [module],
+            "reason": f"Missing imports: {module}",
+        }
+    return {"verdict": "runner blocked", "reason": log.decode(errors="replace")}
+
+
 def classify(payload, imports):
     """Keep collection failures distinct from differences in completed runs."""
     if (
@@ -126,7 +143,7 @@ def run_offline(command, project, work, venv, timeout):
                 stop_session(process.pid)
         log.seek(0)
         if code:
-            raise ValueError(log.read().decode(errors="replace"))
+            raise subprocess.CalledProcessError(code, command, stderr=log.read())
         return missing_imports(log)
 
 
@@ -194,9 +211,12 @@ def replay(project, args):
     except subprocess.TimeoutExpired:
         result.update(verdict="timeout", reason=f"Exceeded {args.timeout}s")
     except subprocess.CalledProcessError as error:
-        result.update(
-            verdict="setup blocked", reason=error.stderr.decode(errors="replace")
-        )
+        if stage == "runner":
+            result.update(runner_failure(error.stderr))
+        else:
+            result.update(
+                verdict="setup blocked", reason=error.stderr.decode(errors="replace")
+            )
     except (OSError, ValueError, TypeError, KeyError, tarfile.TarError) as error:
         result.update(verdict=f"{stage} blocked", reason=str(error))
     (args.directory / f"{name}.json").write_text(json.dumps(result, indent=2))

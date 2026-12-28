@@ -155,6 +155,7 @@ fixture or indirect parametrization.
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
 | `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
+| `config.getoption(name, default=..., skip=False)` | Look up an explicit value in `KARVA_PYTEST_OPTIONS`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
 `getfixturevalue` is useful when a fixture name is selected at runtime. The
@@ -207,11 +208,23 @@ def check_node(request):
     return True
 ```
 
-Only these read-only node operations are supported. Marker or node mutation,
-configuration access, and other pytest request internals remain unsupported.
-Dynamic fixture lookup is supported through `getfixturevalue`; use explicit
-fixture dependencies and generator fixtures when those features are
-sufficient.
+Marker and node mutation remain unsupported.
+
+To supply values for `request.config.getoption`, set `KARVA_PYTEST_OPTIONS`
+to a JSON object before starting Karva.
+
+```console
+KARVA_PYTEST_OPTIONS='{"--browser":"firefox","slow":false}' uv run karva test
+```
+
+Each worker reads the object on first lookup. Keys must be unique and match
+the lookup exactly. For example, `getoption("--browser")` returns `"firefox"`,
+while `getoption("browser", default="chrome")` returns `"chrome"`. Karva
+doesn't run `pytest_addoption`, load plugins or infer aliases.
+
+A missing option raises `ValueError` unless you supply a default or pass
+`skip=True`. With `skip=True`, missing and null values skip the test unless
+you supply a default, which takes precedence.
 
 ```py title="test.py"
 import karva

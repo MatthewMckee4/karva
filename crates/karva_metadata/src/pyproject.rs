@@ -77,11 +77,22 @@ pub struct CoveragePyReportOptions {
 
 impl PyProject {
     pub(super) fn into_karva_config(self) -> Config {
-        let mut config = self
-            .tool
-            .as_ref()
-            .and_then(|tool| tool.karva.clone())
-            .unwrap_or_default();
+        let mut config = self.karva().cloned().unwrap_or_default();
+        if let Some(tool) = &self.tool
+            && tool.karva.is_none()
+            && tool
+                .pytest
+                .as_ref()
+                .is_some_and(PytestOptions::has_directory_testpaths)
+        {
+            config
+                .profile
+                .entry(DEFAULT_PROFILE.to_owned())
+                .or_default()
+                .test
+                .get_or_insert_default()
+                .pytest_discovery = Some(true);
+        }
         self.apply_coverage_exclusions(&mut config);
         self.apply_pytest_settings(&mut config);
         config

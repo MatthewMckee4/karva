@@ -840,7 +840,7 @@
           ]
         },
         "collect-imported-tests": {
-          "description": "Collect test classes explicitly imported with `from module import TestClass`.\n\nDefaults to `false` so existing projects do not run imported classes twice.",
+          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `false` so existing projects do not run imported tests twice.",
           "type": [
             "boolean",
             "null"
@@ -931,7 +931,7 @@
           ]
         },
         "pytest-discovery": {
-          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured.",
+          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured. Enabled by default\nwhen pytest `testpaths` in `pyproject.toml` names only directories and there is\nno `karva.toml` or `[tool.karva]` section.",
           "type": [
             "boolean",
             "null"

@@ -51,7 +51,7 @@ class Metafunc:
         argnames: str | Sequence[str],
         argvalues: Iterable[Any],
         indirect: bool | Sequence[str] = False,
-        ids: Iterable[str | None] | Callable[..., Any] | None = None,
+        ids: Iterable[str | int | None] | Callable[..., Any] | None = None,
         scope: str | None = None,
     ) -> None:
         """Capture each dimension immediately, including one-shot iterators."""

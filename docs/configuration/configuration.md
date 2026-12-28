@@ -1084,9 +1084,9 @@ Invoke benchmark callables once without warmup, calibration, or sampling.
 
 #### `collect-imported-tests`
 
-Collect test classes explicitly imported with `from module import TestClass`.
+Collect project-local test functions and classes explicitly imported with `from ... import ...`.
 
-Defaults to `false` so existing projects do not run imported classes twice.
+Defaults to `false` so existing projects do not run imported tests twice.
 
 **Default value**: `false`
 
@@ -1388,7 +1388,9 @@ passes silently when filters were given. Use `fail` to always fail,
 #### `pytest-discovery`
 
 Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
-when no explicit filename patterns are configured.
+when no explicit filename patterns are configured. Enabled by default
+when pytest `testpaths` in `pyproject.toml` names only directories and there is
+no `karva.toml` or `[tool.karva]` section.
 
 **Default value**: `false`
 

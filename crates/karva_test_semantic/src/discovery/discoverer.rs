@@ -248,11 +248,19 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
 
         if self.context.settings().test().strict_tags {
             let mut has_unknown_tags = false;
-            for function in test_function_defs.iter().chain(&fixture_function_defs) {
+            for (index, function) in test_function_defs
+                .iter()
+                .chain(&fixture_function_defs)
+                .enumerate()
+            {
                 for unknown in unknown_tags(function, self.context.settings().tags()) {
                     self.issues
                         .push(DiscoveryIssue::Error(DiscoveryError::UnknownTag {
-                            source_file: module.source_file(),
+                            source_file: test_function_selectors
+                                .as_ref()
+                                .and_then(|s| s.source(index))
+                                .cloned()
+                                .unwrap_or_else(|| module.source_file()),
                             name: unknown.name,
                             range: unknown.range,
                             suggestion: unknown.suggestion,

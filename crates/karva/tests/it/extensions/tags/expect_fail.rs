@@ -1,6 +1,7 @@
 use insta::allow_duplicates;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
+use serde_json::Value;
 
 use crate::common::TestContext;
 use crate::extensions::get_parametrize_function;
@@ -11,6 +12,95 @@ fn get_expect_fail_decorator(framework: &str) -> &str {
         "karva" => "karva.tags.expect_fail",
         _ => panic!("Invalid framework"),
     }
+}
+
+#[test]
+fn pytest_runtime_xfail() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+def test_known_issue():
+    pytest.xfail('known issue')
+    assert False
+",
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_known_issue
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_runtime_xfail_does_not_hide_other_failures() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+class XFailed(Exception):
+    pass
+
+def test_similar_name():
+    raise XFailed('unrelated')
+
+def test_explicit_failure():
+    pytest.fail('real failure')
+",
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            FAIL [TIME] test::test_similar_name
+            FAIL [TIME] test::test_explicit_failure
+
+    failures:
+
+    test::test_explicit_failure:
+
+    error[test-failure]: Test `test_explicit_failure` failed
+      --> test.py:10:5
+       |
+    10 | def test_explicit_failure():
+       |     ^^^^^^^^^^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:11:5
+       |
+    11 |     pytest.fail('real failure')
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: real failure
+
+    test::test_similar_name:
+
+    error[test-failure]: Test `test_similar_name` failed
+     --> test.py:7:5
+      |
+    7 | def test_similar_name():
+      |     ^^^^^^^^^^^^^^^^^
+    info: Test failed here
+     --> test.py:8:5
+      |
+    8 |     raise XFailed('unrelated')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: unrelated
+
+    ────────────
+         Summary [TIME] 2 tests run: 0 passed, 2 failed, 0 skipped
+
+    ----- stderr -----
+    ");
 }
 
 #[rstest]
@@ -1494,4 +1584,171 @@ async def test_expected():
         ----- stderr -----
         ");
     }
+}
+
+#[test]
+fn fixture_parameter_xfail() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+@pytest.fixture(name='module', params=[
+    'ok',
+    pytest.param('broken', marks=pytest.mark.xfail(True, raises=LookupError, reason='known')),
+    pytest.param('skip', marks=pytest.mark.xfail),
+])
+def get_module(request):
+    if request.param == 'broken':
+        raise KeyError('setup')
+    if request.param == 'skip':
+        pytest.skip('unavailable')
+    return request.param
+
+@pytest.fixture
+def dependent(module):
+    return module
+
+def test_module(dependent):
+    assert dependent == 'ok'
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args(["--retry=1", "--result-output=results.json"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_module('ok')
+            PASS [TIME] test::test_module('broken')
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+    let report: Value = serde_json::from_str(&context.read_file("results.json")).expect("report");
+    assert_eq!(report["stats"]["expected_failure"], 1);
+    let tests = report["tests"].as_array().expect("tests");
+    assert!(tests.iter().any(|test| {
+        test["name"] == "test_module('broken')"
+            && test["status"] == "expected_failure"
+            && test["expected_failure_reason"] == "known"
+    }));
+}
+
+#[test]
+fn fixture_parameter_xfail_errors() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+@pytest.fixture(params=[
+    pytest.param('disabled', marks=pytest.mark.xfail(False, reason='inactive')),
+    pytest.param('wrong', marks=pytest.mark.xfail(raises=TypeError)),
+    pytest.param('pass', marks=pytest.mark.xfail(strict=True)),
+    pytest.param('cleanup', marks=pytest.mark.xfail),
+])
+def value(request):
+    if request.param in ('disabled', 'wrong'):
+        raise ValueError(request.param)
+    yield request.param
+    if request.param == 'cleanup':
+        raise RuntimeError('teardown')
+
+def test_value(value):
+    assert value == 'pass'
+
+@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.xfail)])
+def marked(request):
+    return request.param
+
+@pytest.fixture
+def other():
+    raise ValueError('unrelated')
+
+def test_other(marked, other):
+    pass
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+           ERROR [TIME] test::test_value('disabled')
+           ERROR [TIME] test::test_value('wrong')
+            FAIL [TIME] test::test_value('pass')
+           ERROR [TIME] test::test_value('cleanup')
+           ERROR [TIME] test::test_other(1)
+
+    failures:
+
+    test::test_other(1) (requires fixture `other`):
+
+    error[fixture-failure]: Fixture `other` failed
+      --> test.py:25:5
+       |
+    25 | def other():
+       |     ^^^^^
+    info: Fixture failed here
+      --> test.py:26:5
+       |
+    26 |     raise ValueError('unrelated')
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: unrelated
+
+    test::test_value('cleanup'):
+
+    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `value`
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Failed to reset fixture: teardown
+
+    test::test_value('disabled') (requires fixture `value`):
+
+    error[fixture-failure]: Fixture `value` failed
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'value'>`
+    info: Fixture failed here
+      --> test.py:12:9
+       |
+    12 |         raise ValueError(request.param)
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: disabled
+
+    test::test_value('pass'):
+
+    error[test-pass-on-expect-failure]: Test `test_value` passes when expected to fail
+      --> test.py:17:5
+       |
+    17 | def test_value(value):
+       |     ^^^^^^^^^^
+
+    test::test_value('wrong') (requires fixture `value`):
+
+    error[fixture-failure]: Fixture `value` failed
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'value'>`
+    info: Fixture failed here
+      --> test.py:12:9
+       |
+    12 |         raise ValueError(request.param)
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: wrong
+
+    ────────────
+         Summary [TIME] 5 tests run: 0 passed, 1 failed, 4 errors, 0 skipped
+
+    ----- stderr -----
+    ");
 }

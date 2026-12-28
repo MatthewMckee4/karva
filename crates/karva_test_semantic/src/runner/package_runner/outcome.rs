@@ -130,11 +130,24 @@ pub(super) fn classify_test_result(
         );
     }
 
+    // pytest.xfail() stops the call even when no xfail mark is present.
+    if let Ok(outcomes) = py.import("_pytest.outcomes")
+        && let Ok(xfailed) = outcomes.getattr("XFailed")
+        && matches!(error.matches(py, &xfailed), Ok(true))
+    {
+        return ClassifiedTestResult::new(
+            TestExecutionOutcome::ExpectedFailure {
+                reason: extract_skip_reason(py, &error),
+            },
+            false,
+        );
+    }
+
     // A decorator may run before calling the test with incomplete arguments.
     // Once the test body appears in the traceback, matching text is a failure.
     let test_name = context.definition.name().function_name();
     let missing_arguments = if error.is_instance_of::<PyTypeError>(py)
-        && matches!(test_body_started(py, &error, test_name), Ok(false))
+        && matches!(function_body_started(py, &error, test_name), Ok(false))
     {
         missing_arguments_from_error(test_name, &error.to_string())
     } else {
@@ -175,7 +188,11 @@ pub(super) fn classify_test_result(
 /// Checks raw Python frames without formatting tracebacks or loading source files.
 ///
 /// Inspection errors leave classification to the ordinary test-failure path.
-fn test_body_started(py: Python<'_>, error: &PyErr, test_name: &str) -> PyResult<bool> {
+pub(super) fn function_body_started(
+    py: Python<'_>,
+    error: &PyErr,
+    function_name: &str,
+) -> PyResult<bool> {
     let Some(traceback) = error.traceback(py) else {
         return Ok(false);
     };
@@ -186,7 +203,7 @@ fn test_body_started(py: Python<'_>, error: &PyErr, test_name: &str) -> PyResult
             .getattr("f_code")?
             .getattr("co_name")?
             .extract()?;
-        if name == test_name {
+        if name == function_name {
             return Ok(true);
         }
         traceback = traceback.getattr("tb_next")?;

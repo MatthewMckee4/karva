@@ -70,6 +70,10 @@ env_vars! {
         /// Configuration profile to use, equivalent to `--profile`.
         pub const KARVA_PROFILE: &'static str = "KARVA_PROFILE";
 
+        /// JSON object mapping exact `request.config.getoption` names to values.
+        /// Read on first option lookup in each worker.
+        pub const KARVA_PYTEST_OPTIONS: &'static str = "KARVA_PYTEST_OPTIONS";
+
         /// Behavior when no tests are found to run, equivalent to
         /// `--no-tests`.
         pub const KARVA_NO_TESTS: &'static str = "KARVA_NO_TESTS";
