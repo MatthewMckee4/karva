@@ -51,8 +51,6 @@ fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")]
                 assert request.node.nodeid.endswith("::test_node")
                 marker = request.node.get_closest_marker("case")
                 assert request.cls is None
-                assert list(request.node.iter_markers("case")) == [marker]
-                assert list(request.node.iter_markers("missing")) == []
                 assert marker.name == "case"
                 assert marker.args == ("method",)
                 assert marker.kwargs == {{"level": 2}}
@@ -90,13 +88,8 @@ fn request_node_uses_parameter_identity_and_case_marker() {
                 assert request.node.name == "test_node[one]"
                 marker = request.node.get_closest_marker("case")
                 assert marker.args == ("case",)
-                assert [m.args for m in request.node.iter_markers("case")] == [
-                    ("case",), ("first",), ("second",)
-                ]
                 return True
 
-            @pytest.mark.case("second")
-            @pytest.mark.case("first")
             @pytest.mark.parametrize(
                 "value",
                 [pytest.param(1, id="one", marks=pytest.mark.case("case"))],
@@ -226,7 +219,6 @@ fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] 
                 if request.node.name == "TestThing":
                     assert request.cls is TestThing
                     request.cls.ready = True
-                    assert [m.name for m in request.node.iter_markers()] == ["classmark", "modulemark"]
                     assert request.node.nodeid == "test_node.py::TestThing"
                     assert request.node.get_closest_marker("classmark").name == "classmark"
                     assert request.node.get_closest_marker("modulemark").name == "modulemark"

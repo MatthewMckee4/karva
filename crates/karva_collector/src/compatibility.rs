@@ -408,6 +408,7 @@ fn supported_attribute(owner: &str, attr: &str) -> bool {
             attr,
             "param"
                 | "scope"
+                | "cls"
                 | "fixturename"
                 | "fixturenames"
                 | "addfinalizer"
@@ -627,6 +628,7 @@ import pytest
 
 @pytest.fixture(params=[1])
 def dep(request):
+    assert request.cls is None
     assert request.fixturename in request.fixturenames
     return request.param, request.scope
 

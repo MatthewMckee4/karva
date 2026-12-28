@@ -155,7 +155,7 @@ fixture or indirect parametrization.
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
 | `cls` | The test class or `None` for a standalone test. Available in function and class scopes. |
-| `node` | A read-only node with `name`, `nodeid`, `iter_markers()`, and `get_closest_marker()`. |
+| `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
 | `config.getoption(name, default=..., skip=False)` | Look up an explicit value in `KARVA_PYTEST_OPTIONS`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
@@ -190,7 +190,7 @@ or package node. A module-level test requesting a class-scoped fixture receives
 its function node. Session-scoped fixtures receive a node with empty `name` and
 `nodeid`.
 `get_closest_marker()` finds the closest matching function, class, module, or
-parameter marker. `iter_markers()` yields markers closest first. Pass a name to filter them.
+parameter marker.
 
 ```py title="test_node.py"
 import pytest

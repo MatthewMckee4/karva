@@ -2,7 +2,7 @@
 
 import json
 import os
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Mapping
 from functools import cache
 from types import MappingProxyType
 from typing import Any
@@ -98,17 +98,14 @@ class _Node:
     def nodeid(self) -> str:
         return self._nodeid
 
-    def iter_markers(self, name: str | None = None) -> Iterator[Any]:
-        """Yield matching markers starting at the nearest node."""
+    def get_closest_marker(self, name: str, default: Any = None) -> Any:
         for marker in self._markers:
             # pytest decorators expose MarkDecorator.mark while Karva markers
             # are already the small read-only marker values above.
             marker = getattr(marker, "mark", marker)
-            if name is None or getattr(marker, "name", None) == name:
-                yield marker
-
-    def get_closest_marker(self, name: str, default: Any = None) -> Any:
-        return next(self.iter_markers(name), default)
+            if getattr(marker, "name", None) == name:
+                return marker
+        return default
 
 
 class FixtureRequest:
