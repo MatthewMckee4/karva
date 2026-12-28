@@ -130,6 +130,8 @@ impl PackageRunner<'_, '_> {
         &self,
         py: Python<'_>,
         input: &super::variant::VariantInput<'_>,
+        test_instance: Option<&Py<PyAny>>,
+        mut before_function_scope: Option<&mut dyn FnMut() -> bool>,
     ) -> PreparedFixtures {
         let fixture_plan = &input.fixtures.plan;
         let takes_request = input.test.required_fixtures().contains(&"request")
@@ -148,7 +150,6 @@ impl PackageRunner<'_, '_> {
                 Ok(request) => Some(request),
                 Err(error) => {
                     return PreparedFixtures {
-                        test_instance: None,
                         function_arguments: FixtureArguments::default(),
                         setup_result: Err(request_setup_error(&error)),
                         skipped_setup: None,
@@ -160,23 +161,12 @@ impl PackageRunner<'_, '_> {
             None
         };
         let active_request = request.as_ref();
-        let (test_instance, instance_error) = match input.test.new_instance(py) {
-            Ok(instance) => (instance, None),
-            Err(error) => (
-                None,
-                Some(TestError::new(Diagnostic::new(
-                    "test-instance",
-                    Severity::Error,
-                    format!("Failed to construct test class instance: {error}"),
-                ))),
-            ),
-        };
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
             class_owner: input.class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
-            test_instance: test_instance.as_ref(),
+            test_instance,
         };
         let mut requests: Vec<_> = input
             .fixtures
@@ -202,13 +192,47 @@ impl PackageRunner<'_, '_> {
         let mut function_arguments = FixtureArguments::default();
         let mut setup_scopes_by_fixture = HashMap::new();
 
-        // Class and function autouse fixtures must follow broader dependencies.
-        let setup_scopes = if input.fixtures.auto_use.is_empty() {
-            &[FixtureScope::Function]
-        } else {
+        // Run broader dependencies before function-scoped fixtures when method
+        // hooks or autouse fixtures need a boundary. Keep the existing lazy
+        // path for ordinary tests.
+        let setup_scopes = if before_function_scope.is_some() || !input.fixtures.auto_use.is_empty()
+        {
             FixtureScope::Function.scopes_above()
+        } else {
+            let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
+                fixture_setup_order(
+                    fixture_plan,
+                    id,
+                    active_request,
+                    &mut setup_scopes_by_fixture,
+                )
+                .scope
+                    == FixtureScope::Function
+            });
+            if has_function_auto_use {
+                FixtureScope::Function.scopes_above()
+            } else {
+                &[FixtureScope::Function]
+            }
         };
         for &scope in setup_scopes.iter().rev() {
+            if scope == FixtureScope::Function {
+                if !fixture_call_errors.is_empty() {
+                    break;
+                }
+                if before_function_scope
+                    .as_mut()
+                    .is_some_and(|before| !before())
+                {
+                    return PreparedFixtures {
+                        function_finalizers: request
+                            .map(|request| Rc::clone(&request.function_finalizers)),
+                        function_arguments: FixtureArguments::default(),
+                        setup_result: Ok(()),
+                        skipped_setup: None,
+                    };
+                }
+            }
             let mut pass = SetupPass {
                 scope,
                 visited: HashSet::new(),
@@ -274,21 +298,15 @@ impl PackageRunner<'_, '_> {
         };
         let setup = FixtureSetupError::from_vec(fixture_call_errors);
         let skipped_setup = setup.as_ref().and_then(|error| error.skip_outcome(py));
-        let setup_result = instance_error.map_or_else(
-            || {
-                test_request
-                    .map_err(|error| request_setup_error(&error))
-                    .and_then(|()| {
-                        setup.map_or(Ok(()), |error| {
-                            Err(error.into_test_error(py, self.context.is_verbose()))
-                        })
-                    })
-            },
-            Err,
-        );
+        let setup_result = test_request
+            .map_err(|error| request_setup_error(&error))
+            .and_then(|()| {
+                setup.map_or(Ok(()), |error| {
+                    Err(error.into_test_error(py, self.context.is_verbose()))
+                })
+            });
         PreparedFixtures {
             function_arguments,
-            test_instance,
             setup_result,
             skipped_setup,
             function_finalizers: request.map(|request| Rc::clone(&request.function_finalizers)),
@@ -829,8 +847,6 @@ fn scope_key<'a>(
 pub(super) struct PreparedFixtures {
     /// Keyword arguments passed to the Python test function.
     pub(super) function_arguments: FixtureArguments,
-    /// Class instance shared by class fixtures and the test method for this attempt.
-    pub(super) test_instance: Option<Py<PyAny>>,
     /// Whether fixture setup completed or blocked the test call.
     pub(super) setup_result: Result<(), TestError>,
     pub(super) skipped_setup: Option<TestExecutionOutcome>,

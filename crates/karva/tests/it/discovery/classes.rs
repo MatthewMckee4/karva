@@ -43,9 +43,15 @@ fn class_fixtures_bind_to_the_test_instance() {
 import pytest
 
 class TestFixtures:
+    def setup_method(self):
+        self.prefix = "ready"
+
+    def teardown_method(self):
+        assert self.finished
+
     @pytest.fixture(autouse=True)
     def setup(self):
-        self.prefix = "ready"
+        assert self.prefix == "ready"
 
     @pytest.fixture
     def value(self, tmp_path):
@@ -55,6 +61,7 @@ class TestFixtures:
     def test_uses_fixture(self, value):
         assert value.startswith("ready!")
         assert self.prefix == "ready"
+        self.finished = True
 "#,
     );
 
@@ -615,15 +622,543 @@ fn inherited_failure_with_long_base_uses_base_source() {
 }
 
 #[test]
-fn unsupported_lifecycle_is_reported() {
+fn setup_teardown_hooks_with_method_argument_work() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestSetup:
+    def setup_method(self, method):
+        self.flag = method.__name__
+    def teardown_method(self, method):
+        assert method.__name__ == "test_flag"
+        self.torn_down = True
+    def test_flag(self):
+        assert self.flag == "test_flag"
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestSetup::test_flag
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn setup_method_without_optional_method_argument_is_supported() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+events = []
+
+@pytest.fixture(scope='module')
+def module_value():
+    events.append('module_setup')
+    yield 1
+    assert events[-1] == 'method_teardown'
+    events.append('module_teardown')
+
+@pytest.fixture
+def function_value():
+    assert events == ['module_setup', 'method_setup']
+    events.append("fixture_setup")
+    yield 1
+    events.append("fixture_teardown")
+
+class TestSetup:
+    def setup_method(self):
+        events.append("method_setup")
+        self.ready = True
+    def teardown_method(self):
+        assert events == [
+            'module_setup', 'method_setup', 'fixture_setup', 'body', 'fixture_teardown'
+        ]
+        events.append("method_teardown")
+        self.ready = False
+    def test_flag(self, module_value, function_value):
+        assert self.ready
+        assert module_value == 1
+        assert function_value == 1
+        events.append("body")
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestSetup::test_flag(module_value=1, function_value=1)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn method_hooks_are_between_autouse_fixture_scopes() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+events = []
+
+@pytest.fixture(scope='module', autouse=True)
+def module_value():
+    events.append('module_setup')
+    yield
+    assert events[-1] == 'class_teardown'
+    events.append('module_teardown')
+
+@pytest.fixture(scope='class', autouse=True)
+def class_value():
+    assert events == ['module_setup']
+    events.append('class_setup')
+    yield
+    assert events[-1] == 'method_teardown'
+    events.append('class_teardown')
+
+@pytest.fixture(autouse=True)
+def function_value():
+    assert events[-1] == 'method_setup'
+    events.append('function_setup')
+    yield
+    assert events[-1] == 'body'
+    events.append('function_teardown')
+
+class TestSetup:
+    def setup_method(self):
+        assert events == ['module_setup', 'class_setup']
+        events.append('method_setup')
+    def teardown_method(self):
+        assert events == [
+            'module_setup', 'class_setup', 'method_setup', 'function_setup', 'body',
+            'function_teardown'
+        ]
+        events.append('method_teardown')
+    def test_order(self):
+        assert events == ['module_setup', 'class_setup', 'method_setup', 'function_setup']
+        events.append('body')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestSetup::test_order
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn setup_method_failure_skips_test_body() {
     let context = TestContext::with_file(
         "test_classes.py",
         r"
 class TestSetup:
     def setup_method(self):
-        self.flag = True
+        raise RuntimeError('setup failed')
     def test_flag(self):
-        assert self.flag
+        raise AssertionError('body must not run')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestSetup::test_flag
+
+    failures:
+
+    test_classes::TestSetup::test_flag:
+
+    error[test-failure]: Test `TestSetup::test_flag` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_flag(self):
+      |         ^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         raise RuntimeError('setup failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: setup failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn teardown_method_failure_fails_a_passing_test() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+class TestTeardown:
+    def teardown_method(self):
+        raise RuntimeError('teardown failed')
+    def test_passes(self):
+        assert True
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestTeardown::test_passes
+
+    failures:
+
+    test_classes::TestTeardown::test_passes:
+
+    error[test-failure]: Test `TestTeardown::test_passes` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_passes(self):
+      |         ^^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         raise RuntimeError('teardown failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn body_and_teardown_failures_are_both_reported() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+class TestTeardown:
+    def teardown_method(self):
+        raise RuntimeError('teardown failed')
+    def test_fails(self):
+        raise AssertionError('body failed')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_classes::TestTeardown::test_fails
+
+    failures:
+
+    test_classes::TestTeardown::test_fails:
+
+    error[test-failure]: Test `TestTeardown::test_fails` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_fails(self):
+      |         ^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:6:9
+      |
+    6 |         raise AssertionError('body failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: body failed
+
+    error[test-failure]: Test `TestTeardown::test_fails` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_fails(self):
+      |         ^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         raise RuntimeError('teardown failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn skipped_class_tests_do_not_run_method_hooks() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+class TestSkipped:
+    @pytest.mark.skip(reason='disabled')
+    def test_skipped(self):
+        raise AssertionError('body must not run')
+    def setup_method(self):
+        raise AssertionError('setup must not run')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_skip_from_setup_method_skips_the_test() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+class TestSkipped:
+    def setup_method(self):
+        pytest.skip('environment unavailable')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+    def test_skipped(self):
+        raise AssertionError('body must not run')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn broader_fixture_failure_skips_method_hooks() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+@pytest.fixture(scope='module')
+def module_value():
+    raise RuntimeError('module failed')
+
+class TestFailure:
+    def setup_method(self):
+        raise AssertionError('setup must not run')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+    def test_value(self, module_value):
+        raise AssertionError('body must not run')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestFailure::test_value
+
+    failures:
+
+    test_classes::TestFailure::test_value (requires fixture `module_value`):
+
+    error[fixture-failure]: Fixture `module_value` failed
+     --> test_classes.py:5:5
+      |
+    5 | def module_value():
+      |     ^^^^^^^^^^^^
+    info: Fixture failed here
+     --> test_classes.py:6:5
+      |
+    6 |     raise RuntimeError('module failed')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: module failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn function_fixture_failure_still_runs_method_teardown() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+@pytest.fixture
+def function_value():
+    raise RuntimeError('function failed')
+
+class TestFailure:
+    def setup_method(self):
+        self.ready = True
+    def teardown_method(self):
+        assert self.ready
+        raise RuntimeError('teardown ran')
+    def test_value(self, function_value):
+        raise AssertionError('body must not run')
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestFailure::test_value
+
+    failures:
+
+    test_classes::TestFailure::test_value (requires fixture `function_value`):
+
+    error[fixture-failure]: Fixture `function_value` failed
+     --> test_classes.py:5:5
+      |
+    5 | def function_value():
+      |     ^^^^^^^^^^^^^^
+    info: Fixture failed here
+     --> test_classes.py:6:5
+      |
+    6 |     raise RuntimeError('function failed')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: function failed
+
+    error[test-failure]: Test `TestFailure::test_value` failed
+      --> test_classes.py:14:9
+       |
+    14 |     def test_value(self, function_value):
+       |         ^^^^^^^^^^
+    info: Test failed here
+      --> test_classes.py:13:9
+       |
+    13 |         raise RuntimeError('teardown ran')
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown ran
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn inherited_and_overridden_method_hooks_use_the_selected_class() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+class Base:
+    def setup_method(self):
+        self.value = 'base'
+    def teardown_method(self):
+        assert self.value in ('base', 'child')
+    def test_inherited_hook(self):
+        expected = 'base' if type(self).__name__ == 'TestInherited' else 'child'
+        assert self.value == expected
+
+class TestInherited(Base):
+    pass
+
+class TestChild(Base):
+    def setup_method(self):
+        self.value = 'child'
+    def test_overridden_hook(self):
+        assert self.value == 'child'
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestInherited::test_inherited_hook
+            PASS [TIME] test_classes::TestChild::test_inherited_hook
+            PASS [TIME] test_classes::TestChild::test_overridden_hook
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn method_hooks_run_for_parameter_cases_and_retries() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+import pytest
+
+attempts = {}
+
+class TestRetry:
+    def setup_method(self):
+        self.ready = True
+    def teardown_method(self):
+        self.ready = False
+    @pytest.mark.parametrize('value', [1, 2])
+    def test_case(self, value):
+        assert self.ready
+        attempts[value] = attempts.get(value, 0) + 1
+        assert attempts[value] == 2
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+      TRY 1 FAIL [TIME] test_classes::TestRetry::test_case(value=1)
+      TRY 2 PASS [TIME] test_classes::TestRetry::test_case(value=1)
+      TRY 1 FAIL [TIME] test_classes::TestRetry::test_case(value=2)
+      TRY 2 PASS [TIME] test_classes::TestRetry::test_case(value=2)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (2 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test_classes::TestRetry::test_case(value=1)
+       FLAKY 2/2 [TIME] test_classes::TestRetry::test_case(value=2)
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn setup_class_lifecycle_remains_rejected() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+class TestSetup:
+    @classmethod
+    def setup_class(cls):
+        cls.ready = True
+    def test_flag(self):
+        assert self.ready
 ",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
@@ -633,7 +1168,7 @@ class TestSetup:
         Starting 1 test across 1 worker
     diagnostics:
 
-    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestSetup` uses unsupported xUnit lifecycle method `setup_method`
+    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestSetup` uses unsupported xUnit lifecycle method `setup_class`
 
     ────────────
          Summary [TIME] 0 tests run: 0 passed, 0 skipped
