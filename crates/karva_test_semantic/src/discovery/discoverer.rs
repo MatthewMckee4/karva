@@ -13,7 +13,7 @@ use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 
 use crate::Context;
 use crate::collection::TestFunctionCollector;
-use crate::discovery::visitor::{discover, is_generator};
+use crate::discovery::visitor::{FixtureProviders, ModuleDefinitions, discover, is_generator};
 use crate::discovery::{
     DiscoveredModule, DiscoveredPackage, DiscoveryError, DiscoveryIssue, DiscoveryOutput,
 };
@@ -38,6 +38,9 @@ pub struct StandardDiscoverer<'ctx, 'a> {
 
     /// Ordered issues produced across all modules in the package tree.
     issues: Vec<DiscoveryIssue>,
+
+    /// Parsed modules that provide fixtures imported by other modules.
+    fixture_providers: FixtureProviders,
 }
 
 impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
@@ -45,6 +48,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         Self {
             context,
             issues: Vec::new(),
+            fixture_providers: FixtureProviders::default(),
         }
     }
 
@@ -237,10 +241,13 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             self.context,
             py,
             &mut module,
-            module_body,
-            test_function_defs,
-            doctests,
-            fixture_function_defs,
+            &mut self.fixture_providers,
+            ModuleDefinitions {
+                body: module_body,
+                tests: test_function_defs,
+                doctests,
+                fixtures: fixture_function_defs,
+            },
         ));
 
         module

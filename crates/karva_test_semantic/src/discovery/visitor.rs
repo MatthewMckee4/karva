@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::Path;
 use std::rc::Rc;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use karva_collector::{CollectedDoctest, DoctestTarget};
 use karva_python_semantic::ModulePath;
@@ -11,7 +12,7 @@ use pyo3::types::{PyDict, PyFunction, PyModule};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
-use ruff_source_file::{LineIndex, SourceFileBuilder};
+use ruff_source_file::{SourceFile, SourceFileBuilder};
 use ruff_text_size::TextRange;
 
 use crate::Context;
@@ -23,6 +24,62 @@ use crate::extensions::tags::Tags;
 use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use crate::extensions::tags::validation::unknown_runtime_tags;
 
+/// Source definitions collected from one module before its Python module is imported.
+pub struct ModuleDefinitions {
+    /// Complete module statements used to locate runtime-discovered module marks.
+    pub body: Box<[Stmt]>,
+
+    /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
+    pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
+
+    pub doctests: Vec<CollectedDoctest>,
+
+    pub fixtures: Vec<StmtFunctionDef>,
+}
+
+/// Parsed modules that provide imported fixtures, shared across one discovery pass.
+///
+/// The file is still read for every fixture, so a provider rewritten during the pass is
+/// parsed again and diagnostics always point into the current source.
+#[derive(Default)]
+pub struct FixtureProviders(HashMap<Utf8PathBuf, FixtureProvider>);
+
+struct FixtureProvider {
+    /// Shared by every fixture from this provider instead of one source copy per fixture.
+    source_file: SourceFile,
+
+    body: Box<[Stmt]>,
+}
+
+impl FixtureProviders {
+    /// Returns `None` when the source is not a Python module.
+    fn load(
+        &mut self,
+        path: &Utf8Path,
+        python_version: PythonVersion,
+    ) -> io::Result<Option<&FixtureProvider>> {
+        let source_text = fs::read_to_string(path)?;
+
+        let is_current = self
+            .0
+            .get(path)
+            .is_some_and(|provider| provider.source_file.source_text() == source_text);
+        if !is_current {
+            let options = ParseOptions::from(Mode::Module).with_target_version(python_version);
+            let Some(parsed) = parse_unchecked(&source_text, options).try_into_module() else {
+                return Ok(None);
+            };
+            let provider = FixtureProvider {
+                body: parsed.into_syntax().body.into(),
+                source_file: SourceFileBuilder::new(path.as_str(), source_text).finish(),
+            };
+            self.0.insert(path.to_path_buf(), provider);
+        }
+
+        Ok(self.0.get(path))
+    }
+}
+
 /// Visitor for discovering executable tests and fixture definitions in a given module.
 ///
 /// Resolves collected source definitions and doctest metadata against the imported Python module.
@@ -32,6 +89,9 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
 
     /// The module being populated with discovered test functions and fixtures.
     module: &'b mut DiscoveredModule,
+
+    /// Parsed provider modules reused across the discovery pass.
+    fixture_providers: &'b mut FixtureProviders,
 
     /// Complete module statements used to locate runtime-discovered module marks.
     module_body: Box<[Stmt]>,
@@ -60,11 +120,13 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
         py: Python<'py>,
         context: &'ctx Context<'a>,
         module: &'b mut DiscoveredModule,
+        fixture_providers: &'b mut FixtureProviders,
         module_body: Box<[Stmt]>,
     ) -> Self {
         Self {
             context,
             module,
+            fixture_providers,
             module_body,
             py_module: None,
             py,
@@ -571,8 +633,11 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             self.module.module_path().clone()
         };
 
-        let source_text = match fs::read_to_string(utf8_file_name) {
-            Ok(source_text) => source_text,
+        let provider = match self
+            .fixture_providers
+            .load(utf8_file_name, self.context.python_version())
+        {
+            Ok(provider) => provider?,
             Err(err) => {
                 self.issues
                     .push(DiscoveryIssue::Error(DiscoveryError::ImportedFixture {
@@ -584,15 +649,11 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             }
         };
 
-        let stmt_function_def = find_function_statement(
-            &func_name,
-            function_first_line(&function),
-            &source_text,
-            self.context.python_version(),
-        )?;
+        let stmt_function_def =
+            find_function_statement(&func_name, function_first_line(&function), provider)?;
 
         let is_generator_function = is_generator(&stmt_function_def);
-        let source_file = SourceFileBuilder::new(utf8_file_name.as_str(), source_text).finish();
+        let source_file = provider.source_file.clone();
         let rejected_name = if is_conftest {
             name
         } else {
@@ -641,17 +702,22 @@ pub fn discover(
     context: &Context,
     py: Python,
     module: &mut DiscoveredModule,
-    module_body: Box<[Stmt]>,
-    test_function_defs: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
-    doctests: Vec<CollectedDoctest>,
-    fixture_function_defs: Vec<StmtFunctionDef>,
+    fixture_providers: &mut FixtureProviders,
+    definitions: ModuleDefinitions,
 ) -> Vec<DiscoveryIssue> {
+    let ModuleDefinitions {
+        body,
+        tests: test_function_defs,
+        doctests,
+        fixtures: fixture_function_defs,
+    } = definitions;
+
     let is_conftest = module
         .path()
         .file_name()
         .is_some_and(|name| name == "conftest.py");
 
-    let mut visitor = FunctionDefinitionVisitor::new(py, context, module, module_body);
+    let mut visitor = FunctionDefinitionVisitor::new(py, context, module, fixture_providers, body);
 
     let duplicate_test_indices = duplicate_definition_indices(
         &test_function_defs,
@@ -920,25 +986,17 @@ fn is_fixture_value(value: &Bound<'_, PyAny>) -> bool {
 fn find_function_statement(
     name: &str,
     first_line: Option<usize>,
-    source_text: &str,
-    python_version: PythonVersion,
+    provider: &FixtureProvider,
 ) -> Option<Rc<StmtFunctionDef>> {
-    let mut parse_options = ParseOptions::from(Mode::Module);
-
-    parse_options = parse_options.with_target_version(python_version);
-
-    let parsed = parse_unchecked(source_text, parse_options).try_into_module()?;
-
-    let module = parsed.into_syntax();
-    let definitions = matching_module_functions(&module.body, name);
+    let definitions = matching_module_functions(&provider.body, name);
     let definition = if let [definition] = definitions.as_slice() {
         *definition
     } else {
         let first_line = first_line?;
-        let lines = LineIndex::from_source_text(source_text);
+        let source = provider.source_file.to_source_code();
         definitions
             .into_iter()
-            .find(|definition| lines.line_index(definition.range.start()).get() == first_line)?
+            .find(|definition| source.line_index(definition.range.start()).get() == first_line)?
     };
     Some(Rc::new(definition.clone()))
 }

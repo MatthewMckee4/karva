@@ -1410,6 +1410,182 @@ Path(__file__).with_name('mypackage').joinpath('fixtures.py').unlink()
     ");
 }
 
+/// Fixtures from one provider keep their own source locations, including repeated names.
+#[test]
+fn test_fixtures_imported_from_one_module_report_their_own_locations() {
+    let context = TestContext::with_files([
+        (
+            "shared.py",
+            r"
+import karva
+
+@karva.fixture
+def first():
+    raise ValueError('first')
+
+@karva.fixture
+def repeated():
+    raise ValueError('unused')
+
+@karva.fixture
+def repeated():
+    raise ValueError('repeated')
+",
+        ),
+        ("conftest.py", "from shared import *"),
+        (
+            "test_shared.py",
+            r"
+def test_first(first): pass
+
+def test_repeated(repeated): pass
+",
+        ),
+        (
+            "test_direct.py",
+            r"
+from shared import first as renamed
+
+def test_renamed(renamed): pass
+",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+           ERROR [TIME] test_direct::test_renamed
+           ERROR [TIME] test_shared::test_first
+           ERROR [TIME] test_shared::test_repeated
+
+    failures:
+
+    test_direct::test_renamed (requires fixture `renamed`):
+
+    error[fixture-failure]: Fixture `renamed` failed
+     --> shared.py:5:5
+      |
+    5 | def first():
+      |     ^^^^^
+    info: Fixture failed here
+     --> shared.py:6:5
+      |
+    6 |     raise ValueError('first')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: first
+
+    test_shared::test_first (requires fixture `first`):
+
+    error[fixture-failure]: Fixture `first` failed
+     --> shared.py:5:5
+      |
+    5 | def first():
+      |     ^^^^^
+    info: Fixture failed here
+     --> shared.py:6:5
+      |
+    6 |     raise ValueError('first')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: first
+
+    test_shared::test_repeated (requires fixture `repeated`):
+
+    error[fixture-failure]: Fixture `repeated` failed
+      --> shared.py:13:5
+       |
+    13 | def repeated():
+       |     ^^^^^^^^
+    info: Fixture failed here
+      --> shared.py:14:5
+       |
+    14 |     raise ValueError('repeated')
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: repeated
+
+    ────────────
+         Summary [TIME] 3 tests run: 0 passed, 3 errors, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+/// A provider rewritten between imports is located in its new source, not the earlier parse.
+#[test]
+fn test_imported_fixture_provider_rewritten_during_discovery() {
+    let context = TestContext::with_files([
+        (
+            "shared.py",
+            r"
+import karva
+
+@karva.fixture
+def value():
+    return 'original'
+",
+        ),
+        ("conftest.py", "from shared import value"),
+        (
+            "test_rewrite.py",
+            r"
+import importlib
+from pathlib import Path
+
+import shared
+
+Path(shared.__file__).write_text('''
+import karva
+
+# This provider has moved.
+
+@karva.fixture
+def replacement():
+    raise ValueError('replacement')
+''')
+importlib.invalidate_caches()
+importlib.reload(shared)
+
+from shared import replacement
+
+def test_original(value): assert value == 'original'
+
+def test_replacement(replacement): pass
+",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_rewrite::test_original(value='original')
+           ERROR [TIME] test_rewrite::test_replacement
+
+    failures:
+
+    test_rewrite::test_replacement (requires fixture `replacement`):
+
+    error[fixture-failure]: Fixture `replacement` failed
+     --> shared.py:7:5
+      |
+    7 | def replacement():
+      |     ^^^^^^^^^^^
+    info: Fixture failed here
+     --> shared.py:8:5
+      |
+    8 |     raise ValueError('replacement')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: replacement
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
 #[rstest]
 fn test_fixture_basic(#[values("pytest", "karva")] framework: &str) {
     let context = TestContext::with_file(
