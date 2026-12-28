@@ -155,10 +155,31 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
 
         self.tried_to_import_module = true;
 
-        if let Some((import_name, import_root)) = package_relative_import(self.module.path())
+        let package_import = package_relative_import(self.module.path());
+        if let Some((import_name, import_root)) = package_import.as_ref()
             && import_name != self.module.name()
         {
             match import_package_relative(
+                self.py,
+                self.module.name(),
+                self.module.path(),
+                import_name,
+                import_root,
+            ) {
+                Ok(py_module) => self.process_imported_module(py_module),
+                Err(error) => self.process_import_error(&error),
+            }
+            return;
+        }
+
+        // Pytest's default import mode exposes a test file below a directory
+        // without `__init__.py` under its basename. Import that name from the
+        // file's directory while retaining Karva's project-relative selector.
+        if package_import.is_none()
+            && self.module.path().file_stem() != Some("conftest")
+            && let Some((import_name, import_root)) = standalone_import(self.module.path())
+        {
+            match import_standalone(
                 self.py,
                 self.module.name(),
                 self.module.path(),
@@ -243,6 +264,69 @@ fn package_relative_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBu
         format!("{}.{}", package_names.join("."), leaf_name)
     };
     Some((import_name, import_root))
+}
+
+/// Returns the basename import used by pytest for a module outside a package.
+fn standalone_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBuf)> {
+    Some((
+        module_path.file_stem()?.to_owned(),
+        module_path.parent()?.to_path_buf(),
+    ))
+}
+
+/// Imports a standalone module while rejecting a basename already bound to a
+/// different file. The alias preserves Karva's project-relative result names.
+fn import_standalone<'py>(
+    py: Python<'py>,
+    original_name: &str,
+    module_path: &Utf8Path,
+    import_name: &str,
+    import_root: &Utf8Path,
+) -> PyResult<Bound<'py, PyModule>> {
+    let sys = py.import("sys")?;
+    let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+    if original_name != import_name
+        && let Some(existing) =
+            existing_module_at_path(&modules, original_name, module_path, "Module")?
+    {
+        return Ok(existing);
+    }
+    if let Some(existing) = existing_module_at_path(&modules, import_name, module_path, "Module")? {
+        if original_name != import_name {
+            modules.set_item(original_name, &existing)?;
+        }
+        return Ok(existing);
+    }
+
+    let sys_path = sys.getattr("path")?;
+    let path_already_present = sys_path
+        .call_method1("__contains__", (import_root.as_str(),))?
+        .extract::<bool>()?;
+    if !path_already_present {
+        sys_path.call_method1("insert", (0, import_root.as_str()))?;
+    }
+    let imported = match py.import(import_name) {
+        Ok(imported) => imported,
+        Err(error) => {
+            if !path_already_present {
+                sys_path.call_method1("remove", (import_root.as_str(),))?;
+            }
+            return Err(error);
+        }
+    };
+    let imported_file = imported.getattr("__file__")?.extract::<String>()?;
+    if Path::new(&imported_file) != module_path.as_std_path() {
+        if !path_already_present {
+            sys_path.call_method1("remove", (import_root.as_str(),))?;
+        }
+        return Err(pyo3::exceptions::PyImportError::new_err(format!(
+            "Module `{import_name}` resolved to another path"
+        )));
+    }
+    if original_name != import_name {
+        modules.set_item(original_name, &imported)?;
+    }
+    Ok(imported)
 }
 
 /// Imports a package module with its real package name while retaining the

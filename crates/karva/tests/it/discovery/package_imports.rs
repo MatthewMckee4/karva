@@ -89,3 +89,88 @@ fn ordinary_root_module_import_behavior_is_unchanged() {
     ----- stderr -----
     ");
 }
+
+#[test]
+fn standalone_test_modules_import_siblings_by_basename() {
+    let context = TestContext::with_files([
+        (
+            "tests/test_standalone.py",
+            "def test_standalone_import():\n    from test_utils import VALUE\n    assert VALUE == 42\n",
+        ),
+        ("tests/test_utils.py", "VALUE = 42\n"),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] tests.test_standalone::test_standalone_import
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn standalone_module_basename_collision_is_reported() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            "import sys\nsys.path.insert(0, 'one')\nimport test_shared\n",
+        ),
+        ("one/test_shared.py", "VALUE = 1\n"),
+        ("two/test_shared.py", "def test_two(): pass\n"),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `two.test_shared`: Module `test_shared` is already imported from another path
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn standalone_conftests_keep_project_relative_names() {
+    let context = TestContext::with_files([
+        (
+            "one/conftest.py",
+            "import pytest\n\n@pytest.fixture\ndef data():\n    return 'one'\n",
+        ),
+        (
+            "one/test_one.py",
+            "def test_one(data):\n    assert data == 'one'\n",
+        ),
+        (
+            "two/conftest.py",
+            "import pytest\n\n@pytest.fixture\ndef data():\n    return 'two'\n",
+        ),
+        (
+            "two/test_two.py",
+            "def test_two(data):\n    assert data == 'two'\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] one.test_one::test_one(data='one')
+            PASS [TIME] two.test_two::test_two(data='two')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

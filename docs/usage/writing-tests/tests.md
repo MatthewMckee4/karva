@@ -83,6 +83,12 @@ directory as the project root. If no Karva configuration exists, it uses the
 nearest plain `pyproject.toml`, or the current directory when neither exists.
 Discovery does not cross a `.git` boundary.
 
+Test files outside Python packages (directories without `__init__.py`) use
+pytest-compatible standalone imports: Karva adds the file's
+directory to `sys.path` and imports the file by basename. Selectors retain
+their project-relative names. If two such files have the same basename, Karva
+reports the collision instead of silently importing the wrong file.
+
 Karva respects `.gitignore` files by default. Pass `--no-ignore` to include
 Git-ignored Python files, or set `respect-ignore-files = false` under the
 profile's `src` configuration.
