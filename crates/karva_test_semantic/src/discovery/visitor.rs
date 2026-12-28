@@ -148,22 +148,50 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
 
         self.tried_to_import_module = true;
 
+        if let Some((import_name, import_root)) = package_relative_import(self.module.path())
+            && import_name != self.module.name()
+        {
+            match import_package_relative(
+                self.py,
+                self.module.name(),
+                self.module.path(),
+                &import_name,
+                &import_root,
+            ) {
+                Ok(py_module) => self.process_imported_module(py_module),
+                Err(error) => self.process_import_error(&error),
+            }
+            return;
+        }
+
         match self.py.import(self.module.name()) {
-            Ok(py_module) => match py_module.dict().get_item("karva_tag") {
-                Ok(Some(module_tags)) => match Tags::from_karva_module_value(self.py, &module_tags)
-                {
-                    Ok(module_tags) => {
-                        self.module_tags = module_tags;
-                        self.py_module = Some(py_module);
-                    }
-                    Err(error) => self
-                        .issues
-                        .push(DiscoveryIssue::Error(DiscoveryError::Import {
-                            module_name: self.module.name().to_string(),
-                            reason: error.value(self.py).to_string(),
-                        })),
-                },
-                Ok(None) => self.py_module = Some(py_module),
+            Ok(py_module) => self.process_imported_module(py_module),
+            Err(error) => self.process_import_error(&error),
+        }
+    }
+
+    fn process_import_error(&mut self, error: &PyErr) {
+        if is_skip_exception(self.py, error) {
+            self.issues.push(DiscoveryIssue::SkippedModule {
+                module_path: self.module.module_path().clone(),
+                reason: extract_skip_reason(self.py, error),
+            });
+        } else {
+            self.issues
+                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                    module_name: self.module.name().to_string(),
+                    reason: error.value(self.py).to_string(),
+                }));
+        }
+    }
+
+    fn process_imported_module(&mut self, py_module: Bound<'py, PyModule>) {
+        match py_module.dict().get_item("karva_tag") {
+            Ok(Some(module_tags)) => match Tags::from_karva_module_value(self.py, &module_tags) {
+                Ok(module_tags) => {
+                    self.module_tags = module_tags;
+                    self.py_module = Some(py_module);
+                }
                 Err(error) => self
                     .issues
                     .push(DiscoveryIssue::Error(DiscoveryError::Import {
@@ -171,22 +199,119 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
                         reason: error.value(self.py).to_string(),
                     })),
             },
-            Err(error) => {
-                if is_skip_exception(self.py, &error) {
-                    self.issues.push(DiscoveryIssue::SkippedModule {
-                        module_path: self.module.module_path().clone(),
-                        reason: extract_skip_reason(self.py, &error),
-                    });
-                } else {
-                    self.issues
-                        .push(DiscoveryIssue::Error(DiscoveryError::Import {
-                            module_name: self.module.name().to_string(),
-                            reason: error.value(self.py).to_string(),
-                        }));
-                }
-            }
+            Ok(None) => self.py_module = Some(py_module),
+            Err(error) => self
+                .issues
+                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                    module_name: self.module.name().to_string(),
+                    reason: error.value(self.py).to_string(),
+                })),
         }
     }
+}
+
+/// Returns the normal import name and its temporary `sys.path` parent for a
+/// module below the nearest directory chain containing `__init__.py` files.
+fn package_relative_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBuf)> {
+    let mut package_dirs = Vec::new();
+    let mut current = module_path.parent();
+    while let Some(directory) = current
+        && directory.join("__init__.py").is_file()
+    {
+        package_dirs.push(directory.to_path_buf());
+        current = directory.parent();
+    }
+    package_dirs.reverse();
+
+    let package_names = package_dirs
+        .iter()
+        .map(|directory| directory.file_name())
+        .collect::<Option<Vec<_>>>()?;
+    let package_root = package_dirs.first()?;
+    let import_root = package_root.parent()?.to_path_buf();
+    let leaf_name = module_path.file_stem()?;
+    let import_name = if leaf_name == "__init__" {
+        package_names.join(".")
+    } else {
+        format!("{}.{}", package_names.join("."), leaf_name)
+    };
+    Some((import_name, import_root))
+}
+
+/// Imports a package module with its real package name while retaining the
+/// project-relative name used by selectors and result identities.
+fn import_package_relative<'py>(
+    py: Python<'py>,
+    original_name: &str,
+    module_path: &Utf8Path,
+    import_name: &str,
+    import_root: &Utf8Path,
+) -> PyResult<Bound<'py, PyModule>> {
+    let sys = py.import("sys")?;
+    let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+    if original_name != import_name
+        && let Some(existing) =
+            existing_module_at_path(&modules, original_name, module_path, "Module")?
+    {
+        return Ok(existing);
+    }
+    if let Some(existing) = existing_module_at_path(&modules, import_name, module_path, "Module")? {
+        if original_name != import_name {
+            modules.set_item(original_name, &existing)?;
+        }
+        return Ok(existing);
+    }
+
+    let package_name = import_name.split('.').next().ok_or_else(|| {
+        pyo3::exceptions::PyImportError::new_err(format!(
+            "Invalid package module name `{original_name}`"
+        ))
+    })?;
+    let expected_file = import_root.join(package_name).join("__init__.py");
+    existing_module_at_path(&modules, package_name, &expected_file, "Package")?;
+
+    let sys_path = sys.getattr("path")?;
+    sys_path.call_method1("insert", (0, import_root.as_str()))?;
+    let imported = py.import(import_name);
+    let removed = sys_path.call_method1("remove", (import_root.as_str(),));
+    removed?;
+    let imported = imported?;
+    let imported_file = imported.getattr("__file__")?.extract::<String>()?;
+    if Path::new(&imported_file) != module_path.as_std_path() {
+        return Err(pyo3::exceptions::PyImportError::new_err(format!(
+            "Module `{import_name}` resolved to another path"
+        )));
+    }
+    if original_name != import_name
+        && existing_module_at_path(&modules, original_name, module_path, "Module")?.is_none()
+    {
+        modules.set_item(original_name, &imported)?;
+    }
+    Ok(imported)
+}
+
+fn existing_module_at_path<'py>(
+    modules: &Bound<'py, PyDict>,
+    name: &str,
+    expected_path: &Utf8Path,
+    kind: &str,
+) -> PyResult<Option<Bound<'py, PyModule>>> {
+    let Some(existing) = modules.get_item(name)? else {
+        return Ok(None);
+    };
+    let existing_file = existing
+        .getattr("__file__")
+        .ok()
+        .and_then(|file| file.extract::<String>().ok());
+    if existing_file
+        .as_deref()
+        .is_some_and(|file| Path::new(file) == expected_path.as_std_path())
+    {
+        return Ok(Some(existing.cast_into::<PyModule>()?));
+    }
+    Err(pyo3::exceptions::PyImportError::new_err(format!(
+        "{kind} `{name}` is already imported from another path"
+    )))
 }
 
 impl FunctionDefinitionVisitor<'_, '_, '_, '_> {

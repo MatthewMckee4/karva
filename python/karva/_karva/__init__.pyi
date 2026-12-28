@@ -5,7 +5,7 @@ from typing import Generic, Literal, NoReturn, Self, TypeAlias, TypeVar, overloa
 
 from typing_extensions import ParamSpec
 
-_ScopeName: TypeAlias = Literal["session", "package", "module", "function"]
+_ScopeName: TypeAlias = Literal["session", "package", "module", "class", "function"]
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
