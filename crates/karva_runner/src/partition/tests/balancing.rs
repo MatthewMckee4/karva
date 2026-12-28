@@ -706,6 +706,32 @@ fn setup_time_in_recorded_durations_does_not_split_modules() {
     assert_eq!(module_loads(&partition_modules(tests, 14)), 14);
 }
 
+/// Thirteen equal modules are each 1.08 shares of 14 workers. Finishing them
+/// whole idles a worker, which only pays off when a split would repeat setup.
+#[rstest]
+#[case::shared_setup(Duration::from_millis(500), 13)]
+#[case::nothing_shared(Duration::from_micros(300), 14)]
+fn workers_stay_idle_only_to_avoid_repeating_setup(
+    #[case] first_test: Duration,
+    #[case] busy_workers: usize,
+) {
+    let tests = (0..13)
+        .flat_map(|module| {
+            let mut durations = [Some(Duration::from_micros(300)); 200];
+            durations[0] = Some(first_test);
+            module_tests(&format!("m{module:02}"), &durations)
+        })
+        .collect();
+
+    let partitions = partition_modules(tests, 14);
+
+    let busy = partitions
+        .iter()
+        .filter(|partition| !partition.is_empty())
+        .count();
+    assert_eq!(busy, busy_workers);
+}
+
 /// Half the tests need a recorded duration before a module is kept together.
 #[rstest]
 #[case(0, 16)]

@@ -29,6 +29,13 @@ struct ModuleGroup {
 
 /// How far above an equal share a worker may be filled to finish a module.
 ///
+/// Splitting a module repeats its fixture setup, which one test's recorded
+/// duration includes. The excess therefore never passes the module's slowest
+/// test either; otherwise 13 equal modules would leave a 14th worker idle even
+/// when nothing is shared. Receipt: over 500 simulated suites without shared
+/// fixtures, that limit cut the added time from 2.3% to 1.3%, and it cost suites
+/// with them nothing.
+///
 /// Receipt: with one or two modules per worker and setup times varying by 10%
 /// between runs, a zero allowance peeled cheap tests off full workers and
 /// repeated their module's setup. Simulated runs averaged 2.4x and 1.8x the
@@ -209,7 +216,7 @@ pub fn partition_tests(
     let target_partition_weight = total_weight / num_workers.max(1) as u128;
     let split_threshold = target_partition_weight / 2;
     let equal_share = total_weight.div_ceil(num_workers.max(1) as u128);
-    let share_with_allowance = equal_share * (100 + FILL_ALLOWANCE_PERCENT) / 100;
+    let fill_allowance = equal_share * FILL_ALLOWANCE_PERCENT / 100;
     let (mut small_modules, mut large_modules): (Vec<_>, Vec<_>) = module_groups
         .into_iter()
         .partition(|module| !module.may_run || module.weight() < split_threshold);
@@ -236,6 +243,8 @@ pub fn partition_tests(
         module_group
             .tests
             .sort_by_key(|test| Reverse((test_weight(test), test.duration)));
+        let repeatable_setup = module_group.tests.first().map_or(0, test_weight);
+        let filled_share = equal_share + fill_allowance.min(repeatable_setup);
         let mut min_partition_idx = find_lightest_partition(&partitions);
         for test_info in module_group.tests.drain(..) {
             let weight = test_weight(&test_info);
@@ -243,7 +252,7 @@ pub fn partition_tests(
             let worker_weight = partitions[min_partition_idx].weight();
             let worker_has_room = fills_workers_in_turn
                 && (worker_weight + weight <= equal_share
-                    || worker_weight + remaining_weight <= share_with_allowance);
+                    || worker_weight + remaining_weight <= filled_share);
             remaining_weight -= weight;
             if !test_info.identity.excluded && !worker_has_room {
                 min_partition_idx = find_lightest_partition(&partitions);
