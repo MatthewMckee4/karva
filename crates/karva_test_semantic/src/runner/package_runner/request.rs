@@ -76,7 +76,7 @@ impl RequestContext {
         })
     }
 
-    pub(super) fn getfixturevalue(
+    fn getfixturevalue(
         self: &Rc<Self>,
         py: Python<'_>,
         name: &str,
