@@ -1,0 +1,7 @@
+asttokens==3.0.2
+coverage==7.18.1
+coverage-enable-subprocess==1.0
+ipython==9.19.1
+littleutils==0.2.4
+pysource-minimize==0.11.1
+rich==15.0.0

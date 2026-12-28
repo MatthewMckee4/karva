@@ -1,0 +1,13 @@
+cbor2==6.3.0
+hypothesis==6.179.0
+immutables==0.21
+msgpack==1.2.4
+msgspec==0.23.0
+orjson==3.13.0
+pymongo==4.20.3
+pytest-benchmark==5.3.1
+pytest-xdist==3.9.0
+pyyaml==6.0.5
+tomli-w==1.2.0
+tomlkit==0.15.3
+ujson==6.1.0
