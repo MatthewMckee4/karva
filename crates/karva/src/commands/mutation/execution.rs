@@ -28,7 +28,7 @@ fn quiet() -> Printer {
 
 fn config(profile: Option<String>) -> ParallelTestConfig {
     ParallelTestConfig {
-        num_workers: 1,
+        num_workers: karva_runner::WorkerCount::Requested(1),
         no_cache: true,
         create_ctrlc_handler: false,
         last_failed: karva_runner::LastFailedSelection::All,

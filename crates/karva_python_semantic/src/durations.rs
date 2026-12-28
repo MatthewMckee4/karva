@@ -192,6 +192,25 @@ impl TestDurations {
         }
     }
 
+    /// Records every zero duration in `newer` that has no history yet.
+    ///
+    /// Without an entry, a test that is always skipped would look unmeasured and
+    /// be planned as if it took as long as an average test. Call this only when
+    /// a zero means the test skipped itself, not that a filter excluded it.
+    pub fn record_skipped(&mut self, newer: &Self) {
+        for (function, durations) in &newer.functions {
+            for (case, duration) in durations.entries() {
+                if duration.is_zero()
+                    && self
+                        .function(function)
+                        .is_none_or(|recorded| recorded.get(case).is_none())
+                {
+                    self.set(function, case, Duration::ZERO);
+                }
+            }
+        }
+    }
+
     /// Every recorded key, built on demand.
     pub fn keys(&self) -> impl Iterator<Item = TestCacheKey> + '_ {
         self.functions.iter().flat_map(|(function, durations)| {
@@ -433,6 +452,25 @@ mod tests {
         assert_eq!(
             history,
             durations(&[("m::a[0]", 10), ("m::a[1]", 2), ("m::b", 3), ("m::d", 4)])
+        );
+        assert_eq!(history.len(), 4);
+    }
+
+    #[test]
+    fn recording_skipped_tests_keeps_measured_durations() {
+        let mut history = durations(&[("m::a[0]", 1), ("m::b", 3)]);
+
+        history.record_skipped(&durations(&[
+            ("m::a[0]", 0),
+            ("m::a[1]", 0),
+            ("m::b", 0),
+            ("m::c", 0),
+            ("m::d", 4),
+        ]));
+
+        assert_eq!(
+            history,
+            durations(&[("m::a[0]", 1), ("m::a[1]", 0), ("m::b", 3), ("m::c", 0)])
         );
         assert_eq!(history.len(), 4);
     }

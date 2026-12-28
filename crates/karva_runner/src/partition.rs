@@ -13,7 +13,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 use balancing::partition_shuffled_tests;
-pub use balancing::{partition_tests, select_tests};
+pub use balancing::{partition_tests, select_tests, worthwhile_workers};
 use collection::{TestIdentity, TestInfo};
 use karva_ipc::{FunctionSelector, TestSelectors};
 use karva_python_semantic::{TestCacheKey, TestDurations};

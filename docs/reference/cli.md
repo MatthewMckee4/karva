@@ -176,7 +176,7 @@ karva test [OPTIONS] [PATH]...
 <li><code>pass</code>:  Silently exit with code 0</li>
 <li><code>warn</code>:  Produce a warning and exit with code 0</li>
 <li><code>fail</code>:  Produce an error message and exit with a non-zero code</li>
-</ul></dd><dt id="karva-test--num-workers"><a href="#karva-test--num-workers"><code>--num-workers</code></a>, <code>-n</code> <i>num-workers</i></dt><dd><p>Number of parallel workers (default: number of CPU cores)</p>
+</ul></dd><dt id="karva-test--num-workers"><a href="#karva-test--num-workers"><code>--num-workers</code></a>, <code>-n</code> <i>num-workers</i></dt><dd><p>Number of parallel workers (default: up to one per CPU core, fewer for quick suites)</p>
 </dd><dt id="karva-test--output-format"><a href="#karva-test--output-format"><code>--output-format</code></a> <i>output-format</i></dt><dd><p>The format to use for printing diagnostic messages</p>
 <p>Possible values:</p>
 <ul>

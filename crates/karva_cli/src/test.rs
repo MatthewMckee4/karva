@@ -373,7 +373,7 @@ pub struct TestCommand {
     #[clap(long, value_name = "SEED", help_heading = "Runner options")]
     random_seed: Option<RandomSeed>,
 
-    /// Number of parallel workers (default: number of CPU cores)
+    /// Number of parallel workers (default: up to one per CPU core, fewer for quick suites)
     #[clap(short = 'n', long, help_heading = "Runner options")]
     pub num_workers: Option<NonZeroUsize>,
 

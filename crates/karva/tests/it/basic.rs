@@ -1727,6 +1727,147 @@ def test_after():
     );
 }
 
+/// Runs `context` with a default limit of four workers and returns the start line.
+fn start_line(context: &TestContext, arguments: &[&str]) -> String {
+    let output = context
+        .command()
+        .env(EnvVars::KARVA_MAX_PARALLELISM, "4")
+        .args(arguments)
+        .output()
+        .expect("run karva");
+
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find(|line| line.contains("Starting"))
+        .map(|line| line.trim().to_owned())
+        .unwrap_or_default()
+}
+
+#[test]
+fn default_worker_count_drops_once_a_suite_is_known_to_be_quick() {
+    let context = TestContext::with_file(
+        "test_quick.py",
+        r"
+import karva
+
+def test_1(): pass
+def test_2(): assert False
+def test_3(): pass
+
+@karva.tags.skip
+def test_4(): pass
+",
+    );
+
+    assert_eq!(
+        start_line(&context, &[]),
+        "Starting 4 tests across 4 workers"
+    );
+    assert_cmd_snapshot!(
+        context
+            .command()
+            .env(EnvVars::KARVA_MAX_PARALLELISM, "4")
+            .arg("--status-level=none"),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_quick::test_2:
+
+    error[test-failure]: Test `test_2` failed
+     --> test_quick.py:5:5
+      |
+    5 | def test_2(): assert False
+      |     ^^^^^^
+    info: Test failed here
+     --> test_quick.py:5:1
+      |
+    5 | def test_2(): assert False
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 4 tests run: 2 passed, 1 failed, 1 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert_eq!(
+        start_line(&context, &[]),
+        "Starting 4 tests across 1 worker"
+    );
+    assert_eq!(
+        start_line(&context, &["--num-workers=3"]),
+        "Starting 4 tests across 3 workers"
+    );
+    assert_eq!(
+        start_line(&context, &["--no-cache"]),
+        "Starting 4 tests across 4 workers"
+    );
+}
+
+#[test]
+fn default_worker_count_stays_high_for_slow_suites() {
+    let context = TestContext::with_file(
+        "test_slow.py",
+        r"
+import time
+
+def test_1(): time.sleep(0.2)
+def test_2(): time.sleep(0.2)
+def test_3(): time.sleep(0.2)
+def test_4(): time.sleep(0.2)
+",
+    );
+
+    start_line(&context, &[]);
+
+    assert_eq!(
+        start_line(&context, &[]),
+        "Starting 4 tests across 4 workers"
+    );
+}
+
+#[test]
+fn filtered_runs_do_not_make_other_tests_look_quick() {
+    let context = TestContext::with_file(
+        "test_filtered.py",
+        r"
+def test_1(): pass
+def test_2(): pass
+def test_3(): pass
+def test_4(): pass
+",
+    );
+
+    start_line(&context, &["-E", "test(test_1)"]);
+
+    assert_eq!(
+        start_line(&context, &[]),
+        "Starting 4 tests across 4 workers"
+    );
+}
+
+#[test]
+fn seeded_shuffle_ignores_duration_history_when_choosing_workers() {
+    let context = TestContext::with_file(
+        "test_shuffled.py",
+        r"
+def test_1(): pass
+def test_2(): pass
+def test_3(): pass
+def test_4(): pass
+",
+    );
+    let shuffle = ["--shuffle", "--random-seed=1"];
+
+    let first = start_line(&context, &shuffle);
+
+    assert_eq!(start_line(&context, &shuffle), first);
+}
+
 #[test]
 fn test_parallel_worker_capping() {
     let context = TestContext::with_file(

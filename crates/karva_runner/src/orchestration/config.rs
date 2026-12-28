@@ -11,8 +11,8 @@ use crate::partition::TestOrdering;
 
 /// Controller settings that affect worker count, selection, and lifecycle.
 pub struct ParallelTestConfig {
-    /// Maximum worker processes before capping against collected test count.
-    pub num_workers: usize,
+    /// Worker processes to use before capping against collected test count.
+    pub num_workers: WorkerCount,
 
     /// Whether historical durations and last-failed data may be read.
     pub no_cache: bool,
@@ -42,6 +42,26 @@ pub struct ParallelTestConfig {
 
     /// Which completed test case bodies the controller retains.
     pub result_retention: TestResultRetention,
+}
+
+/// How many worker processes a run may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkerCount {
+    /// The developer asked for this many workers.
+    Requested(usize),
+
+    /// Use at most this many workers, and fewer when recorded durations show
+    /// that starting another would take longer than it saves.
+    UpTo(usize),
+}
+
+impl WorkerCount {
+    /// Largest number of workers the run may start.
+    pub(crate) const fn limit(self) -> usize {
+        match self {
+            Self::Requested(count) | Self::UpTo(count) => count,
+        }
+    }
 }
 
 /// Controls whether the run selects the complete suite or cached failures.
