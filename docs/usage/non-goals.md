@@ -7,8 +7,9 @@ not mean support is planned.
 ## Class-Based Tests
 
 Karva runs [pytest-style test methods](writing-tests/tests.md#test-classes).
-It does not implement `unittest.TestCase` or xUnit setup and teardown hooks.
-Use fixtures for setup and cleanup.
+It does not implement `unittest.TestCase` or class-lifetime xUnit hooks such as
+`setup_class` and `teardown_class`. Per-test `setup_method` and
+`teardown_method` are supported. Use fixtures for shared setup and cleanup.
 
 ## Pytest Plugin Compatibility
 
