@@ -5,7 +5,16 @@ use std::ffi::OsString;
 use karva::karva_main;
 use karva_test_semantic::init_module;
 use karva_worker::runtime::karva_worker_main;
+use mimalloc::MiMalloc;
 use pyo3::prelude::*;
+
+/// Allocates every Rust value in the controller and workers.
+///
+/// Workers make many small allocations for each test, and the controller frees them
+/// from several threads. Running 253,352 empty tests on macOS arm64 took 66G worker
+/// and 5.0G controller instructions, against 76G and 6.6G with the system allocator.
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
 
 /// Skip the interpreter path and an optional leading `"python"` argument.
 ///
