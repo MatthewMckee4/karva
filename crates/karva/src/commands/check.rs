@@ -46,6 +46,7 @@ pub fn check(args: CheckCommand) -> Result<ExitStatus> {
             findings.insert(CompatibilityFinding {
                 path,
                 line: 1,
+                is_guidance: false,
                 code: "pytest-compatibility-encoding",
                 message: "Karva could not inspect this non-UTF-8 file.".into(),
                 action: "Review the file manually or convert it to UTF-8.".into(),
@@ -58,11 +59,15 @@ pub fn check(args: CheckCommand) -> Result<ExitStatus> {
     for finding in &findings {
         write_finding(&mut stdout, finding, &cwd)?;
     }
-    if findings.is_empty() {
+    let warnings = findings
+        .iter()
+        .filter(|finding| !finding.is_guidance)
+        .count();
+    if warnings == 0 {
         writeln!(stdout, "pytest compatibility check passed")?;
         Ok(ExitStatus::Success)
     } else {
-        writeln!(stdout, "{} pytest compatibility finding(s)", findings.len())?;
+        writeln!(stdout, "{warnings} pytest compatibility finding(s)")?;
         Ok(ExitStatus::Failure)
     }
 }
@@ -107,9 +112,14 @@ fn write_finding(
         .path
         .strip_prefix(cwd)
         .unwrap_or(finding.path.as_path());
+    let level = if finding.is_guidance {
+        "note"
+    } else {
+        "warning"
+    };
     writeln!(
         stdout,
-        "{path}:{}: warning[{}]: {}\n  help: {}",
+        "{path}:{}: {level}[{}]: {}\n  help: {}",
         finding.line, finding.code, finding.message, finding.action
     )?;
     Ok(())

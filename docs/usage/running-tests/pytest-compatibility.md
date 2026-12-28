@@ -9,20 +9,25 @@ uv run karva check --pytest
 uv run karva check --pytest tests/test_api.py tests/fixtures
 ```
 
-Findings include a stable code, source location and an action. The command
-returns exit code 1 when it finds a known compatibility gap, which makes it
-suitable for a migration check in CI.
+Start with the warnings. Each one gives a source location, a stable code and a
+suggested fix. Warnings cause exit code 1. Notes give guidance and leave the
+exit code unchanged.
 
-The checker reports unsupported class members and `request` attributes,
-pytest hooks and `pytest_plugins`. It flags files it cannot parse or decode as UTF-8 and
-keeps checking the remaining files.
+- A `pytest_plugins` declaration in `conftest.py` gets a note. Karva loads
+  fixtures from those modules, but skips plugin hooks. In a test module the
+  same declaration gets a warning. Move it to `conftest.py` or
+  [select a fixture provider](#use-fixtures-from-an-installed-plugin).
+- A synchronous module-level [generation hook](#generate-parameter-cases) can
+  call `metafunc.parametrize`. Direct access to `metafunc.config` gets a
+  warning because Karva does not provide pytest's configuration object.
 
-A clean result means no known static patterns were found. It does not prove a
-suite has identical runtime behaviour, and dynamically generated tests and
-plugins still need a comparison run.
+The checker also warns about other pytest hooks, unsupported test class
+constructors and unsupported `request` attributes. It reports syntax and UTF-8
+errors and continues checking the remaining files.
 
-Keep running pytest while migrating. The checker is read-only and leaves source
-files unchanged.
+After the check passes, compare `uv run karva test` with your pytest run.
+The checker scans Python files regardless of test filename patterns. It
+cannot verify collection, imports or runtime behaviour.
 
 ## Run AnyIO tests
 
