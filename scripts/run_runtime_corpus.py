@@ -242,8 +242,8 @@ def main() -> None:
                 run_project(
                     project,
                     project_root(args.checkout_root, project),
-                    args.sandbox,
-                    args.output_dir,
+                    args.sandbox.resolve(),
+                    args.output_dir.resolve(),
                 )
             )
         except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as error:

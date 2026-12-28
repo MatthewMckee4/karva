@@ -39,6 +39,9 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - name: Install Bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
       - name: Build Karva wheel
         env:
           PYO3_PYTHON: ${{ steps.setup-python.outputs.python-path }}
