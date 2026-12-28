@@ -125,6 +125,7 @@ impl PackageRunner<'_, '_> {
         &self,
         py: Python<'_>,
         input: &super::variant::VariantInput<'_>,
+        mut before_function_scope: Option<&mut dyn FnMut() -> bool>,
     ) -> PreparedFixtures {
         let fixture_plan = &input.fixtures.plan;
         let takes_request = input.test.required_fixtures().contains(&"request")
@@ -184,13 +185,47 @@ impl PackageRunner<'_, '_> {
         let mut function_arguments = FixtureArguments::default();
         let mut setup_scopes_by_fixture = HashMap::new();
 
-        // Class and function autouse fixtures must follow broader dependencies.
-        let setup_scopes = if input.fixtures.auto_use.is_empty() {
-            &[FixtureScope::Function]
-        } else {
+        // Run broader dependencies before function-scoped fixtures when method
+        // hooks or autouse fixtures need a boundary. Keep the existing lazy
+        // path for ordinary tests.
+        let setup_scopes = if before_function_scope.is_some() || !input.fixtures.auto_use.is_empty()
+        {
             FixtureScope::Function.scopes_above()
+        } else {
+            let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
+                fixture_setup_order(
+                    fixture_plan,
+                    id,
+                    active_request,
+                    &mut setup_scopes_by_fixture,
+                )
+                .scope
+                    == FixtureScope::Function
+            });
+            if has_function_auto_use {
+                FixtureScope::Function.scopes_above()
+            } else {
+                &[FixtureScope::Function]
+            }
         };
         for &scope in setup_scopes.iter().rev() {
+            if scope == FixtureScope::Function {
+                if !fixture_call_errors.is_empty() {
+                    break;
+                }
+                if before_function_scope
+                    .as_mut()
+                    .is_some_and(|before| !before())
+                {
+                    return PreparedFixtures {
+                        function_finalizers: request
+                            .map(|request| Rc::clone(&request.function_finalizers)),
+                        function_arguments: FixtureArguments::default(),
+                        setup_result: Ok(()),
+                        skipped_setup: None,
+                    };
+                }
+            }
             let mut pass = SetupPass {
                 scope,
                 visited: HashSet::new(),
