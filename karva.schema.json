@@ -840,7 +840,7 @@
           ]
         },
         "collect-imported-tests": {
-          "description": "Collect test classes explicitly imported with `from module import TestClass`.\n\nDefaults to `false` so existing projects do not run imported classes twice.",
+          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `false` so existing projects do not run imported tests twice.",
           "type": [
             "boolean",
             "null"
