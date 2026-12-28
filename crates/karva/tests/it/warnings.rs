@@ -898,11 +898,13 @@ fn cli_overrides_profile_warning_budget() {
 }
 
 #[rstest]
-#[case(1, false)]
-#[case(2, true)]
+#[case(1, false, r#"["error", "ignore:allowed:UserWarning"]"#)]
+#[case(2, true, r#"["error", "ignore:allowed:UserWarning"]"#)]
+#[case(1, false, "\"\"\"\n  error\n\n  ignore:allowed:UserWarning  \n\"\"\"")]
 fn pytest_filterwarnings_turns_warnings_into_errors(
     #[case] workers: usize,
     #[case] karva_config: bool,
+    #[case] filters: &str,
 ) {
     let context = TestContext::with_file(
         "test.py",
@@ -925,7 +927,7 @@ def test_ignored():
     );
     context.write_file(
         "pyproject.toml",
-        "[tool.pytest.ini_options]\nfilterwarnings = [\"error\", \"ignore:allowed:UserWarning\"]\n",
+        format!("[tool.pytest.ini_options]\nfilterwarnings = {filters}\n"),
     );
     if karva_config {
         context.write_file("karva.toml", "[profile.default.test]\nretry = 0\n");
@@ -1005,7 +1007,7 @@ def test_warning():
         warnings.warn("allowed", DeprecationWarning)
 "#,
     );
-    let mut pyproject = "[tool.pytest.ini_options]\nfilterwarnings = [\"error\"]\n".to_string();
+    let mut pyproject = "[tool.pytest.ini_options]\nfilterwarnings = \"error\"\n".to_string();
     if config_file == "pyproject.toml" {
         pyproject.push_str(config);
     } else {
