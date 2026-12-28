@@ -32,24 +32,24 @@ pub struct CollectedDoctest {
     pub range: TextRange,
 }
 
-/// Sparse metadata for class methods and explicitly selected parameter cases.
+/// Sparse metadata for imported tests, class methods and selected parameter cases.
 /// Ordinary modules need no selector metadata.
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
-    methods: BTreeMap<usize, String>,
+    names: BTreeMap<usize, String>,
     sources: BTreeMap<usize, SourceFile>,
     cases: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Selectors {
-    /// Defining source for a method inherited from another module.
+    /// Defining source for a test from another module.
     pub fn source(&self, index: usize) -> Option<&SourceFile> {
         self.sources.get(&index)
     }
 
-    /// Class-qualified name, when the definition is a method.
+    /// Local alias or class-qualified method name.
     pub fn get(&self, index: usize) -> Option<&String> {
-        self.methods.get(&index)
+        self.names.get(&index)
     }
 }
 
@@ -81,7 +81,7 @@ pub struct CollectedModule {
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
 
-    /// Qualified class selectors aligned with `test_function_defs`.
+    /// Selectors and defining sources aligned with `test_function_defs`.
     pub test_function_selectors: Option<Box<Selectors>>,
 
     /// Statically known case counts keyed by each definition's start offset.
@@ -253,7 +253,7 @@ impl CollectedModule {
     pub(super) fn set_test_function_selector(&mut self, index: usize, selector: String) {
         self.test_function_selectors
             .get_or_insert_with(Default::default)
-            .methods
+            .names
             .insert(index, selector);
     }
 

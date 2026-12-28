@@ -790,7 +790,7 @@ pub struct TestSettings {
     /// Prefix identifying Python test functions during syntax collection.
     pub test_function_prefix: String,
 
-    /// Whether explicitly imported project-local test classes are collected.
+    /// Whether explicitly imported project-local test functions and classes are collected.
     #[serde(skip_serializing_if = "is_false")]
     pub collect_imported_tests: bool,
 

@@ -23,7 +23,7 @@ struct PytestIniOptions {
     /// Ordered Python warning filters; later matching entries win.
     filterwarnings: Option<PytestList>,
 
-    /// Whether pytest collects test classes imported with `from module import TestClass`.
+    /// Whether pytest collects explicitly imported test functions and classes.
     collect_imported_tests: Option<bool>,
 }
 
