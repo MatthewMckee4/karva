@@ -16,7 +16,7 @@ use ruff_source_file::{SourceFile, SourceFileBuilder};
 use ruff_text_size::TextRange;
 
 use crate::Context;
-use crate::discovery::models::function::{Binding, Method};
+use crate::discovery::models::function::{Binding, Method, SelectedCases};
 use crate::discovery::{DiscoveredModule, DiscoveredTestFunction, DiscoveryError, DiscoveryIssue};
 use crate::extensions::fixtures::python::FixtureFunctionDefinition;
 use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
@@ -29,8 +29,8 @@ pub struct ModuleDefinitions {
     /// Complete module statements used to locate runtime-discovered module marks.
     pub body: Box<[Stmt]>,
 
-    /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
-    pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
+    /// Test functions with their selected parametrize cases and qualified names.
+    pub tests: Vec<(StmtFunctionDef, SelectedCases, String)>,
 
     /// Sparse method metadata, including the source of inherited tests.
     pub selectors: Option<Box<karva_collector::Selectors>>,
@@ -418,7 +418,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
     fn process_test_function(
         &mut self,
         stmt_function_def: StmtFunctionDef,
-        case_filter: Option<Vec<usize>>,
+        cases: SelectedCases,
         selector: String,
         source_file: Option<SourceFile>,
     ) {
@@ -522,7 +522,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 method,
                 source_file,
             },
-            case_filter,
+            cases,
             class_fixtures,
         ) {
             Ok(test_function) => {
@@ -1000,8 +1000,7 @@ pub fn discover(
         },
     );
 
-    for (index, (test_function_def, case_filter, selector)) in
-        test_function_defs.into_iter().enumerate()
+    for (index, (test_function_def, cases, selector)) in test_function_defs.into_iter().enumerate()
     {
         if duplicate_test_indices.contains(&index) {
             continue;
@@ -1019,7 +1018,7 @@ pub fn discover(
 
         visitor.process_test_function(
             test_function_def,
-            case_filter,
+            cases,
             selector,
             selectors.as_ref().and_then(|s| s.source(index)).cloned(),
         );

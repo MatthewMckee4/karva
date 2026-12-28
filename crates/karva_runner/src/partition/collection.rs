@@ -107,6 +107,9 @@ pub(super) struct TestIdentity {
     /// Qualified name without a statically known `[idx]` suffix.
     pub(super) function_root: Arc<str>,
 
+    /// Number of cases counted from source, when they are scheduled separately.
+    pub(super) counted_cases: Option<usize>,
+
     /// Whether the active filter provably rejects every case this can report.
     pub(super) excluded: bool,
 }
@@ -154,6 +157,7 @@ fn collect_with_benchmark_policy(
                 benchmark,
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
+                counted_cases,
                 excluded: filter.excludes(module, test_fn_def, evidence, &qualified_function),
                 function_root: qualified_function,
             });
@@ -205,6 +209,7 @@ fn collect_with_benchmark_policy(
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
                 function_root: qualified_function,
+                counted_cases: None,
                 excluded: false,
             });
             test_infos.push(TestInfo {

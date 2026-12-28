@@ -240,7 +240,7 @@ impl PendingTestPlan {
             // The controller also sends explicit indices for an unfiltered static
             // parametrization. Only reorder complete, naturally ordered selections.
             schedule: parameters.shared_schedule().filter(|schedule| {
-                test.case_filter.as_ref().is_none_or(|indices| {
+                test.cases.indices.as_ref().is_none_or(|indices| {
                     indices
                         .iter()
                         .copied()
@@ -290,7 +290,7 @@ impl<'a> TestVariantIterator<'a> {
             case_filter: if plan.schedule.is_some() {
                 None
             } else {
-                test.case_filter.clone().map(Vec::into_iter)
+                test.cases.indices.clone().map(Vec::into_iter)
             },
             pending_cases: 0..0,
             fixture_case_count: plan.fixture_case_count,

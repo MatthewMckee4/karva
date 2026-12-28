@@ -76,6 +76,15 @@ pub enum InvalidParametrizeError {
     UnknownName { name: String },
     #[error("Parameter ID cannot be empty")]
     EmptyId,
+    #[error(
+        "Expected {counted} parameter {} from the source, but the module defined {actual}",
+        case_noun(*counted)
+    )]
+    CountChanged { counted: usize, actual: usize },
+}
+
+fn case_noun(count: usize) -> &'static str {
+    if count == 1 { "case" } else { "cases" }
 }
 
 struct ParametrizeSyntax<'a> {
@@ -181,7 +190,7 @@ impl InvalidParametrizeError {
             Self::UnknownName { name } => {
                 name_diagnostic_location(&syntaxes, name, "not accepted by test", function)
             }
-            Self::EmptyId => None,
+            Self::EmptyId | Self::CountChanged { .. } => None,
         }
     }
 }
@@ -1104,6 +1113,11 @@ impl ParametrizeTag {
         }
 
         Ok(())
+    }
+
+    /// Number of cases this tag produces by itself.
+    pub(super) fn case_count(&self) -> usize {
+        self.parametrizations.len()
     }
 
     /// Returns each parameterize case.

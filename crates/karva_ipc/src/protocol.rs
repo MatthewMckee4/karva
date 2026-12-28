@@ -12,6 +12,8 @@ use karva_python_semantic::{ParameterCase, TestCacheKey};
 use karva_snapshot::inline::InlineUpdate;
 use serde::{Deserialize, Serialize};
 
+use crate::selectors::TestSelectors;
+
 /// One runtime state change sent from a worker to the controller.
 #[derive(Serialize, Deserialize)]
 pub enum WorkerEvent {
@@ -176,7 +178,7 @@ pub struct WorkerSelection {
     pub coverage_data_file: Option<Utf8PathBuf>,
 
     /// Exact test selectors in execution order, shared with controller recovery state.
-    pub test_paths: Vec<Arc<str>>,
+    pub tests: TestSelectors,
 
     /// Runtime-expanded cases already completed by an earlier generation.
     pub resume_skip: Vec<TestCacheKey>,

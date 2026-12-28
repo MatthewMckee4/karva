@@ -10,6 +10,7 @@ use karva_python_semantic::{ModulePath, QualifiedFunctionName, QualifiedTestName
 use rstest::rstest;
 
 use crate::protocol::{WireMessage, WorkerEvent, WorkerSelection};
+use crate::selectors::{FunctionSelector, TestSelectors};
 use crate::transport::ControllerStream;
 use crate::worker::WorkerClient;
 
@@ -19,12 +20,24 @@ use super::{ControllerServer, WorkerConnectionClose, is_clean_disconnect};
 // practical deadlock tripwire on loaded CI runners.
 const BUFFERED_EVENT_TIMEOUT: Duration = Duration::from_secs(2);
 
+fn selectors<T: Into<Arc<str>>>(functions: Vec<T>) -> TestSelectors {
+    let mut selectors = TestSelectors::default();
+    for function in functions {
+        let position = selectors.add_function(FunctionSelector {
+            selector: function.into(),
+            counted_cases: None,
+        });
+        selectors.push(position, None);
+    }
+    selectors
+}
+
 fn selection(test_paths: Vec<String>) -> WorkerSelection {
     WorkerSelection {
         configuration: Arc::default(),
         coverage_data_file: None,
         resume_attempts: Vec::new(),
-        test_paths: test_paths.into_iter().map(Into::into).collect(),
+        tests: selectors(test_paths),
         resume_skip: Vec::new(),
     }
 }
@@ -46,14 +59,7 @@ fn retains_attributed_worker_checkpoint_after_disconnect() {
     let worker = thread::spawn(move || {
         let (client, selection) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
-        assert_eq!(
-            selection
-                .test_paths
-                .iter()
-                .map(AsRef::as_ref)
-                .collect::<Vec<_>>(),
-            ["mod::test"]
-        );
+        assert_eq!(selection.tests, selectors(vec!["mod::test"]));
         let test_name = QualifiedTestName::new(QualifiedFunctionName::new(
             "test".to_string(),
             ModulePath::new_with_name("mod.py", "mod".to_string()),
@@ -184,7 +190,7 @@ fn closing_worker_connection_interrupts_a_blocked_selection_write() {
                 configuration: Arc::default(),
                 coverage_data_file: None,
                 resume_attempts: Vec::new(),
-                test_paths: vec![path; 1_000_000],
+                tests: selectors(vec![path; 1_000_000]),
                 resume_skip: Vec::new(),
             },
         )
@@ -477,7 +483,7 @@ fn completion_closes_connection_after_terminal_event() {
     let worker = thread::spawn(move || {
         let (client, selection) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
-        assert_eq!(selection.test_paths.as_slice(), []);
+        assert_eq!(selection.tests, TestSelectors::default());
         client.complete().expect("complete worker");
     });
 
@@ -528,7 +534,7 @@ fn transfers_resume_skip_cases() {
                 configuration: Arc::default(),
                 coverage_data_file: None,
                 resume_attempts: Vec::new(),
-                test_paths: vec!["mod::test".into()],
+                tests: selectors(vec!["mod::test"]),
                 resume_skip: vec![TestCacheKey::function_name("mod::test[1]")],
             },
         )
@@ -608,15 +614,17 @@ fn transfers_large_worker_selection(#[values(50_000, 1_000_000)] path_count: usi
     let worker = thread::spawn(move || {
         let (client, selection) =
             WorkerClient::connect(&address, "run-id", 0).expect("connect worker");
-        let test_paths = selection.test_paths;
+        let test_paths = selection.tests.functions();
         assert_eq!(test_paths.len(), path_count);
         assert_eq!(
-            test_paths.first().map(AsRef::as_ref),
+            test_paths
+                .first()
+                .map(|function| function.selector.as_ref()),
             Some("tests/test_0.py::test_case")
         );
         let last_path = format!("tests/test_{}.py::test_case", path_count - 1);
         assert_eq!(
-            test_paths.last().map(AsRef::as_ref),
+            test_paths.last().map(|function| function.selector.as_ref()),
             Some(last_path.as_str())
         );
         client.complete().expect("complete worker");
@@ -638,7 +646,7 @@ fn buffered_event_reaches_controller_before_worker_completes() {
     let worker = thread::spawn(move || {
         let (client, selection) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
-        assert_eq!(selection.test_paths.as_slice(), []);
+        assert_eq!(selection.tests, TestSelectors::default());
         client
             .send_event(WorkerEvent::TestSlow)
             .expect("send event");

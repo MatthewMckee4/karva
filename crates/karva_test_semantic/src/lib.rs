@@ -68,8 +68,12 @@ pub struct RunRequest<'a> {
     /// Receives inline snapshot updates instead of writing them to source files.
     pub inline_update_sink: InlineUpdateSink,
 
-    /// Test paths assigned to this worker, including paths that failed parsing.
-    pub test_paths: Vec<Result<TestPath, TestPathError>>,
+    /// Test functions assigned to this worker, including paths that failed parsing.
+    pub functions: Vec<SelectedFunction>,
+
+    /// Position in `functions`, and the case to run or `None` for every case,
+    /// in execution order.
+    pub tests: &'a [(usize, Option<usize>)],
 
     /// Cases already committed by an earlier worker generation and therefore
     /// safe to omit during crash recovery.
@@ -85,12 +89,22 @@ pub struct RunRequest<'a> {
     pub verbose: bool,
 }
 
+/// One test function assigned to a worker.
+pub struct SelectedFunction {
+    /// Resolved function selector without a parameter-case suffix.
+    pub path: Result<TestPath, TestPathError>,
+
+    /// Number of cases the controller divided among workers, if it did.
+    pub counted_cases: Option<usize>,
+}
+
 /// Runs discovery and execution inside one interpreter attachment.
 pub fn run_tests(request: RunRequest<'_>) -> Vec<Diagnostic> {
     let context = Context::from_request(&request);
     let RunRequest {
         settings,
-        test_paths,
+        functions,
+        tests,
         coverage,
         ..
     } = request;
@@ -144,7 +158,7 @@ pub fn run_tests(request: RunRequest<'_>) -> Vec<Diagnostic> {
                 },
             );
 
-        let discovery = StandardDiscoverer::new(&context).discover_with_py(py, test_paths);
+        let discovery = StandardDiscoverer::new(&context).discover_with_py(py, functions, tests);
 
         for issue in discovery.issues {
             match issue {

@@ -82,6 +82,7 @@ pub(super) fn test_info_with_duration(
             module_name: Arc::from("test_module"),
             selector: function_root.into(),
             function_root: Arc::from(function_root),
+            counted_cases: None,
             excluded: false,
         }),
         duration,

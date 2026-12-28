@@ -5,14 +5,14 @@ use std::rc::Rc;
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use karva_collector::{CollectedModule, CollectedPackage};
-use karva_project::path::{TestPath, TestPathError, TestPathFunction};
+use karva_project::path::{TestPath, TestPathFunction};
 use karva_python_semantic::ModulePath;
 use pyo3::prelude::*;
 use ruff_python_ast::{PythonVersion, Stmt};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 
-use crate::Context;
 use crate::collection::TestFunctionCollector;
+use crate::discovery::models::function::SelectedCases;
 use crate::discovery::visitor::{FixtureProviders, ModuleDefinitions, discover, is_generator};
 use crate::discovery::{
     DiscoveredModule, DiscoveredPackage, DiscoveryError, DiscoveryIssue, DiscoveryOutput,
@@ -20,13 +20,14 @@ use crate::discovery::{
 use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
 use crate::extensions::tags::validation::unknown_tags;
 use crate::utils::add_to_sys_path;
+use crate::{Context, SelectedFunction};
 
 /// Maps `(file path, function name)` to the parametrize indices the worker
 /// should run for that function.
 ///
 /// `None` means the function appeared without an `[idx]` suffix at least once,
 /// so every case should run. `Some(indices)` means only those indices.
-type CaseFilterMap = HashMap<(Utf8PathBuf, String), Option<Vec<usize>>>;
+type CaseFilterMap = HashMap<(Utf8PathBuf, String), SelectedCases>;
 
 /// Discovers test functions and fixtures from Python source files.
 ///
@@ -55,7 +56,8 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
     pub(crate) fn discover_with_py(
         mut self,
         py: Python<'_>,
-        test_paths: Vec<Result<TestPath, TestPathError>>,
+        functions: Vec<SelectedFunction>,
+        tests: &[(usize, Option<usize>)],
     ) -> DiscoveryOutput {
         let cwd = self.context.cwd();
 
@@ -66,46 +68,48 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
             };
         }
 
-        let test_paths: Vec<TestPathFunction> = test_paths
-            .into_iter()
-            .filter_map(|path| match path {
-                Ok(path) => match path {
-                    TestPath::Directory(_) | TestPath::File(_) => None,
-                    TestPath::Function(function) => Some(function),
-                },
-                Err(_) => None,
-            })
-            .collect();
+        let mut selected_functions = Vec::with_capacity(functions.len());
+        let mut counted_cases = Vec::with_capacity(functions.len());
+        for function in functions {
+            selected_functions.push(match function.path {
+                Ok(TestPath::Function(path)) => Some(path),
+                Ok(TestPath::Directory(_) | TestPath::File(_)) | Err(_) => None,
+            });
+            counted_cases.push(function.counted_cases);
+        }
 
+        let preserve_order = self.context.settings().test().failed_first;
         let case_filter =
-            build_case_filter(&test_paths, self.context.settings().test().failed_first);
-        let mut seen_tests = HashSet::new();
-        let test_order = test_paths
-            .iter()
-            .filter_map(|test_path| {
-                let key = (
-                    test_path.path.clone(),
-                    test_path.function_name.clone(),
-                    test_path.parametrize_index,
-                );
-                seen_tests.insert(key.clone()).then_some(key)
-            })
-            .collect::<Vec<_>>();
+            build_case_filter(&selected_functions, &counted_cases, tests, preserve_order);
+        let test_order = if preserve_order {
+            let mut seen_tests = HashSet::new();
+            tests
+                .iter()
+                .filter(|test| seen_tests.insert(**test))
+                .filter_map(|(position, case)| {
+                    let function = selected_functions.get(*position)?.as_ref()?;
+                    Some((function.path.clone(), function.function_name.clone(), *case))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let collector =
             TestFunctionCollector::new(self.context.cwd(), self.context.collection_settings());
 
-        let collected_package = match collector.collect_all(test_paths) {
-            Ok(package) => package,
-            Err(error) => {
-                self.issues
-                    .push(DiscoveryIssue::Error(DiscoveryError::Collection(error)));
-                return DiscoveryOutput {
-                    package: DiscoveredPackage::new(cwd.to_path_buf()),
-                    issues: self.issues,
-                };
-            }
-        };
+        let collected_package =
+            match collector.collect_all(selected_functions.into_iter().flatten().collect()) {
+                Ok(package) => package,
+                Err(error) => {
+                    self.issues
+                        .push(DiscoveryIssue::Error(DiscoveryError::Collection(error)));
+                    return DiscoveryOutput {
+                        package: DiscoveredPackage::new(cwd.to_path_buf()),
+                        issues: self.issues,
+                    };
+                }
+            };
 
         let mut session_package = self.convert_package(py, collected_package, &case_filter);
         session_package.set_test_order(test_order);
@@ -217,7 +221,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
                         .and_then(|names| names.get(index))
                         .cloned()
                         .unwrap_or_else(|| def.name.to_string());
-                    (def, None, selector)
+                    (def, SelectedCases::default(), selector)
                 })
                 .collect()
         } else {
@@ -231,7 +235,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
                         .cloned()
                         .unwrap_or_else(|| def.name.to_string());
                     let key = (module_file_path.clone(), selector.clone());
-                    let filter = case_filter.get(&key).cloned().unwrap_or(None);
+                    let filter = case_filter.get(&key).cloned().unwrap_or_default();
                     (def, filter, selector)
                 })
                 .collect()
@@ -255,46 +259,51 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
     }
 }
 
-/// Build a `(file path, function name) -> Option<Vec<usize>>` map from the
-/// resolved test path selectors. `None` means "run every parametrize case",
-/// `Some(indices)` means "run only these case indices."
+/// Collects the parametrize cases selected for each function.
 ///
-/// Multiple selectors for the same function are unioned: any bare selector
-/// (no `[idx]`) wins and yields `None`; otherwise the indices are merged.
-fn build_case_filter(test_paths: &[TestPathFunction], preserve_order: bool) -> CaseFilterMap {
-    if test_paths
+/// Functions that run every case are left out. Any selector without a case wins
+/// over selectors that name one; otherwise the cases are merged.
+fn build_case_filter(
+    functions: &[Option<TestPathFunction>],
+    counted_cases: &[Option<usize>],
+    tests: &[(usize, Option<usize>)],
+    preserve_order: bool,
+) -> CaseFilterMap {
+    let mut selected = vec![Some(Vec::new()); functions.len()];
+    for (position, case) in tests {
+        let Some(cases) = selected.get_mut(*position) else {
+            continue;
+        };
+        match (case, cases.as_mut()) {
+            (Some(case), Some(cases)) => cases.push(*case),
+            (None, _) => *cases = None,
+            (Some(_), None) => {}
+        }
+    }
+
+    functions
         .iter()
-        .all(|test_path| test_path.parametrize_index.is_none())
-    {
-        return CaseFilterMap::new();
-    }
-
-    let mut filter: CaseFilterMap = HashMap::new();
-
-    for test_path in test_paths {
-        let key = (test_path.path.clone(), test_path.function_name.clone());
-        match filter.get_mut(&key) {
-            Some(None) => {}
-            Some(existing @ Some(_)) if test_path.parametrize_index.is_none() => *existing = None,
-            Some(Some(indices)) => {
-                if let Some(index) = test_path.parametrize_index {
-                    indices.push(index);
-                }
+        .zip(selected)
+        .zip(counted_cases)
+        .filter_map(|((function, cases), counted)| {
+            let function = function.as_ref()?;
+            let mut cases = cases?;
+            if preserve_order {
+                let mut seen = HashSet::new();
+                cases.retain(|case| seen.insert(*case));
+            } else {
+                cases.sort_unstable();
+                cases.dedup();
             }
-            None => {
-                filter.insert(key, test_path.parametrize_index.map(|index| vec![index]));
-            }
-        }
-    }
-
-    for indices in filter.values_mut().flatten() {
-        let mut seen = HashSet::new();
-        indices.retain(|index| seen.insert(*index));
-        if !preserve_order {
-            indices.sort_unstable();
-        }
-    }
-    filter
+            Some((
+                (function.path.clone(), function.function_name.clone()),
+                SelectedCases {
+                    indices: Some(cases),
+                    counted: *counted,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// Discovers all fixtures defined in `karva._builtins` by importing the module at
@@ -400,33 +409,51 @@ fn discover_framework_fixtures(
 mod tests {
     use camino::Utf8PathBuf;
     use karva_project::path::TestPathFunction;
+    use rstest::rstest;
 
     use super::build_case_filter;
 
-    #[test]
-    fn case_filter_preserves_requested_order_and_deduplicates_nonadjacent_indices() {
-        let paths = [
-            TestPathFunction {
-                path: Utf8PathBuf::from("test.py"),
-                function_name: "test_case".to_string(),
-                parametrize_index: Some(2),
-            },
-            TestPathFunction {
-                path: Utf8PathBuf::from("test.py"),
-                function_name: "test_case".to_string(),
-                parametrize_index: Some(0),
-            },
-            TestPathFunction {
-                path: Utf8PathBuf::from("test.py"),
-                function_name: "test_case".to_string(),
-                parametrize_index: Some(2),
-            },
-        ];
+    #[rstest]
+    fn case_filter_deduplicates_nonadjacent_indices(#[values(false, true)] preserve_order: bool) {
+        let function = TestPathFunction {
+            path: Utf8PathBuf::from("test.py"),
+            function_name: "test_case".to_string(),
+            parametrize_index: None,
+        };
+        let key = (function.path.clone(), function.function_name.clone());
 
-        let filter = build_case_filter(&paths, true);
-        assert_eq!(
-            filter.get(&(Utf8PathBuf::from("test.py"), "test_case".to_string())),
-            Some(&Some(vec![2, 0]))
+        let filter = build_case_filter(
+            &[Some(function)],
+            &[Some(3)],
+            &[(0, Some(2)), (0, Some(0)), (0, Some(2))],
+            preserve_order,
         );
+
+        let selected = filter.get(&key).expect("selected cases");
+        let expected = if preserve_order {
+            vec![2, 0]
+        } else {
+            vec![0, 2]
+        };
+        assert_eq!(selected.indices, Some(expected));
+        assert_eq!(selected.counted, Some(3));
+    }
+
+    #[test]
+    fn selecting_a_whole_function_runs_every_case() {
+        let function = TestPathFunction {
+            path: Utf8PathBuf::from("test.py"),
+            function_name: "test_case".to_string(),
+            parametrize_index: None,
+        };
+
+        let filter = build_case_filter(
+            &[Some(function)],
+            &[Some(3)],
+            &[(0, Some(2)), (0, None), (0, Some(1))],
+            false,
+        );
+
+        assert!(filter.is_empty());
     }
 }
