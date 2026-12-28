@@ -216,6 +216,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
         } else {
             super::fixture::PreparedFixtures {
                 function_arguments: crate::runner::FixtureArguments::default(),
+                test_instance: None,
                 setup_result: Ok(()),
                 skipped_setup: None,
             }

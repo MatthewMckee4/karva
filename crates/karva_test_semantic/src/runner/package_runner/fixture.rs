@@ -45,8 +45,13 @@ impl PackageRunner<'_, '_> {
     ) -> Result<(), TestError> {
         let module_owner = self.active_module.clone();
         let scope_key = scope_key(scope, current_package, module_owner.as_deref());
-        let mut compiler =
-            FixturePlanCompiler::new(parents, current, current_package, &self.indirect_fixtures);
+        let mut compiler = FixturePlanCompiler::new(
+            parents,
+            current,
+            current_package,
+            &self.indirect_fixtures,
+            &[],
+        );
         let mut auto_use_fixtures = match compiler.get_normalized_auto_use_fixtures(py, scope) {
             Ok(fixtures) => fixtures,
             Err(error) => {
@@ -133,10 +138,22 @@ impl PackageRunner<'_, '_> {
                 .any(|id| fixture_plan.fixture(*id).needs_test_context());
         let request = uses_request.then(|| RequestContext::new(input));
         let active_request = request.as_ref();
+        let (test_instance, instance_error) = match input.test.new_instance(py) {
+            Ok(instance) => (instance, None),
+            Err(error) => (
+                None,
+                Some(TestError::new(Diagnostic::new(
+                    "test-instance",
+                    Severity::Error,
+                    format!("Failed to construct test class instance: {error}"),
+                ))),
+            ),
+        };
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
             request: active_request,
             direct: Some(&input.params),
+            test_instance: test_instance.as_ref(),
         };
         let mut requests: Vec<_> = input
             .fixtures
@@ -238,15 +255,21 @@ impl PackageRunner<'_, '_> {
         };
         let setup = FixtureSetupError::from_vec(fixture_call_errors);
         let skipped_setup = setup.as_ref().and_then(|error| error.skip_outcome(py));
-        let setup_result = test_request
-            .map_err(|error| request_setup_error(&error))
-            .and_then(|()| {
-                setup.map_or(Ok(()), |error| {
-                    Err(error.into_test_error(py, self.context.is_verbose()))
-                })
-            });
+        let setup_result = instance_error.map_or_else(
+            || {
+                test_request
+                    .map_err(|error| request_setup_error(&error))
+                    .and_then(|()| {
+                        setup.map_or(Ok(()), |error| {
+                            Err(error.into_test_error(py, self.context.is_verbose()))
+                        })
+                    })
+            },
+            Err,
+        );
         PreparedFixtures {
             function_arguments,
+            test_instance,
             setup_result,
             skipped_setup,
         }
@@ -584,7 +607,11 @@ impl FixtureRuntime {
                 )?;
                 arguments.push(("request", value));
             }
-            let result = fixture.call(py, &arguments)?;
+            let result = fixture.call(
+                py,
+                &arguments,
+                fixture.is_method.then_some(inputs.test_instance).flatten(),
+            )?;
             get_value_and_generator(py, fixture, result)
         })();
         let (value, generator) = match result {
@@ -638,6 +665,7 @@ struct FixtureInputs<'a> {
     module_owner: Option<&'a Utf8Path>,
     request: Option<&'a Rc<RequestContext>>,
     direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+    test_instance: Option<&'a Py<PyAny>>,
 }
 
 fn request_setup_error(error: &PyErr) -> TestError {
@@ -723,6 +751,8 @@ fn scope_key<'a>(
 pub(super) struct PreparedFixtures {
     /// Keyword arguments passed to the Python test function.
     pub(super) function_arguments: FixtureArguments,
+    /// Class instance shared by class fixtures and the test method for this attempt.
+    pub(super) test_instance: Option<Py<PyAny>>,
     /// Whether fixture setup completed or blocked the test call.
     pub(super) setup_result: Result<(), TestError>,
     pub(super) skipped_setup: Option<TestExecutionOutcome>,

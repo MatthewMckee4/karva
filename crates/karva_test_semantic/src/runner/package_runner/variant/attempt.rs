@@ -36,6 +36,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             fixtures:
                 PreparedFixtures {
                     function_arguments,
+                    test_instance,
                     setup_result,
                     skipped_setup,
                 },
@@ -66,6 +67,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 test_name_env_result,
                 attempt_env_result.and(benchmark_setup.unwrap_or(Ok(()))),
                 &function_arguments,
+                test_instance.as_ref(),
                 super::timeout::TimeoutAttempt {
                     attempt_number,
                     setup_duration,
@@ -184,6 +186,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         test_name_env_result: &PyResult<()>,
         attempt_env_result: PyResult<()>,
         function_arguments: &crate::runner::FixtureArguments,
+        test_instance: Option<&Py<PyAny>>,
         timeout_attempt: super::timeout::TimeoutAttempt<'_>,
     ) -> AttemptBody {
         set_snapshot_context(
@@ -199,7 +202,10 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             if let Err(error) = &settings.execution.async_patch_result {
                 return Err(error.clone_ref(self.py));
             }
-            let function = self.input.test.callable_for_attempt(self.py)?;
+            let function = self
+                .input
+                .test
+                .callable_for_attempt(self.py, test_instance)?;
             let kwargs = if function_arguments.is_empty() {
                 None
             } else {

@@ -9,6 +9,7 @@ use ruff_text_size::TextRange;
 
 use crate::discovery::DiscoveredModule;
 use crate::discovery::models::definition::TestDefinition;
+use crate::extensions::fixtures::DiscoveredFixture;
 use crate::extensions::tags::Tags;
 
 /// Describes how to bind a method again for each test attempt.
@@ -40,6 +41,9 @@ pub struct DiscoveredTestFunction {
 
     method: Option<Method>,
 
+    /// Fixtures declared on this test's class, resolved before module fixtures.
+    pub(crate) class_fixtures: Rc<[DiscoveredFixture]>,
+
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
@@ -50,6 +54,7 @@ pub struct DiscoveredTestFunction {
 }
 
 impl DiscoveredTestFunction {
+    #[expect(clippy::too_many_arguments)]
     pub(in crate::discovery) fn new_function(
         py: Python<'_>,
         module: &DiscoveredModule,
@@ -58,6 +63,7 @@ impl DiscoveredTestFunction {
         stmt_function_def: Rc<StmtFunctionDef>,
         binding: Binding,
         case_filter: Option<Vec<usize>>,
+        class_fixtures: Rc<[DiscoveredFixture]>,
     ) -> PyResult<Self> {
         let Binding {
             selector,
@@ -91,6 +97,7 @@ impl DiscoveredTestFunction {
             )),
             py_function,
             method,
+            class_fixtures,
             tags,
             case_filter,
         })
@@ -118,6 +125,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::doctest(name, range, module.source_file())),
             py_function,
             method: None,
+            class_fixtures: Rc::from([]),
             tags,
             case_filter: None,
         })
@@ -166,11 +174,26 @@ impl DiscoveredTestFunction {
         fixtures
     }
 
-    pub(crate) fn callable_for_attempt(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    pub(crate) fn new_instance(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        self.method
+            .as_ref()
+            .filter(|method| method.has_receiver)
+            .map(|method| method.class.call0(py))
+            .transpose()
+    }
+
+    pub(crate) fn callable_for_attempt(
+        &self,
+        py: Python<'_>,
+        instance: Option<&Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let Some(method) = &self.method else {
             return Ok(self.py_function.clone_ref(py));
         };
-        let instance = method.class.call0(py)?;
+        let instance = match instance {
+            Some(instance) => instance.clone_ref(py),
+            None => method.class.call0(py)?,
+        };
         let callable = instance.getattr(py, method.name.as_str())?;
         // Native Karva decorators can wrap a method in a non-descriptor callable.
         if method.has_receiver && callable.getattr(py, "__self__").is_err() {

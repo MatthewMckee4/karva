@@ -35,6 +35,184 @@ class TestCounter:
 }
 
 #[test]
+fn class_fixtures_bind_to_the_test_instance() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestFixtures:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.prefix = "ready"
+
+    @pytest.fixture
+    def value(self, tmp_path):
+        assert tmp_path.is_dir()
+        return self.prefix + "!"
+
+    def test_uses_fixture(self, value):
+        assert value.startswith("ready!")
+        assert self.prefix == "ready"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestFixtures::test_uses_fixture(value='ready!')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_fixture_overrides_can_use_the_module_fixture() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.fixture
+def value():
+    return "module"
+
+class TestFixtures:
+    @pytest.fixture
+    def value(self, value):
+        return value + "-class"
+
+    def test_uses_override(self, value):
+        assert value == "module-class"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestFixtures::test_uses_override(value='module-class')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_fixtures_from_imported_bases_bind_to_the_test_instance() {
+    let context = TestContext::new();
+    context.write_file(
+        "base.py",
+        r#"
+import pytest
+
+class SharedFixtures:
+    @pytest.fixture(autouse=True)
+    def setup(self):
+        self.value = "from-imported-base"
+"#,
+    );
+    context.write_file(
+        "test_classes.py",
+        r#"
+from base import SharedFixtures
+
+class TestImported(SharedFixtures):
+    def test_uses_inherited_fixture(self):
+        assert self.value == "from-imported-base"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestImported::test_uses_inherited_fixture
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn staticmethod_class_fixtures_can_run_without_an_instance_argument() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestStaticFixture:
+    @staticmethod
+    @pytest.fixture(autouse=True)
+    def setup():
+        return "ready"
+
+    def test_runs(self):
+        assert True
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestStaticFixture::test_runs
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn module_autouse_runs_before_class_autouse() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import os
+import pytest
+
+@pytest.fixture(autouse=True)
+def clean_proxy_environ():
+    os.environ["KARVA_ORDER"] = "module"
+    yield
+    assert os.environ["KARVA_ORDER"] == "class"
+    os.environ.pop("KARVA_ORDER", None)
+
+class TestProxy:
+    @pytest.fixture(autouse=True)
+    def no_proxy(self):
+        assert os.environ["KARVA_ORDER"] == "module"
+        os.environ["KARVA_ORDER"] = "class"
+
+    def test_proxy_order(self):
+        assert os.environ["KARVA_ORDER"] == "class"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_classes::TestProxy::test_proxy_order
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn class_marks_skip_and_xfail_are_inherited() {
     let context = TestContext::with_file(
         "test_classes.py",
@@ -458,18 +636,15 @@ class TestOverride(Base):
 ",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
-    success: false
-    exit_code: 1
+    success: true
+    exit_code: 0
     ----- stdout -----
         Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestAffected::test_first
+            PASS [TIME] test_classes::TestAffected::test_second
             PASS [TIME] test_classes::TestOverride::test_unaffected
-
-    diagnostics:
-
-    error[failed-to-import-module]: Failed to import python module `test_classes`: test class `TestAffected` uses unsupported autouse fixture `reset`. Karva cannot run this class without its setup and teardown.
-
     ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
 
     ----- stderr -----
     ");

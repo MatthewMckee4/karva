@@ -111,6 +111,9 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     /// Cache class validation so inherited setup is inspected and reported once.
     valid_classes: HashMap<String, bool>,
 
+    /// Cache class fixture discovery so each class MRO is inspected once.
+    class_fixtures: HashMap<String, Rc<[DiscoveredFixture]>>,
+
     /// Issues produced while discovering this module, in source order.
     issues: Vec<DiscoveryIssue>,
 }
@@ -133,6 +136,7 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
             tried_to_import_module: false,
             module_tags: Tags::default(),
             valid_classes: HashMap::new(),
+            class_fixtures: HashMap::new(),
             issues: Vec::new(),
         }
     }
@@ -291,11 +295,11 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
     ) {
         self.try_import_module();
 
-        let Some(py_module) = self.py_module.as_ref() else {
+        let Some(py_module) = self.py_module.clone() else {
             return;
         };
 
-        let (py_function, method) =
+        let (py_function, method, class_fixtures) =
             if let Some((class_name, method_name)) = selector.split_once("::") {
                 let Ok(class) = py_module.getattr(class_name) else {
                     self.issues
@@ -324,6 +328,14 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 {
                     return;
                 }
+                let class_fixtures = if let Some(fixtures) = self.class_fixtures.get(class_name) {
+                    Rc::clone(fixtures)
+                } else {
+                    let fixtures = Rc::from(self.discover_class_fixtures(&class));
+                    self.class_fixtures
+                        .insert(class_name.to_owned(), Rc::clone(&fixtures));
+                    fixtures
+                };
                 let py_function = match class.getattr(method_name) {
                     Ok(function) => function,
                     Err(error) => {
@@ -347,6 +359,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                         name: method_name.to_owned(),
                         has_receiver,
                     }),
+                    class_fixtures,
                 )
             } else {
                 (
@@ -365,12 +378,13 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                         }
                     },
                     None,
+                    Rc::from([]),
                 )
             };
         match DiscoveredTestFunction::new_function(
             self.py,
             self.module,
-            py_module,
+            &py_module,
             &self.module_tags,
             Rc::new(stmt_function_def),
             Binding {
@@ -379,6 +393,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 method,
             },
             case_filter,
+            class_fixtures,
         ) {
             Ok(test_function) => {
                 if self.context.settings().test().strict_tags {
@@ -412,6 +427,113 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     }));
             }
         }
+    }
+
+    fn discover_class_fixtures(&mut self, class: &Bound<'_, PyAny>) -> Vec<DiscoveredFixture> {
+        let mut fixtures = Vec::new();
+        let mut seen = HashSet::new();
+        let Ok(mro) = class.getattr("__mro__").and_then(|value| value.try_iter()) else {
+            return fixtures;
+        };
+        for base in mro.flatten() {
+            if base.is(self.py.get_type::<PyAny>()) {
+                break;
+            }
+            let Ok(items) = base
+                .getattr("__dict__")
+                .and_then(|dict| dict.call_method0("items"))
+                .and_then(|items| items.try_iter())
+            else {
+                continue;
+            };
+            for item in items.flatten() {
+                let Ok((name, value)) = item.extract::<(String, Bound<'_, PyAny>)>() else {
+                    continue;
+                };
+                let static_value = value.getattr("__func__").ok();
+                let fixture_value = static_value.as_ref().unwrap_or(&value);
+                if !seen.insert(name.clone()) || !is_fixture_value(fixture_value) {
+                    continue;
+                }
+                let Ok(_source) = DiscoveredFixture::source_function(fixture_value) else {
+                    continue;
+                };
+                let Some(class_name) = base
+                    .getattr("__name__")
+                    .ok()
+                    .and_then(|value| value.extract::<String>().ok())
+                else {
+                    continue;
+                };
+                let module_name = base
+                    .getattr("__module__")
+                    .ok()
+                    .and_then(|value| value.extract::<String>().ok())
+                    .unwrap_or_default();
+                let (provider_path, source_file, statement) = if module_name == self.module.name() {
+                    let Some(statement) =
+                        find_class_method_statement(&self.module_body, &class_name, &name)
+                    else {
+                        continue;
+                    };
+                    (
+                        self.module.module_path().clone(),
+                        self.module.source_file(),
+                        statement,
+                    )
+                } else {
+                    let Ok(imported_module) = self.py.import(&module_name) else {
+                        continue;
+                    };
+                    let Ok(file_name) = imported_module
+                        .getattr("__file__")
+                        .and_then(|value| value.extract::<String>())
+                    else {
+                        continue;
+                    };
+                    let Some(file_name) = Utf8Path::from_path(Path::new(&file_name)) else {
+                        continue;
+                    };
+                    let Ok(Some(provider)) = self
+                        .fixture_providers
+                        .load(file_name, self.context.python_version())
+                    else {
+                        continue;
+                    };
+                    let Some(statement) =
+                        find_class_method_statement(&provider.body, &class_name, &name)
+                    else {
+                        continue;
+                    };
+                    let Some(provider_path) = ModulePath::new(file_name, self.context.cwd()) else {
+                        continue;
+                    };
+                    (provider_path, provider.source_file.clone(), statement)
+                };
+                let Ok(public_name) =
+                    DiscoveredFixture::exposure_name_from_value(fixture_value, &name, None)
+                else {
+                    continue;
+                };
+                let is_generator_function = is_generator(statement.as_ref());
+                let Ok(mut fixture) = DiscoveredFixture::try_from_value(
+                    self.py,
+                    statement,
+                    fixture_value,
+                    &provider_path,
+                    source_file,
+                    is_generator_function,
+                    public_name,
+                ) else {
+                    continue;
+                };
+                if static_value.is_none() {
+                    fixture.mark_method();
+                }
+                fixtures.push(fixture);
+            }
+        }
+        fixtures
     }
 
     fn process_doctests(&mut self, doctests: Vec<CollectedDoctest>) {
@@ -905,55 +1027,7 @@ fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), Strin
             ));
         }
     }
-    if let Some(fixture) = class_autouse_fixture(class)
-        .map_err(|err| format!("could not inspect test class `{name}`: {err}"))?
-    {
-        return Err(format!(
-            "test class `{name}` uses unsupported autouse fixture `{fixture}`. Karva cannot run this class without its setup and teardown."
-        ));
-    }
     Ok(())
-}
-
-/// Inspect raw attributes in resolution order without invoking descriptors.
-fn class_autouse_fixture(class: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
-    let pytest_fixture = loaded_pytest_fixture_type(class.py());
-    let mut seen = HashSet::new();
-    for base in class.getattr("__mro__")?.try_iter()? {
-        let base = base?;
-        if base.is(class.py().get_type::<PyAny>()) {
-            break;
-        }
-        for item in base
-            .getattr("__dict__")?
-            .call_method0("items")?
-            .try_iter()?
-        {
-            let (name, value) = item?.extract::<(String, Bound<'_, PyAny>)>()?;
-            if !seen.insert(name.clone()) {
-                continue;
-            }
-            let autouse = if let Ok(fixture) = value.cast::<FixtureFunctionDefinition>() {
-                fixture.borrow().auto_use
-            } else if value.is_exact_instance_of::<PyFunction>()
-                || pytest_fixture
-                    .as_ref()
-                    .is_some_and(|ty| value.is_exact_instance(ty))
-            {
-                value
-                    .getattr("_fixture_function_marker")
-                    .or_else(|_| value.getattr("_pytestfixturefunction"))
-                    .and_then(|marker| marker.getattr("autouse")?.is_truthy())
-                    .unwrap_or(false)
-            } else {
-                false
-            };
-            if autouse {
-                return Ok(Some(name));
-            }
-        }
-    }
-    Ok(None)
 }
 
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.
@@ -1030,4 +1104,25 @@ fn matching_module_functions<'ast>(body: &'ast [Stmt], name: &str) -> Vec<&'ast 
     };
     source_order::walk_body(&mut finder, body);
     finder.definitions
+}
+
+fn find_class_method_statement(
+    body: &[Stmt],
+    class_name: &str,
+    method_name: &str,
+) -> Option<Rc<StmtFunctionDef>> {
+    for statement in body {
+        let Stmt::ClassDef(class) = statement else {
+            continue;
+        };
+        if class.name.as_str() == class_name {
+            return class.body.iter().find_map(|statement| {
+                let Stmt::FunctionDef(function) = statement else {
+                    return None;
+                };
+                (function.name.as_str() == method_name).then(|| Rc::new(function.clone()))
+            });
+        }
+    }
+    None
 }

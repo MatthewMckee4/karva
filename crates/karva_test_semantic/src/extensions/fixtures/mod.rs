@@ -103,6 +103,9 @@ pub struct DiscoveredFixture {
     /// Whether this fixture is a generator (uses yield for teardown).
     is_generator: bool,
 
+    /// Whether the fixture is declared on a test class and needs the test instance.
+    is_method: bool,
+
     /// Fixture-controlled case dimension, evaluated during discovery.
     pub(crate) parameters: Option<Rc<[ParametrizationArgs]>>,
 }
@@ -178,6 +181,7 @@ impl DiscoveredFixture {
             auto_use,
             function: Rc::new(function),
             is_generator,
+            is_method: false,
             parameters: None,
         }
     }
@@ -202,12 +206,20 @@ impl DiscoveredFixture {
         self.is_generator
     }
 
-    fn auto_use(&self) -> bool {
+    pub(crate) fn auto_use(&self) -> bool {
         self.auto_use
     }
 
     pub(crate) fn function(&self) -> &Py<PyAny> {
         &self.function
+    }
+
+    pub(crate) fn is_method(&self) -> bool {
+        self.is_method
+    }
+
+    pub(crate) fn mark_method(&mut self) {
+        self.is_method = true;
     }
 
     pub(crate) fn stmt_function_def(&self) -> &Rc<StmtFunctionDef> {
