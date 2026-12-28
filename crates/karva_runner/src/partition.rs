@@ -218,7 +218,13 @@ pub fn scheduled_test_count(package: &karva_collector::CollectedPackage) -> usiz
             module
                 .test_function_defs
                 .iter()
-                .map(|test| module.count_parametrize_cases(test).unwrap_or(1).max(1))
+                .enumerate()
+                .map(|(index, test)| {
+                    module.selected_cases(index).map_or_else(
+                        || module.count_parametrize_cases(test).unwrap_or(1).max(1),
+                        <[usize]>::len,
+                    )
+                })
                 .fold(module.doctests.len(), usize::saturating_add)
         })
         .fold(0usize, usize::saturating_add);

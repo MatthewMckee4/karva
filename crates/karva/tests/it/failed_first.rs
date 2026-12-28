@@ -249,7 +249,7 @@ def test_value(value):
       Path("fixed").exists() = False
 
     ────────────
-         Summary [TIME] 3 tests run: 2 passed, 1 failed, 0 skipped
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
 
     ----- stderr -----
     "#);

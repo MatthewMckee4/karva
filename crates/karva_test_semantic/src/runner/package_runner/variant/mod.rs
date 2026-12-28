@@ -124,7 +124,6 @@ impl<'runner, 'context, 'settings, 'test, 'py>
             settings
         };
         self.resolve_pending_coverage_setup(&settings.identity.qualified_name);
-        let function = self.input.test.py_function.clone_ref(self.py);
         let test_name_env_result = set_test_name_env(self.py, &settings.identity.qualified_name);
 
         tracing::debug!("Running test `{}`", settings.identity.qualified_test_name);
@@ -144,7 +143,6 @@ impl<'runner, 'context, 'settings, 'test, 'py>
             self.set_coverage_context(&settings.identity.qualified_name, CoveragePhase::Run);
             let attempt = self.execute_attempt(
                 &settings,
-                &function,
                 &test_name_env_result,
                 attempt_env_result,
                 prepared,

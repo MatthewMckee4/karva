@@ -92,7 +92,7 @@ fn run_tests(
 
     let filter =
         FiltersetSet::new(&args.filter_expressions).context("invalid `--filter` expression")?;
-    let collected = collect_tests(project, printer, config.num_workers)?;
+    let collected = collect_tests(project, config.num_workers)?;
 
     let total_tests = scheduled_test_count(&collected);
     let max_useful_workers = total_tests.max(1);

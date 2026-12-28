@@ -77,7 +77,7 @@ fn parse_function_spec(
     value: &str,
     file_system: &(impl ProjectFileSystem + ?Sized),
 ) -> Result<Option<TestPathFunction>, TestPathError> {
-    let Some(separator_pos) = value.rfind("::") else {
+    let Some(separator_pos) = value.find("::") else {
         return Ok(None);
     };
 
@@ -97,14 +97,12 @@ fn parse_function_spec(
         )));
     }
 
-    let path =
-        try_convert_to_py_path(&Utf8PathBuf::from(file_part), file_system).map_err(|error| {
-            if file_part.contains("::") {
-                TestPathError::UnsupportedNestedSelector(value.to_owned())
-            } else {
-                error
-            }
-        })?;
+    if let Some((class, method)) = function_name.split_once("::")
+        && (class.is_empty() || method.is_empty() || method.contains("::"))
+    {
+        return Err(TestPathError::UnsupportedNestedSelector(value.to_owned()));
+    }
+    let path = try_convert_to_py_path(&Utf8PathBuf::from(file_part), file_system)?;
 
     if !file_system
         .path_metadata(&path)
@@ -271,9 +269,9 @@ pub enum TestPathError {
     InvalidUtf8Path(Utf8PathBuf),
     #[error("path `{0}` is missing a function name")]
     MissingFunctionName(Utf8PathBuf),
-    /// Karva selects top-level functions, not test classes or nested functions.
+    /// A method selector requires exactly one class and one method name.
     #[error(
-        "test selector `{0}` is unsupported: Karva only runs top-level test functions; use `path.py::test_function` instead of a class or nested selector"
+        "test selector `{0}` is unsupported: use `path.py::test_function` or `path.py::TestClass::test_method`"
     )]
     UnsupportedNestedSelector(String),
     #[error("function selector `{0}` has a malformed parametrize index")]

@@ -26,7 +26,6 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
     pub(super) fn execute_attempt(
         &mut self,
         settings: &VariantSettings,
-        function: &Py<PyAny>,
         test_name_env_result: &PyResult<()>,
         attempt_env_result: PyResult<()>,
         prepared: PreparedTestAttempt,
@@ -64,7 +63,6 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let body = match setup_result {
             Ok(()) => self.execute_test_body(
                 settings,
-                function,
                 test_name_env_result,
                 attempt_env_result.and(benchmark_setup.unwrap_or(Ok(()))),
                 &function_arguments,
@@ -183,7 +181,6 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
     fn execute_test_body(
         &self,
         settings: &VariantSettings,
-        function: &Py<PyAny>,
         test_name_env_result: &PyResult<()>,
         attempt_env_result: PyResult<()>,
         function_arguments: &crate::runner::FixtureArguments,
@@ -202,28 +199,30 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             if let Err(error) = &settings.execution.async_patch_result {
                 return Err(error.clone_ref(self.py));
             }
-            if function_arguments.is_empty() {
-                Ok(None)
+            let function = self.input.test.callable_for_attempt(self.py)?;
+            let kwargs = if function_arguments.is_empty() {
+                None
             } else {
-                function_arguments.to_kwargs(self.py).map(Some)
-            }
+                Some(function_arguments.to_kwargs(self.py)?)
+            };
+            Ok((function, kwargs))
         });
         let eligible_for_expect_fail = prepared_call.is_ok();
         let (test_result, call_duration) = match prepared_call {
-            Ok(keyword_arguments) => {
+            Ok((function, keyword_arguments)) => {
                 let call_start = Instant::now();
                 let result = if let Some(seconds) = settings.execution.timeout_seconds {
                     if settings.execution.is_async {
                         run_async_test_with_timeout(
                             self.py,
-                            function,
+                            &function,
                             keyword_arguments.as_ref(),
                             seconds,
                         )
                     } else {
                         self.run_sync_with_deadline(
                             settings,
-                            function,
+                            &function,
                             keyword_arguments.as_ref(),
                             seconds,
                             timeout_attempt,

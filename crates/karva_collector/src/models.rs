@@ -31,6 +31,21 @@ pub struct CollectedDoctest {
     pub range: TextRange,
 }
 
+/// Sparse metadata for class methods and explicitly selected parameter cases.
+/// Ordinary modules need neither table.
+#[derive(Debug, Clone, Default)]
+pub struct Selectors {
+    methods: BTreeMap<usize, String>,
+    cases: BTreeMap<usize, Vec<usize>>,
+}
+
+impl Selectors {
+    /// Class-qualified name, when the definition is a method.
+    pub fn get(&self, index: usize) -> Option<&String> {
+        self.methods.get(&index)
+    }
+}
+
 /// A collected module containing raw AST definitions and doctest metadata.
 /// This is populated during the parallel collection phase.
 #[derive(Debug, Clone)]
@@ -55,6 +70,9 @@ pub struct CollectedModule {
 
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
+
+    /// Qualified class selectors aligned with `test_function_defs`.
+    pub test_function_selectors: Option<Box<Selectors>>,
 
     /// Statically known case counts keyed by each definition's start offset.
     parametrize_case_counts: BTreeMap<TextSize, usize>,
@@ -89,6 +107,7 @@ impl CollectedModule {
             uses_benchmark: crate::uses_benchmark(module_body),
             module_body: Box::default(),
             test_function_defs: Vec::new(),
+            test_function_selectors: None,
             parametrize_case_counts: BTreeMap::new(),
             static_results: None,
             doctests: Vec::new(),
@@ -107,6 +126,47 @@ impl CollectedModule {
                 .get(&function.range.start())
                 .copied()
         }
+    }
+
+    /// Apply case selections by qualified name after collecting all selectors
+    /// for this file together. A whole class takes precedence over a method case.
+    pub fn select_cases(&mut self, selectors: &HashMap<String, Option<Vec<usize>>>) {
+        for (index, function) in self.test_function_defs.iter().enumerate() {
+            let name = self.test_selector(index, function);
+            if name
+                .split_once("::")
+                .is_some_and(|(class, _)| selectors.contains_key(class))
+            {
+                continue;
+            }
+            if let Some(Some(cases)) = selectors.get(&name) {
+                let mut cases = cases.clone();
+                cases.sort_unstable();
+                cases.dedup();
+                self.test_function_selectors
+                    .get_or_insert_with(Default::default)
+                    .cases
+                    .insert(index, cases);
+            }
+        }
+    }
+
+    /// Explicit indices for this scheduling unit. A bare selector runs every case.
+    pub fn selected_cases(&self, index: usize) -> Option<&[usize]> {
+        self.test_function_selectors
+            .as_ref()?
+            .cases
+            .get(&index)
+            .map(Vec::as_slice)
+    }
+
+    /// Returns the CLI selector for a collected definition.
+    pub fn test_selector(&self, index: usize, function: &StmtFunctionDef) -> String {
+        self.test_function_selectors
+            .as_ref()
+            .and_then(|names| names.get(index))
+            .cloned()
+            .unwrap_or_else(|| function.name.to_string())
     }
 
     /// Whether every test here reports one unnamed result per scheduled case,
@@ -148,6 +208,13 @@ impl CollectedModule {
                 .insert(function_def.range.start(), case_count);
         }
         self.test_function_defs.push(function_def);
+    }
+
+    pub(super) fn set_test_function_selector(&mut self, index: usize, selector: String) {
+        self.test_function_selectors
+            .get_or_insert_with(Default::default)
+            .methods
+            .insert(index, selector);
     }
 
     pub(super) fn add_doctest(&mut self, doctest: CollectedDoctest) {
@@ -357,17 +424,49 @@ impl CollectedModule {
                     results
                 },
             );
-            for function in module.test_function_defs {
-                if !self
-                    .test_function_defs
-                    .iter()
-                    .any(|existing| existing.range == function.range)
-                {
+            let selectors = module.test_function_selectors;
+            for (source_index, function) in module.test_function_defs.into_iter().enumerate() {
+                let selector = selectors.as_ref().and_then(|names| names.get(source_index));
+                let present = self.test_function_defs.iter().enumerate().position(
+                    |(existing_index, existing)| {
+                        existing.range == function.range
+                            && self
+                                .test_function_selectors
+                                .as_ref()
+                                .and_then(|names| names.get(existing_index))
+                                == selector
+                    },
+                );
+                let incoming = selectors.as_ref().and_then(|s| s.cases.get(&source_index));
+                if let Some(index) = present {
+                    if let Some(selectors) = self.test_function_selectors.as_mut() {
+                        let cases = &mut selectors.cases;
+                        if let Some(incoming) = incoming {
+                            if let Some(selected) = cases.get_mut(&index) {
+                                selected.extend(incoming);
+                                selected.sort_unstable();
+                                selected.dedup();
+                            }
+                        } else {
+                            cases.remove(&index);
+                        }
+                    }
+                } else {
+                    if let Some(indices) = incoming {
+                        self.test_function_selectors
+                            .get_or_insert_with(Default::default)
+                            .cases
+                            .insert(self.test_function_defs.len(), indices.clone());
+                    }
                     let count = module
                         .parametrize_case_counts
                         .get(&function.range.start())
                         .copied();
                     self.add_test_function_def(function, count);
+                    if let Some(selector) = selector {
+                        let index = self.test_function_defs.len() - 1;
+                        self.set_test_function_selector(index, selector.clone());
+                    }
                 }
             }
             for doctest in module.doctests {

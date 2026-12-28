@@ -73,8 +73,8 @@ fn collect_with_benchmark_policy(
         let module_name: Arc<str> = module.path.module_name().into();
         let module_path = module.path.path();
         let predictable = module.has_predictable_results();
-        for test_fn_def in &module.test_function_defs {
-            let function_name = test_fn_def.name.as_str();
+        for (index, test_fn_def) in module.test_function_defs.iter().enumerate() {
+            let function_name = module.test_selector(index, test_fn_def);
             let qualified_function: Arc<str> = format!("{module_name}::{function_name}").into();
             let identity = Arc::new(TestIdentity {
                 benchmark,
@@ -90,7 +90,17 @@ fn collect_with_benchmark_policy(
             });
             let case_count = module.count_parametrize_cases(test_fn_def);
 
-            if let Some(case_count) = case_count
+            if let Some(selected) = module.selected_cases(index) {
+                for &idx in selected {
+                    let qualified_name = format!("{}[{idx}]", identity.function_root);
+                    test_infos.push(TestInfo {
+                        identity: Arc::clone(&identity),
+                        duration: previous_durations.get(qualified_name.as_str()).copied(),
+                        qualified_name,
+                        case_index: Some(idx),
+                    });
+                }
+            } else if let Some(case_count) = case_count
                 && case_count > 0
             {
                 let fallback_duration = u32::try_from(case_count).ok().and_then(|case_count| {

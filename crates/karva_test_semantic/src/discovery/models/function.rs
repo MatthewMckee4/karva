@@ -11,6 +11,21 @@ use crate::discovery::DiscoveredModule;
 use crate::discovery::models::definition::TestDefinition;
 use crate::extensions::tags::Tags;
 
+/// Describes how to bind a method again for each test attempt.
+#[derive(Debug)]
+pub(in crate::discovery) struct Method {
+    pub(in crate::discovery) class: Py<PyAny>,
+    pub(in crate::discovery) name: String,
+    pub(in crate::discovery) has_receiver: bool,
+}
+
+/// A source selector and its runtime binding, resolved together at import.
+pub(in crate::discovery) struct Binding {
+    pub(in crate::discovery) selector: String,
+    pub(in crate::discovery) function: Py<PyAny>,
+    pub(in crate::discovery) method: Option<Method>,
+}
+
 /// Represents a single executable test discovered from Python source code.
 ///
 /// Contains all the information needed to execute a test, including the
@@ -23,6 +38,8 @@ pub struct DiscoveredTestFunction {
     /// Reference to the actual Python callable object.
     pub(crate) py_function: Py<PyAny>,
 
+    method: Option<Method>,
+
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
@@ -33,23 +50,33 @@ pub struct DiscoveredTestFunction {
 }
 
 impl DiscoveredTestFunction {
-    pub(crate) fn new_function(
+    pub(in crate::discovery) fn new_function(
         py: Python<'_>,
         module: &DiscoveredModule,
         py_module: &Bound<'_, PyModule>,
         module_tags: &Tags,
         stmt_function_def: Rc<StmtFunctionDef>,
-        py_function: Py<PyAny>,
+        binding: Binding,
         case_filter: Option<Vec<usize>>,
     ) -> PyResult<Self> {
-        let name = QualifiedFunctionName::new(
-            stmt_function_def.name.to_string(),
-            module.module_path().clone(),
-        );
+        let Binding {
+            selector,
+            function: py_function,
+            method,
+        } = binding;
+        let name = QualifiedFunctionName::new(selector, module.module_path().clone());
 
         let mut tags = Tags::from_py_any(py, &py_function, Some(&stmt_function_def))?;
         tags.inherit(module_tags);
         if let Ok(marks) = py_module.getattr("pytestmark") {
+            tags.inherit(
+                &Tags::from_pytest_marks(py, &marks.unbind(), Some(&py_module.dict()))?
+                    .unwrap_or_default(),
+            );
+        }
+        if let Some(owner) = &method
+            && let Ok(marks) = owner.class.bind(py).getattr("pytestmark")
+        {
             tags.inherit(
                 &Tags::from_pytest_marks(py, &marks.unbind(), Some(&py_module.dict()))?
                     .unwrap_or_default(),
@@ -63,6 +90,7 @@ impl DiscoveredTestFunction {
                 module.source_file(),
             )),
             py_function,
+            method,
             tags,
             case_filter,
         })
@@ -89,6 +117,7 @@ impl DiscoveredTestFunction {
         Ok(Self {
             definition: Rc::new(TestDefinition::doctest(name, range, module.source_file())),
             py_function,
+            method: None,
             tags,
             case_filter: None,
         })
@@ -123,7 +152,35 @@ impl DiscoveredTestFunction {
     }
 
     pub(crate) fn required_fixtures(&self) -> Vec<&str> {
-        self.definition.required_fixtures()
+        let mut fixtures = self.definition.required_fixtures();
+        if self
+            .method
+            .as_ref()
+            .is_some_and(|method| method.has_receiver)
+            && let Some(params) = self.parameters()
+            && params.posonlyargs.is_empty()
+            && let Some(first) = params.args.first()
+        {
+            fixtures.retain(|name| *name != first.name().as_str());
+        }
+        fixtures
+    }
+
+    pub(crate) fn callable_for_attempt(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let Some(method) = &self.method else {
+            return Ok(self.py_function.clone_ref(py));
+        };
+        let instance = method.class.call0(py)?;
+        let callable = instance.getattr(py, method.name.as_str())?;
+        // Native Karva decorators can wrap a method in a non-descriptor callable.
+        if method.has_receiver && callable.getattr(py, "__self__").is_err() {
+            let functools = py.import("functools")?;
+            return Ok(functools
+                .getattr("partial")?
+                .call1((callable, instance))?
+                .unbind());
+        }
+        Ok(callable)
     }
 
     pub(crate) fn source_file(&self) -> &SourceFile {

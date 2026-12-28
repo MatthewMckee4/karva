@@ -1,6 +1,6 @@
 //! Fast, syntax-only collection of Python test and fixture definitions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
@@ -124,7 +124,6 @@ pub fn collect_file_for_scheduling(
     cwd: &Utf8Path,
     settings: &CollectionSettings,
     function_names: &[String],
-    on_test_class: impl Fn(&str),
 ) -> Result<Option<CollectedModule>, CollectionError> {
     if ModulePath::new(path, cwd).is_none() {
         return Ok(None);
@@ -141,7 +140,6 @@ pub fn collect_file_for_scheduling(
         &source_text,
         settings,
         function_names,
-        on_test_class,
     ))
 }
 
@@ -151,7 +149,6 @@ fn collect_source_for_scheduling(
     source_text: &str,
     settings: &CollectionSettings,
     function_names: &[String],
-    on_test_class: impl Fn(&str),
 ) -> Option<CollectedModule> {
     let module_path = ModulePath::new(path, cwd)?;
     let module_type: ModuleType = path.into();
@@ -176,22 +173,29 @@ fn collect_source_for_scheduling(
 
     let mut bindings = DecoratorBindings::default();
     let mut static_results = StaticResults::default();
-    for statement in module_body {
-        if let Stmt::ClassDef(class) = &statement
-            && function_names.is_empty()
-            && module_type == ModuleType::Test
-            && is_test_class(class, settings.test_function_prefix)
-        {
-            on_test_class(class.name.as_str());
+    let classes = module_classes(&module_body);
+    for statement in &module_body {
+        if let Stmt::ClassDef(class) = statement {
+            collect_class_methods(
+                &mut collected_module,
+                class,
+                &classes,
+                settings,
+                &function_names,
+                &bindings,
+                true,
+            );
         }
-        static_results.observe(&statement);
-        let expansion = match &statement {
+        static_results.observe(statement);
+        let expansion = match statement {
             Stmt::FunctionDef(function) => StaticExpansion::new(function, bindings.latest()),
             _ => StaticExpansion::Unknown,
         };
-
-        let selection = select_function(&statement, settings, &function_names, &mut bindings);
-        if let (Some(selection), Stmt::FunctionDef(mut function)) = (selection, statement) {
+        if let Some(selection) =
+            select_function(statement, settings, &function_names, &mut bindings)
+            && let Stmt::FunctionDef(function) = statement
+        {
+            let mut function = function.clone();
             if let CollectedFunction::Test(case_count) = selection {
                 static_results.add_test(&function, case_count, expansion);
                 function.body = Vec::new();
@@ -199,32 +203,12 @@ fn collect_source_for_scheduling(
             selection.add_to(&mut collected_module, function);
         }
     }
-    collected_module.set_static_results(static_results);
+    // Class decorators and inherited methods can change the results after import.
+    if collected_module.test_function_selectors.is_none() {
+        collected_module.set_static_results(static_results);
+    }
 
     Some(collected_module)
-}
-
-/// Recognize directly declared tests without importing the class or its bases.
-fn is_test_class(class: &StmtClassDef, prefix: &str) -> bool {
-    if !class.name.starts_with("Test") {
-        return false;
-    }
-    let mut has_test = false;
-    for member in &class.body {
-        match member {
-            Stmt::FunctionDef(method) => has_test |= method.name.starts_with(prefix),
-            Stmt::Assign(assign)
-                if matches!(assign.value.as_ref(), Expr::BooleanLiteral(value) if !value.value)
-                    && assign.targets.iter().any(
-                        |target| matches!(target, Expr::Name(name) if name.id == "__test__"),
-                    ) =>
-            {
-                return false;
-            }
-            _ => {}
-        }
-    }
-    has_test
 }
 
 /// Collects tests and fixtures from supplied Python source.
@@ -289,7 +273,19 @@ fn collect_source_with_module_path(
     }
 
     let mut bindings = DecoratorBindings::default();
+    let classes = module_classes(&module_body);
     for statement in &module_body {
+        if let Stmt::ClassDef(class) = statement {
+            collect_class_methods(
+                &mut collected_module,
+                class,
+                &classes,
+                settings,
+                &function_names,
+                &bindings,
+                false,
+            );
+        }
         if let (Some(selection), Stmt::FunctionDef(function)) = (
             select_function(statement, settings, &function_names, &mut bindings),
             statement,
@@ -301,16 +297,123 @@ fn collect_source_with_module_path(
     Some(collected_module)
 }
 
+fn module_classes(module_body: &[Stmt]) -> HashMap<&str, &StmtClassDef> {
+    module_body
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::ClassDef(class) => Some((class.name.as_str(), class)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Collect test methods from a pytest-style `Test*` class, including methods inherited from
+/// classes declared in the same module. The child declaration wins when it overrides a method.
+fn collect_class_methods(
+    module: &mut CollectedModule,
+    class: &StmtClassDef,
+    classes: &HashMap<&str, &StmtClassDef>,
+    settings: &CollectionSettings,
+    function_names: &HashSet<&str>,
+    bindings: &DecoratorBindings,
+    scheduling_only: bool,
+) {
+    if !class.name.starts_with("Test")
+        || class.body.iter().any(|statement| {
+            matches!(statement, Stmt::Assign(assign)
+                if assign.targets.iter().any(|target| matches!(target, Expr::Name(name) if name.id == "__test__"))
+                    && matches!(assign.value.as_ref(), Expr::BooleanLiteral(value) if !value.value))
+        })
+    {
+        return;
+    }
+    // Class marks can expand the method's case count after import. Scheduling only
+    // the method decorator's indices would silently omit the extra combinations.
+    let dynamic = !class.decorator_list.is_empty()
+        || !class.bases().is_empty()
+        || class
+            .body
+            .iter()
+            .any(|statement| matches!(statement, Stmt::Assign(_) | Stmt::AnnAssign(_)));
+    let mut methods = Vec::new();
+    collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
+    for function in methods {
+        let selector = format!("{}::{}", class.name, function.name);
+        if !function.name.starts_with(settings.test_function_prefix)
+            || (!function_names.is_empty()
+                && !function_names.contains(class.name.as_str())
+                && !function_names.contains(selector.as_str()))
+        {
+            continue;
+        }
+        if is_fixture_function_with_bindings(function, bindings.latest()) {
+            continue;
+        }
+        let selection = CollectedFunction::Test(if dynamic {
+            None
+        } else {
+            count_parametrize_cases_with_bindings(function, bindings.latest())
+        });
+        let mut function = function.clone();
+        if scheduling_only {
+            function.body = Vec::new();
+        }
+        if let Some(index) = selection.add_to(module, function) {
+            module.set_test_function_selector(index, selector);
+        }
+    }
+}
+
+fn collect_class_methods_in_mro<'a>(
+    class: &'a StmtClassDef,
+    classes: &HashMap<&str, &'a StmtClassDef>,
+    visiting: &mut Vec<&'a str>,
+    methods: &mut Vec<&'a StmtFunctionDef>,
+) {
+    if visiting.contains(&class.name.as_str()) {
+        return;
+    }
+    visiting.push(class.name.as_str());
+
+    for base in class.bases() {
+        let base_name = match base {
+            Expr::Name(name) => Some(name.id.as_str()),
+            _ => None,
+        };
+        if let Some(base_name) = base_name
+            && let Some(base_class) = classes.get(base_name)
+        {
+            collect_class_methods_in_mro(base_class, classes, visiting, methods);
+        }
+    }
+
+    for statement in &class.body {
+        let Stmt::FunctionDef(function) = statement else {
+            continue;
+        };
+        methods.retain(|method| method.name.as_str() != function.name.as_str());
+        methods.push(function);
+    }
+
+    visiting.pop();
+}
+
 enum CollectedFunction {
     Fixture,
     Test(Option<usize>),
 }
 
 impl CollectedFunction {
-    fn add_to(self, module: &mut CollectedModule, function: StmtFunctionDef) {
+    fn add_to(self, module: &mut CollectedModule, function: StmtFunctionDef) -> Option<usize> {
         match self {
-            Self::Fixture => module.add_fixture_function_def(function),
-            Self::Test(count) => module.add_test_function_def(function, count),
+            Self::Fixture => {
+                module.add_fixture_function_def(function);
+                None
+            }
+            Self::Test(count) => {
+                module.add_test_function_def(function, count);
+                Some(module.test_function_defs.len() - 1)
+            }
         }
     }
 }
@@ -563,7 +666,7 @@ mod tests {
         let module = collect_file(&path, &root, &settings(), &names)
             .expect("collect file")
             .expect("module should collect");
-        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &names, |_| {})
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &names)
             .expect("collect scheduling metadata")
             .expect("module should collect");
 
@@ -606,7 +709,7 @@ async def test_metadata(a: int, b: int) -> None:
         let full = collect_file(&path, &root, &settings, &[])
             .expect("collect full source")
             .expect("module should collect");
-        let scheduled = collect_file_for_scheduling(&path, &root, &settings, &[], |_| {})
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings, &[])
             .expect("collect scheduling metadata")
             .expect("module should collect");
         let full_test = &full.test_function_defs[0];
@@ -655,6 +758,11 @@ async def test_metadata(a: int, b: int) -> None:
         false,
         false
     )]
+    #[case::class_marks(
+        "@pytest.mark.parametrize('x', [1, 2])\nclass TestGroup:\n    def test_a(self, x): pass",
+        false,
+        false
+    )]
     #[case::unknown_decorator("@decorate\ndef test_a(): pass", false, false)]
     #[case::module_tags("pytestmark = marks\ndef test_a(): pass", false, false)]
     #[case::generator("def test_a(): yield", false, true)]
@@ -696,7 +804,7 @@ async def test_metadata(a: int, b: int) -> None:
             ..settings()
         };
 
-        let module = collect_file_for_scheduling(&path, &root, &settings, &[], |_| {})
+        let module = collect_file_for_scheduling(&path, &root, &settings, &[])
             .expect("collect file")
             .expect("module should collect");
 
