@@ -218,6 +218,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 function_arguments: crate::runner::FixtureArguments::default(),
                 setup_result: Ok(()),
                 skipped_setup: None,
+                function_finalizers: None,
                 request_guards: Vec::new(),
             }
         };

@@ -14,8 +14,10 @@ Use fixtures for setup and cleanup.
 
 Karva does not support pytest plugins or hooks. Common plugin features may
 be built into Karva directly. The [request fixture](fixtures/fixtures.md#the-request-fixture)
-supports fixture identity, scope, active fixture names, parametrization through
-`request.param`, and runtime lookup through `request.getfixturevalue(name)`.
-Pytest's finalizer and marker APIs, `node`, `config`, and `session` remain
-unsupported. Use explicit fixture dependencies, generator fixtures, and
-parametrization for those cases.
+supports fixture identity, scope, active fixture names, parametrization
+through `request.param`, runtime lookup through
+`request.getfixturevalue(name)`, and cleanup callbacks through
+`request.addfinalizer`.
+Pytest's marker APIs, `node`, `config`, and `session` remain unsupported. Use
+explicit fixture dependencies, generator fixtures, and parametrization for
+those cases.

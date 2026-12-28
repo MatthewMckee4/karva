@@ -6,7 +6,7 @@ use crate::common::TestContext;
 fn pytest_check_reads_source_without_importing_or_rewriting_it() {
     let context = TestContext::with_file(
         "test_safe.py",
-        "raise RuntimeError('must not import')\n\ndef test_ok(): pass\n",
+        "raise RuntimeError('must not import')\n\nclass TestGroup:\n    def test_ok(self, request): assert request.scope\n",
     );
     let original = context.read_file("test_safe.py");
     assert_cmd_snapshot!(context.karva_command_in(context.root()).args(["check", "--pytest"]), @"
@@ -29,10 +29,10 @@ import pytest as pt
 
 @pt.fixture(params=[1])
 def dep(request):
-    return request.param
+    return request.config
 
 class TestGroup:
-    @pt.mark.parametrize("x", [2], indirect=flag)
+    @pt.mark.parametrize("x", [2], indirect=True)
     def test_one(self, x): pass
 "#,
     );
@@ -40,13 +40,9 @@ class TestGroup:
     success: false
     exit_code: 1
     ----- stdout -----
-    test_mixed.py:9: warning[pytest-indirect-parametrize]: Karva cannot determine whether this indirect argument enables fixture parameters.
-      help: Use direct parameters or run this suite with pytest.
-    test_mixed.py:6: warning[pytest-request-attribute]: `request.param` requires pytest's unsupported request API.
+    test_mixed.py:6: warning[pytest-request-attribute]: Karva does not support `request.config`.
       help: Use an explicit Karva fixture or run this suite with pytest.
-    test_mixed.py:9: warning[pytest-test-class]: Karva does not yet collect `test_one` inside test class `TestGroup`.
-      help: Move this method to a module-level function or run it with pytest.
-    3 pytest compatibility finding(s)
+    1 pytest compatibility finding(s)
 
     ----- stderr -----
     ");

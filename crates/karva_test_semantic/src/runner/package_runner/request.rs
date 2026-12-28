@@ -18,11 +18,15 @@ use std::sync::Arc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    pub(super) function_finalizers: FinalizerCallbacks,
     runtime: Weak<FixtureRuntime>,
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
     module_owner: Option<Utf8PathBuf>,
     direct: HashMap<String, Arc<Py<PyAny>>>,
 }
+
+/// Callbacks registered through the function-level `request` object.
+pub(super) type FinalizerCallbacks = Rc<RefCell<Vec<Py<PyAny>>>>;
 
 impl RequestContext {
     pub(super) fn new(
@@ -69,6 +73,7 @@ impl RequestContext {
         Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
+            function_finalizers: Rc::new(RefCell::new(Vec::new())),
             runtime: Rc::downgrade(runtime),
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
@@ -125,8 +130,10 @@ impl RequestContext {
         owner: Option<FixtureIdentity>,
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
-    ) -> PyResult<(Py<PyAny>, Rc<RequestGuard>)> {
+        callbacks: Option<FinalizerCallbacks>,
+    ) -> PyResult<(Py<PyAny>, Rc<RequestGuard>, FinalizerCallbacks)> {
         let guard = Rc::new(RequestGuard::default());
+        let finalizers = callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new())));
         let state = Py::new(
             py,
             FixtureRequestState {
@@ -134,6 +141,7 @@ impl RequestContext {
                 owner,
                 scope,
                 guard: Rc::downgrade(&guard),
+                finalizers: Rc::clone(&finalizers),
             },
         )?;
         let request = request_module(py)?
@@ -142,7 +150,7 @@ impl RequestContext {
         if let Some(param) = param {
             request.setattr("param", param)?;
         }
-        Ok((request.unbind(), guard))
+        Ok((request.unbind(), guard, finalizers))
     }
 
     pub(super) fn fixture_scope(&self, fixture: &NormalizedFixture) -> FixtureScope {
@@ -185,6 +193,7 @@ pub struct FixtureRequestState {
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
     guard: Weak<RequestGuard>,
+    finalizers: FinalizerCallbacks,
 }
 
 #[pymethods]
@@ -219,6 +228,10 @@ impl FixtureRequestState {
             self.scope,
             &guard,
         )
+    }
+
+    fn add_finalizer(&self, finalizer: Py<PyAny>) {
+        self.finalizers.borrow_mut().push(finalizer);
     }
 }
 

@@ -462,3 +462,58 @@ fn escaped_request_is_invalid_after_fixture_setup_fails() {
     "#
     );
 }
+
+#[rstest]
+fn request_finalizers_and_dynamic_lookup_preserve_teardown_order(
+    #[values("karva", "pytest")] framework: &str,
+) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            events = []
+
+            @{framework}.fixture
+            def leaf():
+                events.append("leaf setup")
+                yield "leaf"
+                events.append("leaf teardown")
+
+            @{framework}.fixture
+            def owner(request):
+                events.append("owner setup")
+                value = request.getfixturevalue("leaf")
+                request.addfinalizer(lambda: events.append("owner callback"))
+                yield value
+                events.append("owner teardown")
+
+            def test_owner(owner):
+                assert events == ["owner setup", "leaf setup"]
+
+            def test_teardown_order():
+                assert events == [
+                    "owner setup",
+                    "leaf setup",
+                    "owner teardown",
+                    "owner callback",
+                    "leaf teardown",
+                ]
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_owner(owner='leaf')
+            PASS [TIME] test::test_teardown_order
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    }
+}
