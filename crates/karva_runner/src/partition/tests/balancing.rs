@@ -671,3 +671,54 @@ fn many_trivial_tests_weigh_as_much_as_one_slow_test() {
     counts.sort_unstable();
     assert_eq!(counts, [1, 400]);
 }
+
+/// Without a recorded duration, a failure ended before it ran, so it must not
+/// take the place of real work. Tests with no result may still be slow.
+#[rstest]
+#[case::failed_last_time(true, [1, 21])]
+#[case::never_run(false, [11, 11])]
+fn untimed_failures_do_not_count_as_average_tests(
+    #[case] failed_last_time: bool,
+    #[case] expected: [usize; 2],
+) {
+    let untimed = (0..20)
+        .map(|index| format!("def test_{index}(missing): pass"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (_directory, _paths, package) = collected_package_with_files([
+        ("test_timed.py", "def test_a(): pass\ndef test_b(): pass\n"),
+        ("test_untimed.py", &untimed),
+    ]);
+    let durations = ["test_timed::test_a", "test_timed::test_b"]
+        .map(|name| {
+            (
+                TestCacheKey::function_name(name),
+                Duration::from_millis(100),
+            )
+        })
+        .into_iter()
+        .collect::<TestDurations>();
+    let last_failed = (0..20)
+        .filter(|_| failed_last_time)
+        .map(|index| TestCacheKey::function_name(&format!("test_untimed::test_{index}")))
+        .collect::<HashSet<_>>();
+
+    let (partitions, _) = partition_collected_tests(
+        &package,
+        2,
+        &durations,
+        &last_failed,
+        LastFailedSelection::All,
+        FailurePriority::Normal,
+        None,
+        TestOrdering::Stable,
+        false,
+    );
+
+    let mut counts = partitions
+        .iter()
+        .map(Partition::test_count)
+        .collect::<Vec<_>>();
+    counts.sort_unstable();
+    assert_eq!(counts, expected);
+}

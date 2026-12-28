@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use insta_cmd::assert_cmd_snapshot;
@@ -200,4 +201,88 @@ fn clean_with_no_cache_dir() {
 
     ----- stderr -----
     ");
+}
+
+/// Tests missing a fixture take no time, so a cached run must not leave both slow
+/// tests to one worker to make room for them.
+#[test]
+fn instant_failures_do_not_crowd_out_slow_tests() {
+    let context = TestContext::with_files([
+        (
+            "test_a.py",
+            r#"
+import os
+import time
+
+
+def record_worker():
+    time.sleep(0.2)
+    with open("workers.log", "a") as log:
+        log.write(f"{os.getpid()}\n")
+
+
+def test_first():
+    record_worker()
+
+
+def test_second():
+    record_worker()
+"#,
+        ),
+        (
+            "test_b.py",
+            r"
+import karva
+
+
+@karva.tags.parametrize('case', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+def test_missing_fixture(case, missing):
+    pass
+",
+        ),
+    ]);
+    let args = [
+        "--num-workers=2",
+        "--status-level=none",
+        "--output-format=concise",
+    ];
+
+    assert_cmd_snapshot!(context.command().args(args), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_b::test_missing_fixture:
+    test_b::test_missing_fixture:
+
+    test_b.py:6:5: error[missing-fixtures] Test `test_missing_fixture` has missing fixtures: `missing`
+
+    ────────────
+         Summary [TIME] 4 tests run: 2 passed, 2 errors, 0 skipped
+
+    ----- stderr -----
+    ");
+    context.write_file("workers.log", "");
+    assert_cmd_snapshot!(context.command().args(args), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_b::test_missing_fixture:
+
+    test_b.py:6:5: error[missing-fixtures] Test `test_missing_fixture` has missing fixtures: `missing`
+
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let log = context.read_file("workers.log");
+    let workers = log.lines().collect::<HashSet<_>>();
+    assert_eq!(workers.len(), 2);
 }
