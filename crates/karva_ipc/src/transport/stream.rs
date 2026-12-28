@@ -102,7 +102,26 @@ impl ControllerStream {
         }
     }
 
-    /// Interrupts a reader or closes a worker connection.
+    /// Stops a blocked write now, and a blocked read now or at its read timeout.
+    ///
+    /// The caller must have set a read timeout. On macOS, shutting down the
+    /// reading side clears that timeout, and a read that starts waiting at the
+    /// same moment can miss the wakeup and then block forever. Only the writing
+    /// side is shut down there, so the timeout still ends the read.
+    pub fn interrupt(&self) -> io::Result<()> {
+        let direction = if cfg!(target_os = "macos") {
+            Shutdown::Write
+        } else {
+            Shutdown::Both
+        };
+        match self {
+            Self::Tcp(stream) => stream.shutdown(direction),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.shutdown(direction),
+        }
+    }
+
+    /// Closes both directions of a connection.
     pub fn shutdown(&self) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
