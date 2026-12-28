@@ -113,6 +113,12 @@ pub enum FixtureContext {
 /// and normalized the same way as user-defined ones.
 #[derive(Debug)]
 pub struct NormalizedFixture {
+    /// Run setup and teardown on the selected AnyIO runner.
+    pub(crate) anyio: bool,
+
+    /// The backend is a scheduling dependency only, absent from the signature.
+    pub(crate) inject_backend: bool,
+
     /// Qualified identity and immutable source definition.
     pub(crate) identity: FixtureIdentity,
 
@@ -207,6 +213,31 @@ impl NormalizedFixture {
         instance: Option<&Py<PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let positional = instance.map(|instance| (instance.clone_ref(py),));
+        if self.anyio {
+            let kwargs = PyDict::new(py);
+            for (name, value) in fixture_arguments {
+                if !self.inject_backend || *name != "anyio_backend" {
+                    kwargs.set_item(*name, value)?;
+                }
+            }
+            let backend = fixture_arguments
+                .iter()
+                .find(|(name, _)| *name == "anyio_backend")
+                .ok_or_else(|| {
+                    pyo3::exceptions::PyRuntimeError::new_err("Missing anyio_backend")
+                })?;
+            return Ok(py
+                .import("karva._anyio")?
+                .getattr("run_fixture")?
+                .call1((
+                    &backend.1,
+                    &self.py_function,
+                    instance,
+                    kwargs,
+                    self.is_generator,
+                ))?
+                .unbind());
+        }
         let result = if fixture_arguments.is_empty() {
             positional.map_or_else(
                 || self.py_function.call0(py),

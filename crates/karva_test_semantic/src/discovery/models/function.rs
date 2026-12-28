@@ -114,6 +114,20 @@ impl DiscoveredTestFunction {
                     .unwrap_or_default(),
             );
         }
+        if stmt_function_def.is_async {
+            tags.enable_anyio(
+                py,
+                stmt_function_def
+                    .parameters
+                    .iter_non_variadic_params()
+                    .any(|param| {
+                        matches!(
+                            param.name().as_str(),
+                            "anyio_backend" | "anyio_backend_name" | "anyio_backend_options"
+                        )
+                    }),
+            );
+        }
         let source_file = source_file.unwrap_or_else(|| module.source_file());
         let runtime_parameters =
             if tags.has_parametrize() && !stmt_function_def.decorator_list.is_empty() {

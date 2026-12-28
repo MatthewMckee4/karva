@@ -4,7 +4,7 @@ use std::sync::Arc;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyFloat, PyInt, PyString};
 use ruff_python_ast::{Expr, StmtFunctionDef};
 use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{Ranged, TextRange};
@@ -442,8 +442,16 @@ impl ParametrizationArgs {
     fn extend(&mut self, other: Self) {
         self.values.extend(other.values);
         self.parameter_indices.extend(other.parameter_indices);
+        // Keep the worker's mixed-radix indices intact while displaying the
+        // backend first, as pytest does for its module-scoped fixture.
+        let backend = other.indirect.contains_key("anyio_backend");
         self.indirect.extend(other.indirect);
         self.tags.extend(&other.tags);
+        if backend && !self.id.is_empty() {
+            self.id = format!("{}-{}", other.id, self.id);
+            self.has_explicit_id = true;
+            return;
+        }
         if !self.id.is_empty() && !other.id.is_empty() {
             self.id.push('-');
         }
@@ -895,6 +903,9 @@ pub fn fixture_parameters(
         }]));
     }
     let mut tag = ParametrizeTag::new(names.clone(), cases);
+    if name == "anyio_backend" {
+        tag.use_pytest_ids(values.py());
+    }
     tag.indirect = names.into_iter().collect();
     Ok(Some(tag.each_arg_value()))
 }
@@ -993,6 +1004,32 @@ fn extract_parametrize_args<'py>(
 }
 
 impl ParametrizeTag {
+    /// Combined backend IDs use bare scalar values and positional fallbacks
+    /// for opaque values. An explicit pytest ID always takes precedence.
+    pub(super) fn use_pytest_ids(&mut self, py: Python<'_>) {
+        for (index, case) in self.parametrizations.iter_mut().enumerate() {
+            case.id.get_or_insert_with(|| {
+                self.names
+                    .iter()
+                    .zip(&case.values)
+                    .map(|(name, value)| {
+                        let value = value.bind(py);
+                        if value.is_none()
+                            || value.is_instance_of::<PyString>()
+                            || value.is_instance_of::<PyInt>()
+                            || value.is_instance_of::<PyFloat>()
+                        {
+                            value.to_string()
+                        } else {
+                            format!("{name}{index}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("-")
+            });
+        }
+    }
+
     pub(super) fn names(&self) -> &[String] {
         &self.names
     }

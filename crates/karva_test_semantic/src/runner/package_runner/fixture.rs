@@ -261,6 +261,9 @@ impl PackageRunner<'_, '_> {
                     self.fixtures
                         .run_fixture(py, fixture_plan, id, fixture_inputs)
                         .map(|value| {
+                            if fixture.function_name() == "anyio_backend" {
+                                function_arguments.anyio_backend = Some(value.clone_ref(py));
+                            }
                             if usage == FixtureUsage::Required {
                                 function_arguments
                                     .insert(fixture.function_name().to_string(), value);
@@ -288,6 +291,9 @@ impl PackageRunner<'_, '_> {
         }
 
         for (name, value) in &input.params {
+            if name == "anyio_backend" {
+                function_arguments.anyio_backend = Some(value.clone_ref(py));
+            }
             if input.test.accepts_parameter(name) {
                 function_arguments.insert(name.clone(), value.clone_ref(py));
             }
@@ -734,7 +740,7 @@ impl FixtureRuntime {
         if generator.is_some() || request_callbacks.is_some() {
             *finalizer = Some(Finalizer {
                 generator,
-                is_async: fixture.statement().is_async,
+                is_async: fixture.statement().is_async && !fixture.anyio,
                 definition: Rc::clone(fixture.definition()),
                 callbacks: request_callbacks,
             });
@@ -1044,11 +1050,11 @@ fn get_value_and_generator(
     fixture: &NormalizedFixture,
     fixture_call_result: Py<PyAny>,
 ) -> PyResult<(Py<PyAny>, Option<Py<PyAny>>)> {
-    if fixture.is_generator && fixture.statement().is_async {
+    if fixture.is_generator && fixture.statement().is_async && !fixture.anyio {
         let anext_coroutine = fixture_call_result.bind(py).call_method0("__anext__")?;
         let value = run_coroutine(py, anext_coroutine.unbind())?;
         Ok((value, Some(fixture_call_result)))
-    } else if fixture.is_generator {
+    } else if fixture.is_generator || fixture.anyio {
         let mut iterator = fixture_call_result
             .bind(py)
             .cast::<PyIterator>()

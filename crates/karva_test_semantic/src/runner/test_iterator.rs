@@ -167,8 +167,13 @@ impl PendingTestPlan {
         let parameter_names = tags.take_parameter_names();
 
         let indirect_names = tags.indirect_names().clone();
-        let fixtures =
-            compiler.with_parameters(parameter_names, indirect_names.clone(), |compiler| {
+        let fixtures = compiler.with_parameters(
+            parameter_names,
+            indirect_names.clone(),
+            tags.required_fixtures()
+                .iter()
+                .any(|name| name == "anyio_backend"),
+            |compiler| {
                 let auto_use =
                     compiler.get_normalized_auto_use_fixtures(py, FixtureScope::Function)?;
                 let dependencies = compiler.resolve_test_fixtures(py, test)?;
@@ -180,7 +185,8 @@ impl PendingTestPlan {
                     }
                 }
                 Ok((dependencies, use_dependencies, auto_use))
-            });
+            },
+        );
         let (fixture_dependencies, use_fixture_dependencies, auto_use_fixtures, fixture_error) =
             match fixtures {
                 Ok((dependencies, use_dependencies, auto_use)) => {

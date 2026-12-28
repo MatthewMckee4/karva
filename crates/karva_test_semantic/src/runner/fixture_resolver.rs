@@ -53,6 +53,7 @@ pub(super) struct FixturePlanCompiler<'a> {
 
 #[derive(Default)]
 struct FixtureRequest<'a> {
+    anyio: bool,
     names: FixtureParameterNames,
     fixture_ids: HashMap<(&'a FixtureIdentity, &'a Utf8Path), FixtureId>,
 }
@@ -221,8 +222,10 @@ impl<'a> FixturePlanCompiler<'a> {
         &mut self,
         direct: HashSet<String>,
         indirect: HashSet<String>,
+        anyio: bool,
         resolve: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        self.request.anyio = anyio;
         self.request.names = FixtureParameterNames { direct, indirect };
         let result = resolve(self);
         self.request = FixtureRequest::default();
@@ -340,7 +343,7 @@ impl<'a> FixturePlanCompiler<'a> {
         fixture: &'a DiscoveredFixture,
         path: &mut FixturePath<'a>,
     ) -> FixtureResolutionResult<FixtureId> {
-        let parametrized = !self.request.names.direct.is_empty();
+        let parametrized = self.request.anyio || !self.request.names.direct.is_empty();
         let package_owner = self.package_owner(fixture, path);
         let cache_key = (fixture.identity(), package_owner);
         let cached = if parametrized {
@@ -366,18 +369,28 @@ impl<'a> FixturePlanCompiler<'a> {
                 required_fixtures.retain(|name| *name != receiver);
             }
         }
+        // Model the runtime as a dependency so scoped fixtures are invalidated
+        // on a backend change and scope mismatches fail before setup.
+        let anyio = self.request.anyio
+            && fixture.stmt_function_def().is_async
+            && fixture.name().function_name() != "anyio_backend";
+        let inject_backend = anyio && !required_fixtures.contains(&"anyio_backend");
+        if inject_backend {
+            required_fixtures.push("anyio_backend");
+        }
         let takes_request = required_fixtures.contains(&"request");
         let dependent_fixtures = path.enter(fixture, |path| {
             self.get_dependent_fixtures(py, fixture, &required_fixtures, path)
         })?;
 
-        let uses_parameters = parametrized
-            && dependent_fixtures
-                .iter()
-                .any(|dependency| match dependency {
-                    FixtureDependency::Fixture(id) => self.fixtures[id.index()].uses_parameters,
-                    FixtureDependency::Parameter(_) => true,
-                });
+        let uses_parameters = anyio
+            || parametrized
+                && dependent_fixtures
+                    .iter()
+                    .any(|dependency| match dependency {
+                        FixtureDependency::Fixture(id) => self.fixtures[id.index()].uses_parameters,
+                        FixtureDependency::Parameter(_) => true,
+                    });
         if parametrized
             && !uses_parameters
             && let Some(&id) = self.fixture_ids.get(&cache_key)
@@ -415,6 +428,8 @@ impl<'a> FixturePlanCompiler<'a> {
             uses_parameters,
             scope: fixture.scope(),
             package_owner: package_owner.to_path_buf(),
+            anyio,
+            inject_backend,
             is_generator: fixture.is_generator(),
             is_method: fixture.is_method(),
             method_class: fixture.method_class().map(|class| class.clone_ref(py)),

@@ -9,6 +9,9 @@ use ruff_python_ast::Parameters;
 /// Keyword arguments resolved for a test or fixture call.
 #[derive(Default)]
 pub struct FixtureArguments {
+    /// Runner selection is separate from the callable's keyword arguments.
+    pub(super) anyio_backend: Option<Py<PyAny>>,
+
     /// Python values keyed by test or fixture parameter name.
     inner: HashMap<String, Py<PyAny>>,
 }
@@ -17,6 +20,7 @@ impl FixtureArguments {
     /// Owns borrowed fixture names only when a call needs diagnostics.
     pub(super) fn from_fixture_values(arguments: Vec<(&str, Py<PyAny>)>) -> Self {
         Self {
+            anyio_backend: None,
             inner: arguments
                 .into_iter()
                 .map(|(name, value)| (name.to_string(), value))
@@ -26,6 +30,7 @@ impl FixtureArguments {
 
     pub(super) fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
+            anyio_backend: self.anyio_backend.as_ref().map(|value| value.clone_ref(py)),
             inner: self
                 .inner
                 .iter()
