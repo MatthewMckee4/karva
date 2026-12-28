@@ -1,0 +1,2 @@
+cryptography==51.0.1
+PyJWT==2.15.1
