@@ -1,10 +1,55 @@
 """Python-facing objects for the test and fixture request lifecycle."""
 
+import json
+import os
 from collections.abc import Iterable, Mapping
+from functools import cache
 from types import MappingProxyType
 from typing import Any
 
 from karva._karva import _FixtureRequestState
+from karva._karva import skip as _skip
+
+_MISSING = object()
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate keys")
+    return result
+
+
+@cache
+def _options() -> dict[str, Any]:
+    """Read explicit option values once per worker, without loading pytest."""
+    try:
+        options = json.loads(
+            os.environ.get("KARVA_PYTEST_OPTIONS", "{}"), object_pairs_hook=_unique_keys
+        )
+    except ValueError as exc:
+        raise ValueError(f"Invalid KARVA_PYTEST_OPTIONS: {exc}") from exc
+    if not isinstance(options, dict):
+        raise ValueError("KARVA_PYTEST_OPTIONS must be a JSON object")
+    return options
+
+
+class _Config:
+    __slots__ = ()
+
+    def getoption(self, name: str, default: Any = _MISSING, skip: bool = False) -> Any:
+        """Look up an exact name with pytest's default and skip precedence."""
+        value = _options().get(name, _MISSING)
+        if value is not _MISSING and not (skip and value is None):
+            return value
+        if default is not _MISSING:
+            return default
+        if skip:
+            _skip(f"no {name!r} option found")
+        raise ValueError(f"no option named {name!r}")
+
+
+_CONFIG = _Config()
 
 
 class _Marker:
@@ -68,8 +113,8 @@ class FixtureRequest:
 
     Karva exposes fixture identity, the active parameter, a read-only node
     identity with closest-marker lookup, dynamic fixture lookup, and fixture
-    cleanup registration. Node mutation and configuration access remain
-    unsupported compatibility features.
+    cleanup registration. Configuration access is limited to explicit
+    option values through ``config.getoption``.
     """
 
     param: Any
@@ -92,6 +137,10 @@ class FixtureRequest:
     @property
     def fixturenames(self) -> list[str]:
         return self._state.fixturenames
+
+    @property
+    def config(self) -> _Config:
+        return _CONFIG
 
     @property
     def node(self) -> _Node:
