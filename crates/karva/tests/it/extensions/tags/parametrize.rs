@@ -949,49 +949,126 @@ def test_value(value):
     "#);
 }
 
-#[rstest]
-fn test_parametrize_rejects_empty_cases(#[values("pytest", "karva")] framework: &str) {
-    let parametrize = get_parametrize_function(framework);
+#[test]
+fn test_pytest_empty_cases_skip_and_continue() {
     let context = TestContext::with_file(
         "test.py",
-        format!(
-            r#"
-import {framework}
-parametrize = {parametrize}
+        r#"
+import pytest
+def unexpected_id(value):
+    raise AssertionError("empty cases have no values to name")
+
+
+@pytest.fixture
+def data(request):
+    raise AssertionError("must not set up skipped fixtures")
+
+@pytest.mark.parametrize("data", [], ids=[], indirect=True)
+def test_empty(data):
+    raise AssertionError
+
+@pytest.mark.parametrize("x", [1, 2])
+@pytest.mark.parametrize(("a", "b"), iter(()), ids=unexpected_id)
+def test_stacked(a, b, x):
+    raise AssertionError
+
+def test_after():
+    pass
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::test_after
+    ────────────
+         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn test_pytest_empty_cases_validate_names() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("missing", [])
+def test_empty():
+    pass
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_empty
+
+    failures:
+
+    test::test_empty:
+
+    error[invalid-parametrize]: Parameter `missing` does not exist in the test function signature
+     --> test.py:4:26
+      |
+    4 | @pytest.mark.parametrize("missing", [])
+      |                          ^^^^^^^^^ not accepted by test
+     ::: test.py:5:15
+      |
+    5 | def test_empty():
+      |               -- test accepts no parameters
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "#);
+}
+
+#[test]
+fn test_parametrize_rejects_empty_cases() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import karva
+parametrize = karva.tags.parametrize
 
 @parametrize("value", [])
 def test_value(value):
     pass
-"#
-        ),
+"#,
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(context.command(), @r#"
-        success: false
-        exit_code: 1
-        ----- stdout -----
-            Starting 1 test across 1 worker
-               ERROR [TIME] test::test_value
+    assert_cmd_snapshot!(context.command(), @r#"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_value
 
-        failures:
+    failures:
 
-        test::test_value:
+    test::test_value:
 
-        error[invalid-parametrize]: Parametrization has no cases
-         --> test.py:5:23
-          |
-        5 | @parametrize("value", [])
-          |              -------  ^^ no cases provided
-          |              |
-          |              parameters declared here
+    error[invalid-parametrize]: Parametrization has no cases
+     --> test.py:5:23
+      |
+    5 | @parametrize("value", [])
+      |              -------  ^^ no cases provided
+      |              |
+      |              parameters declared here
 
-        ────────────
-             Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
 
-        ----- stderr -----
-        "#);
-    }
+    ----- stderr -----
+    "#);
 }
 
 #[test]

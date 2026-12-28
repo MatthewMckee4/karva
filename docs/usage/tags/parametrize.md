@@ -181,6 +181,8 @@ def test_square(input, expected):
 ## Pytest
 
 Karva supports direct and [indirect parameters](#indirect-parametrization) with `@pytest.mark.parametrize`.
+An empty iterable generates one skipped case for each combination of the other
+parameters. Native `@karva.tags.parametrize` requires at least one case.
 
 For example:
 
