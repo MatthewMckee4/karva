@@ -17,7 +17,8 @@ be built into Karva directly. The [request fixture](fixtures/fixtures.md#the-req
 supports fixture identity, scope, active fixture names, parametrization
 through `request.param`, runtime lookup through
 `request.getfixturevalue(name)`, and cleanup callbacks through
-`request.addfinalizer`.
-Pytest's marker APIs, `node`, `config`, and `session` remain unsupported. Use
+`request.addfinalizer`, and read-only node identity and closest-marker lookup
+through `request.node`.
+Pytest's marker mutation APIs, `config`, and `session` remain unsupported. Use
 explicit fixture dependencies, generator fixtures, and parametrization for
 those cases.

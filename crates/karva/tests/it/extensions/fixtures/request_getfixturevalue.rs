@@ -535,6 +535,8 @@ fn class_scoped_dynamic_lookup_uses_class_lifetime(#[values("karva", "pytest")] 
             @{framework}.fixture(scope="class")
             def owner(request):
                 events.append("owner setup")
+                assert request.node.name == "TestOwner"
+                assert request.node.nodeid.endswith("::TestOwner")
                 value = request.getfixturevalue("leaf")
                 yield value
                 events.append("owner teardown")

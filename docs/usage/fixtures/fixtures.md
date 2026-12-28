@@ -154,6 +154,7 @@ fixture or indirect parametrization.
 | `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
+| `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
 `getfixturevalue` is useful when a fixture name is selected at runtime. The
@@ -180,9 +181,37 @@ fixture also needs a parameter value supplied by the current test, usually
 through indirect parametrization. Requests are valid while the owning test or
 fixture is running and fail clearly if retained for later use.
 
-Marker mutation, node and configuration emulation, and other pytest request
-internals remain unsupported. Use explicit fixture dependencies and generator
-fixtures when those features are sufficient.
+`request.node` provides the current test item to function-scoped fixtures. Its
+`name` and `nodeid` include the parametrization ID when one is present. Class-,
+module-, and package-scoped fixtures receive the corresponding class, module,
+or package node. A module-level test requesting a class-scoped fixture receives
+its function node. Session-scoped fixtures receive a node with empty `name` and
+`nodeid`.
+`get_closest_marker()` finds the closest matching function, class, module, or
+parameter marker.
+
+```py title="test_node.py"
+import pytest
+
+
+@pytest.mark.smoke
+def test_health(check_node):
+    assert check_node
+
+
+@pytest.fixture
+def check_node(request):
+    assert request.node.name == "test_health"
+    assert request.node.nodeid == "test_node.py::test_health"
+    assert request.node.get_closest_marker("smoke").name == "smoke"
+    return True
+```
+
+Only these read-only node operations are supported. Marker or node mutation,
+configuration access, and other pytest request internals remain unsupported.
+Dynamic fixture lookup is supported through `getfixturevalue`; use explicit
+fixture dependencies and generator fixtures when those features are
+sufficient.
 
 ```py title="test.py"
 import karva

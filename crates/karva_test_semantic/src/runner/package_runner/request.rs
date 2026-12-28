@@ -6,7 +6,7 @@ use crate::extensions::fixtures::{
     FixtureDependency, FixtureIdentity, FixtureScope, NormalizedFixture,
 };
 use crate::extensions::tags::parametrize::FixtureParameter;
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use pyo3::prelude::*;
 use pyo3::types::{PyAnyMethods, PyModule};
 use std::cell::RefCell;
@@ -18,6 +18,16 @@ use std::sync::Arc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
+    node_name: String,
+    nodeid: String,
+    node_markers: Vec<Py<PyAny>>,
+    class_node_name: Option<String>,
+    class_nodeid: Option<String>,
+    class_markers: Vec<Py<PyAny>>,
+    module_nodeid: String,
+    package_nodeid: String,
+    module_markers: Vec<Py<PyAny>>,
+    /// Finalizers registered through the function-level request object.
     pub(super) function_finalizers: FinalizerCallbacks,
     runtime: Weak<FixtureRuntime>,
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
@@ -31,11 +41,13 @@ pub(super) type FinalizerCallbacks = Rc<RefCell<Vec<Py<PyAny>>>>;
 
 impl RequestContext {
     pub(super) fn new(
+        py: Python<'_>,
         input: &VariantInput<'_>,
+        cwd: &Utf8Path,
         runtime: &Rc<FixtureRuntime>,
-        module_owner: Option<&camino::Utf8Path>,
-        class_owner: Option<&camino::Utf8Path>,
-    ) -> Rc<Self> {
+        module_owner: Option<&Utf8Path>,
+        class_owner: Option<&Utf8Path>,
+    ) -> PyResult<Rc<Self>> {
         let plan = &input.fixtures.plan;
         let test = input.test;
         let mut names = input.params.keys().cloned().collect::<Vec<_>>();
@@ -72,16 +84,66 @@ impl RequestContext {
         {
             names.push("request".to_owned());
         }
-        Rc::new(Self {
+        let selector = input.test.name().function_name();
+        let node_name = selector
+            .rsplit_once("::")
+            .map_or(selector, |(_, method)| method)
+            .to_owned();
+        let node_name = input
+            .identity
+            .node_id
+            .as_ref()
+            .map_or_else(|| node_name.clone(), |id| format!("{node_name}[{id}]"));
+        let module_path = input.test.name().module_path().path().clone();
+        let relative_module_path = module_path.strip_prefix(cwd).unwrap_or(&module_path);
+        let module_nodeid = relative_module_path.as_str().replace('\\', "/");
+        let package_nodeid = relative_module_path
+            .parent()
+            .filter(|parent| !parent.as_str().is_empty())
+            .map_or_else(String::new, |parent| parent.as_str().replace('\\', "/"));
+        let nodeid = format!(
+            "{}::{selector}{}",
+            module_nodeid,
+            input
+                .identity
+                .node_id
+                .as_ref()
+                .map_or(String::new(), |id| format!("[{id}]"))
+        );
+        let (class_node_name, class_nodeid) = selector
+            .rsplit_once("::")
+            .map(|(class_selector, _)| {
+                let class_name = class_selector
+                    .rsplit_once("::")
+                    .map_or(class_selector, |(_, name)| name)
+                    .to_owned();
+                (class_name, format!("{module_nodeid}::{class_selector}"))
+            })
+            .unzip();
+        Ok(Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
+            node_name,
+            nodeid,
+            node_markers: input
+                .tags
+                .marker_objects(py)?
+                .into_iter()
+                .chain(input.test.markers(py))
+                .collect(),
+            class_node_name,
+            class_nodeid,
+            class_markers: input.test.class_markers(py),
+            module_nodeid,
+            package_nodeid,
+            module_markers: input.test.module_markers(py),
             function_finalizers: Rc::new(RefCell::new(Vec::new())),
             runtime: Rc::downgrade(runtime),
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
             class_owner: class_owner.map(Utf8PathBuf::from),
             direct: input.params.clone(),
-        })
+        }))
     }
 
     fn getfixturevalue(
@@ -138,6 +200,7 @@ impl RequestContext {
     ) -> PyResult<(Py<PyAny>, Rc<RequestGuard>, FinalizerCallbacks)> {
         let guard = Rc::new(RequestGuard::default());
         let finalizers = callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new())));
+        let (node_name, nodeid, node_markers) = self.node_for_scope(py, scope);
         let state = Py::new(
             py,
             FixtureRequestState {
@@ -146,6 +209,9 @@ impl RequestContext {
                 scope,
                 guard: Rc::downgrade(&guard),
                 finalizers: Rc::clone(&finalizers),
+                node_name,
+                nodeid,
+                node_markers,
             },
         )?;
         let request = request_module(py)?
@@ -155,6 +221,63 @@ impl RequestContext {
             request.setattr("param", param)?;
         }
         Ok((request.unbind(), guard, finalizers))
+    }
+
+    fn node_for_scope(
+        &self,
+        py: Python<'_>,
+        scope: FixtureScope,
+    ) -> (String, String, Vec<Py<PyAny>>) {
+        match scope {
+            FixtureScope::Function => (
+                self.node_name.clone(),
+                self.nodeid.clone(),
+                self.node_markers
+                    .iter()
+                    .map(|marker| marker.clone_ref(py))
+                    .collect(),
+            ),
+            FixtureScope::Module => (
+                self.module_nodeid
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                self.module_nodeid.clone(),
+                self.module_markers
+                    .iter()
+                    .map(|marker| marker.clone_ref(py))
+                    .collect(),
+            ),
+            FixtureScope::Package => (
+                self.package_nodeid
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+                self.package_nodeid.clone(),
+                Vec::new(),
+            ),
+            FixtureScope::Class => match (&self.class_node_name, &self.class_nodeid) {
+                (Some(name), Some(nodeid)) => (
+                    name.clone(),
+                    nodeid.clone(),
+                    self.class_markers
+                        .iter()
+                        .map(|marker| marker.clone_ref(py))
+                        .collect(),
+                ),
+                _ => (
+                    self.node_name.clone(),
+                    self.nodeid.clone(),
+                    self.node_markers
+                        .iter()
+                        .map(|marker| marker.clone_ref(py))
+                        .collect(),
+                ),
+            },
+            FixtureScope::Session => (String::new(), String::new(), Vec::new()),
+        }
     }
 
     pub(super) fn fixture_scope(&self, fixture: &NormalizedFixture) -> FixtureScope {
@@ -198,6 +321,9 @@ pub struct FixtureRequestState {
     scope: FixtureScope,
     guard: Weak<RequestGuard>,
     finalizers: FinalizerCallbacks,
+    node_name: String,
+    nodeid: String,
+    node_markers: Vec<Py<PyAny>>,
 }
 
 #[pymethods]
@@ -232,6 +358,24 @@ impl FixtureRequestState {
             self.scope,
             &guard,
         )
+    }
+
+    #[getter]
+    fn node_name(&self) -> &str {
+        &self.node_name
+    }
+
+    #[getter]
+    fn nodeid(&self) -> &str {
+        &self.nodeid
+    }
+
+    #[getter]
+    fn node_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        self.node_markers
+            .iter()
+            .map(|marker| marker.clone_ref(py))
+            .collect()
     }
 
     fn add_finalizer(&self, finalizer: Py<PyAny>) {

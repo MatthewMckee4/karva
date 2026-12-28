@@ -19,6 +19,8 @@ use crate::runner::test_iterator::TestVariant;
 pub(in super::super) struct VariantIdentity {
     /// Explicit parameter ID supplied by the user.
     pub(in super::super) id: Option<String>,
+    /// Pytest display ID, including IDs derived from parameter values.
+    pub(in super::super) node_id: Option<String>,
     /// Zero-based declaration index of each parametrized argument, independent of execution order.
     pub(in super::super) parameter_indices: BTreeMap<String, usize>,
 
@@ -70,6 +72,7 @@ impl<'test> VariantInput<'test> {
             params,
             indirect,
             id,
+            node_id,
             parameter_indices,
             case,
             fixture_plan,
@@ -86,6 +89,7 @@ impl<'test> VariantInput<'test> {
             indirect,
             identity: VariantIdentity {
                 id,
+                node_id,
                 parameter_indices,
                 case,
             },
