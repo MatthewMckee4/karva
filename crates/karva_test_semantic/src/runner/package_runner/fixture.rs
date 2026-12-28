@@ -163,21 +163,11 @@ impl PackageRunner<'_, '_> {
         let mut function_arguments = FixtureArguments::default();
         let mut setup_scopes_by_fixture = HashMap::new();
 
-        // Run broader dependencies before function-scoped autouse fixtures.
-        let has_scoped_auto_use = input.fixtures.auto_use.iter().any(|&id| {
-            fixture_setup_order(
-                fixture_plan,
-                id,
-                active_request,
-                &mut setup_scopes_by_fixture,
-            )
-            .scope
-                != FixtureScope::Function
-        });
-        let setup_scopes = if has_scoped_auto_use {
-            FixtureScope::Function.scopes_above()
-        } else {
+        // Class and function autouse fixtures must follow broader dependencies.
+        let setup_scopes = if input.fixtures.auto_use.is_empty() {
             &[FixtureScope::Function]
+        } else {
+            FixtureScope::Function.scopes_above()
         };
         for &scope in setup_scopes.iter().rev() {
             let mut pass = SetupPass {
