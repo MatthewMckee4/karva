@@ -56,6 +56,8 @@ pub(in super::super) struct VariantInput<'test> {
     pub(in super::super) tags: RuntimeTags,
     /// Module path used to build stable snapshot identity.
     pub(in super::super) module_path: Utf8PathBuf,
+    /// Test-class identity used by class-scoped fixture storage.
+    pub(in super::super) class_owner: Option<Utf8PathBuf>,
 }
 
 impl<'test> VariantInput<'test> {
@@ -95,6 +97,7 @@ impl<'test> VariantInput<'test> {
             },
             tags,
             module_path,
+            class_owner: super::super::class_owner_for_test(test),
         }
     }
 }

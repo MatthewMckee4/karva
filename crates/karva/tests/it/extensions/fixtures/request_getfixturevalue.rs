@@ -517,3 +517,60 @@ fn request_finalizers_and_dynamic_lookup_preserve_teardown_order(
     );
     }
 }
+
+#[rstest]
+fn class_scoped_dynamic_lookup_uses_class_lifetime(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            events = []
+
+            @{framework}.fixture(scope="class")
+            def leaf():
+                events.append("leaf setup")
+                yield "leaf"
+                events.append("leaf teardown")
+
+            @{framework}.fixture(scope="class")
+            def owner(request):
+                events.append("owner setup")
+                value = request.getfixturevalue("leaf")
+                yield value
+                events.append("owner teardown")
+
+            class TestOwner:
+                def test_one(self, owner):
+                    assert events == ["owner setup", "leaf setup"]
+
+                def test_two(self, owner):
+                    assert owner == "leaf"
+                    assert events == ["owner setup", "leaf setup"]
+
+            def test_after_class():
+                assert events == [
+                    "owner setup",
+                    "leaf setup",
+                    "owner teardown",
+                    "leaf teardown",
+                ]
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::TestOwner::test_one(owner='leaf')
+            PASS [TIME] test::TestOwner::test_two(owner='leaf')
+            PASS [TIME] test::test_after_class
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    }
+}

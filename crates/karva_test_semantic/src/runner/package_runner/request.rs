@@ -22,6 +22,7 @@ pub(super) struct RequestContext {
     runtime: Weak<FixtureRuntime>,
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
     module_owner: Option<Utf8PathBuf>,
+    class_owner: Option<Utf8PathBuf>,
     direct: HashMap<String, Arc<Py<PyAny>>>,
 }
 
@@ -33,6 +34,7 @@ impl RequestContext {
         input: &VariantInput<'_>,
         runtime: &Rc<FixtureRuntime>,
         module_owner: Option<&camino::Utf8Path>,
+        class_owner: Option<&camino::Utf8Path>,
     ) -> Rc<Self> {
         let plan = &input.fixtures.plan;
         let test = input.test;
@@ -77,6 +79,7 @@ impl RequestContext {
             runtime: Rc::downgrade(runtime),
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
+            class_owner: class_owner.map(Utf8PathBuf::from),
             direct: input.params.clone(),
         })
     }
@@ -117,6 +120,7 @@ impl RequestContext {
                 id,
                 FixtureInputs {
                     module_owner: self.module_owner.as_deref(),
+                    class_owner: self.class_owner.as_deref(),
                     request: Some(self),
                     direct: Some(&self.direct),
                 },
