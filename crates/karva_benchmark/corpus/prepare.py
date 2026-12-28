@@ -26,8 +26,8 @@ def test_sources(archive):
                 yield member.name, stream.read()
 
 
-def prepare(project, destination):
-    """Verify the release bytes before reading any members or writing any files."""
+def download(project):
+    """Return only verified source archive bytes."""
     name = project["project"]
     if (
         not name.isascii()
@@ -41,6 +41,13 @@ def prepare(project, destination):
         archive = response.read()
     if hashlib.sha256(archive).hexdigest() != project["sha256"]:
         raise ValueError(f"Unexpected SHA-256 for {name}")
+    return archive
+
+
+def prepare(project, destination):
+    """Extract numbered test sources for static checks only."""
+    archive = download(project)
+    name = project["project"]
     root = destination / name
     root.mkdir()
     paths = {}

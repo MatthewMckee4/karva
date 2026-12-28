@@ -1,0 +1,8 @@
+(version 1)
+(deny default)
+(import "system.sb")
+(allow process-fork process-exec sysctl-read)
+(allow file-read* (subpath "/System") (subpath "/Library/Apple") (subpath "/usr") (subpath "/bin") (subpath "/private/etc") (subpath "/dev") (subpath (param "PY")) (subpath (param "ENV")) (subpath (param "WORK")))
+(allow file-write* (subpath (param "WORK")) (literal "/dev/null"))
+(allow file-read-metadata (subpath "/private/tmp") (literal "/private") (literal "/"))
+(allow network* (local unix-socket (subpath (param "WORK"))) (remote unix-socket (subpath (param "WORK"))))
