@@ -290,12 +290,10 @@ impl WorkerCoverage {
 
     /// Canonical source roots whose unexecuted files [`Self::finish`] expects.
     ///
-    /// Windows verbatim prefixes are dropped so errors show ordinary paths.
+    /// Windows verbatim prefixes are kept, because a source under a root may need
+    /// one even when the root itself does not.
     pub fn source_roots(&self) -> Vec<PathBuf> {
-        self.source_roots
-            .iter()
-            .map(|root| dunce::simplified(Path::new(root)).to_path_buf())
-            .collect()
+        self.source_roots.iter().map(PathBuf::from).collect()
     }
 
     /// Whether every measuring interpreter defers annotations without line events.

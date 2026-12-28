@@ -3189,6 +3189,72 @@ def test_false():
     ");
 }
 
+/// Overlapping roots, path aliases, and working-directory changes in workers must
+/// not make the controller report a source twice or lose one.
+#[rstest]
+fn test_cov_reports_each_source_once(#[values(1, 3)] workers: usize) {
+    let context = TestContext::with_files([
+        ("src/pkg/used.py", "VALUE = 1\n"),
+        ("src/pkg/aliased.py", "VALUE = 1\n"),
+        ("src/pkg/unused.py", "VALUE = 1\n"),
+        (
+            "tests/test_alias.py",
+            r"
+import runpy
+
+def test_alias():
+    runpy.run_path('src/../src/./pkg/aliased.py')
+",
+        ),
+        (
+            "tests/test_chdir.py",
+            r"
+import runpy
+
+def test_chdir(monkeypatch):
+    monkeypatch.chdir('src/pkg')
+    runpy.run_path('used.py')
+",
+        ),
+        (
+            "tests/test_create.py",
+            r"
+from pathlib import Path
+
+def test_create():
+    Path('src/pkg/created.py').write_text('VALUE = 1')
+",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context.command()
+            .arg(format!("--num-workers={workers}"))
+            .arg("--cov=src")
+            .arg("--cov=src/pkg")
+            .arg("--cov=./src/../src/pkg/unused.py")
+            .arg("--status-level=none")
+            .arg("tests"),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    Name                 Stmts   Miss   Cover
+    [LONG-LINE]
+    src/pkg/aliased.py       1      0    100%
+    src/pkg/created.py       1      1      0%
+    src/pkg/unused.py        1      1      0%
+    src/pkg/used.py          1      0    100%
+    [LONG-LINE]
+    TOTAL                    4      2     50%
+
+    ----- stderr -----
+    ");
+}
+
 /// A total that silently omitted the unreadable file would be overstated.
 #[test]
 fn test_cov_reports_unreadable_unexecuted_file() {
