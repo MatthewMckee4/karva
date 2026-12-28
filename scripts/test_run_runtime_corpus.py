@@ -7,8 +7,12 @@ from unittest.mock import patch
 import pytest
 from run_runtime_corpus import (
     COMPATIBILITY_SCRIPT,
+    CORPUS,
     RuntimeProject,
     load_projects,
+    load_releases,
+    main,
+    prepare_release,
     render_markdown,
     run_project,
 )
@@ -130,3 +134,81 @@ def test_render_markdown_reports_suite_counts():
         ]
     )
     assert "| `demo` | `aaaaaaaaaaaa` | matched | 2 | 2 | matched |" in report
+
+
+def test_runtime_releases_require_reviewed_source(tmp_path: Path):
+    """A static refresh cannot silently authorize a new release."""
+    manifest = (CORPUS / "runtime_releases.csv").read_text()
+    (tmp_path / "runtime_releases.csv").write_text(manifest)
+    sources = (CORPUS / "projects.csv").read_text()
+    first = load_releases(CORPUS)[0]
+    (tmp_path / "projects.csv").write_text(sources.replace(first["revision"], "0" * 64))
+    with pytest.raises(ValueError, match="changed runtime release"):
+        load_releases(tmp_path)
+
+
+def test_release_install_uses_only_pinned_wheels(tmp_path: Path):
+    """Keep package sources and build hooks out of the comparison directory."""
+    pin = load_releases(CORPUS)[0]["release"]
+    checkout = tmp_path / "suite"
+    wheel = tmp_path / "karva.whl"
+    wheel.touch()
+    files = [("pkg/tests/test_one.py", b"pass"), ("pkg/pkg/test_cases.py", b"raise")]
+    with (
+        patch("run_runtime_corpus.download", return_value=b"") as download,
+        patch("run_runtime_corpus.test_sources", return_value=files),
+        patch(
+            "run_runtime_corpus.python_path", return_value=checkout / ".venv/bin/python"
+        ),
+        patch("run_runtime_corpus.subprocess.run") as run,
+    ):
+        prepare_release(pin, checkout, wheel)
+    download.assert_called_once_with(pin)
+    assert (checkout / "pyproject.toml").read_text() == "[tool.pytest.ini_options]\n"
+    assert list((checkout / "tests").iterdir()) == [checkout / "tests/test_one.py"]
+    install = run.call_args
+    command = install.args[0]
+    assert command[command.index("--only-binary") + 1] == ":all:"
+    assert "--require-hashes" in command
+    assert (
+        f"{pin['project']}=={pin['version']} --hash=sha256:{pin['wheel_sha256']}"
+        in install.kwargs["input"]
+    )
+    assert wheel.as_uri() in install.kwargs["input"]
+
+
+def test_release_preparation_failure_is_reported(tmp_path: Path):
+    """Never run a stale checkout after a failed archive verification."""
+    release = load_releases(CORPUS)[0]
+    output = tmp_path / "report"
+    with (
+        patch(
+            "sys.argv",
+            [
+                "runner",
+                str(tmp_path),
+                str(output),
+                "--inventory",
+                "inventory.json",
+                "--release-wheel",
+                "karva.whl",
+                "--sandbox",
+                "/bin/sh",
+                "--project",
+                release["name"],
+            ],
+        ),
+        patch("run_runtime_corpus.load_projects", return_value=[]),
+        patch(
+            "run_runtime_corpus.download", side_effect=ValueError("Unexpected SHA-256")
+        ),
+        patch("run_runtime_corpus.run_project") as run,
+        pytest.raises(SystemExit, match="1"),
+    ):
+        main()
+    run.assert_not_called()
+    (suite,) = json.loads((output / "runtime-corpus.json").read_text())["suites"]
+    assert suite["status"] == "failed"
+    assert suite["report"]["error"] == "Unexpected SHA-256"
+    assert json.loads((output / f"{release['name']}.json").read_text()) == suite
+    assert release["name"] in (output / "runtime-corpus.md").read_text()

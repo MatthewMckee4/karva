@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # The runner passes: python, -, project, revision, output, fixture-mode, paths…
-# Keep the checkout and virtualenv read-only. Only the report directory and the
+# Keep the checkout and virtualenv read-only. Only the suite report file and the
 # per-project Karva cache are writable, and the child gets no network namespace.
 if ! command -v bwrap >/dev/null 2>&1; then
     echo "bubblewrap is required for the runtime corpus sandbox" >&2
@@ -20,6 +20,7 @@ output_dir=$(dirname "$output")
 cache_dir="$checkout/.karva_cache"
 mkdir -p "$output_dir" "$cache_dir"
 
+: > "$output"
 python_real=$(readlink -f "$1")
 python_root=$(dirname "$(dirname "$python_real")")
 if [[ ! -x "$python_real" || ! -d "$python_root" ]]; then
@@ -67,7 +68,7 @@ exec bwrap \
     --proc /proc \
     --tmpfs /tmp \
     --tmpfs /run \
-    --bind "$output_dir" "$output_dir" \
+    --bind "$output" "$output" \
     --bind "$cache_dir" "$cache_dir" \
     --setenv HOME /tmp/karva-home \
     --setenv PYTEST_ADDOPTS "-o cache_dir=/tmp/pytest-cache" \
