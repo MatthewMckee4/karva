@@ -157,9 +157,11 @@ fixture or indirect parametrization.
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
 `request.node` provides the current test item to function-scoped fixtures. Its
-`name` and `nodeid` include the parametrization ID when one is present. Module-
-and package-scoped fixtures receive the corresponding module or package node;
-session-scoped fixtures receive a node with empty `name` and `nodeid`.
+`name` and `nodeid` include the parametrization ID when one is present. Class-,
+module-, and package-scoped fixtures receive the corresponding class, module,
+or package node. A module-level test requesting a class-scoped fixture receives
+its function node. Session-scoped fixtures receive a node with empty `name` and
+`nodeid`.
 `get_closest_marker()` finds the closest matching function, class, module, or
 parameter marker.
 

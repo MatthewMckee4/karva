@@ -208,10 +208,25 @@ impl DiscoveredTestFunction {
         }
         markers
     }
+
+    /// Returns marks attached to the containing class and module, nearest node first.
+    pub(crate) fn class_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        if let Some(owner) = &self.method {
+            collect_pytest_marks(owner.class.bind(py).as_any(), &mut markers);
+        }
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
 }
 
 fn collect_pytest_marks(value: &Bound<'_, PyAny>, markers: &mut Vec<Py<PyAny>>) {
-    let Ok(marks) = value.getattr("pytestmark") else {
+    let Ok(marks) = value
+        .getattr("pytestmark")
+        .or_else(|_| value.get_item("pytestmark"))
+    else {
         return;
     };
     if let Ok(list) = marks.cast::<PyList>() {

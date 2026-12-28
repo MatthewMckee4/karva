@@ -19,6 +19,9 @@ pub(super) struct RequestContext {
     node_name: String,
     nodeid: String,
     node_markers: Vec<Py<PyAny>>,
+    class_node_name: Option<String>,
+    class_nodeid: Option<String>,
+    class_markers: Vec<Py<PyAny>>,
     module_nodeid: String,
     package_nodeid: String,
     module_markers: Vec<Py<PyAny>>,
@@ -97,6 +100,16 @@ impl RequestContext {
                 .as_ref()
                 .map_or(String::new(), |id| format!("[{id}]"))
         );
+        let (class_node_name, class_nodeid) = selector
+            .rsplit_once("::")
+            .map(|(class_selector, _)| {
+                let class_name = class_selector
+                    .rsplit_once("::")
+                    .map_or(class_selector, |(_, name)| name)
+                    .to_owned();
+                (class_name, format!("{module_nodeid}::{class_selector}"))
+            })
+            .unzip();
         Ok(Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
@@ -108,6 +121,9 @@ impl RequestContext {
                 .into_iter()
                 .chain(input.test.markers(py))
                 .collect(),
+            class_node_name,
+            class_nodeid,
+            class_markers: input.test.class_markers(py),
             module_nodeid,
             package_nodeid,
             module_markers: input.test.module_markers(py),
@@ -181,6 +197,24 @@ impl RequestContext {
                 self.package_nodeid.clone(),
                 Vec::new(),
             ),
+            FixtureScope::Class => match (&self.class_node_name, &self.class_nodeid) {
+                (Some(name), Some(nodeid)) => (
+                    name.clone(),
+                    nodeid.clone(),
+                    self.class_markers
+                        .iter()
+                        .map(|marker| marker.clone_ref(py))
+                        .collect(),
+                ),
+                _ => (
+                    self.node_name.clone(),
+                    self.nodeid.clone(),
+                    self.node_markers
+                        .iter()
+                        .map(|marker| marker.clone_ref(py))
+                        .collect(),
+                ),
+            },
             FixtureScope::Session => (String::new(), String::new(), Vec::new()),
         }
     }

@@ -203,6 +203,54 @@ fn request_node_uses_scope_node_for_module_fixtures(#[values("karva", "pytest")]
     ");
 }
 
+#[rstest]
+fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+            import pytest
+
+            pytestmark = pytest.mark.modulemark
+
+            @{framework}.fixture(scope="class")
+            def inspect_node(request):
+                if request.node.name == "TestThing":
+                    assert request.node.nodeid == "test_node.py::TestThing"
+                    assert request.node.get_closest_marker("classmark").name == "classmark"
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                else:
+                    assert request.node.name == "test_module"
+                    assert request.node.nodeid == "test_node.py::test_module"
+                    assert request.node.get_closest_marker("classmark") is None
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                assert request.node.get_closest_marker("methodmark") is None
+                return True
+
+            @pytest.mark.classmark
+            class TestThing:
+                @pytest.mark.methodmark
+                def test_class(self, inspect_node):
+                    assert inspect_node
+
+            def test_module(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_node::TestThing::test_class(inspect_node=True)
+            PASS [TIME] test_node::test_module(inspect_node=True)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
 #[test]
 fn request_node_uses_root_relative_nodeid_for_package_fixture() {
     let context = TestContext::with_files([
