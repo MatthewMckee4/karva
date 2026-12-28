@@ -18,7 +18,6 @@ use std::sync::Arc;
 pub(super) struct RequestContext {
     names: RefCell<Vec<String>>,
     pub(super) indirect: HashMap<String, FixtureParameter>,
-    active: std::cell::Cell<bool>,
     runtime: Weak<FixtureRuntime>,
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
     module_owner: Option<Utf8PathBuf>,
@@ -67,17 +66,14 @@ impl RequestContext {
         {
             names.push("request".to_owned());
         }
-        let context = Rc::new(Self {
+        Rc::new(Self {
             names: RefCell::new(names),
             indirect: input.indirect.clone(),
-            active: std::cell::Cell::new(true),
             runtime: Rc::downgrade(runtime),
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
             direct: input.params.clone(),
-        });
-        runtime.track_request(&context);
-        context
+        })
     }
 
     pub(super) fn getfixturevalue(
@@ -86,8 +82,9 @@ impl RequestContext {
         name: &str,
         requester: Option<&str>,
         requester_scope: FixtureScope,
+        guard: &RequestGuard,
     ) -> PyResult<Py<PyAny>> {
-        if !self.active.get() {
+        if !guard.active.get() {
             return Err(pyo3::exceptions::PyRuntimeError::new_err(
                 "fixture request is no longer active",
             ));
@@ -128,13 +125,15 @@ impl RequestContext {
         owner: Option<FixtureIdentity>,
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+    ) -> PyResult<(Py<PyAny>, Rc<RequestGuard>)> {
+        let guard = Rc::new(RequestGuard::default());
         let state = Py::new(
             py,
             FixtureRequestState {
                 context: Rc::clone(self),
                 owner,
                 scope,
+                guard: Rc::clone(&guard),
             },
         )?;
         let request = request_module(py)?
@@ -143,7 +142,7 @@ impl RequestContext {
         if let Some(param) = param {
             request.setattr("param", param)?;
         }
-        Ok(request.unbind())
+        Ok((request.unbind(), guard))
     }
 
     pub(super) fn fixture_scope(&self, fixture: &NormalizedFixture) -> FixtureScope {
@@ -159,7 +158,21 @@ impl RequestContext {
             names.push(name.to_owned());
         }
     }
+}
 
+pub(super) struct RequestGuard {
+    active: std::cell::Cell<bool>,
+}
+
+impl Default for RequestGuard {
+    fn default() -> Self {
+        Self {
+            active: std::cell::Cell::new(true),
+        }
+    }
+}
+
+impl RequestGuard {
     pub(super) fn deactivate(&self) {
         self.active.set(false);
     }
@@ -171,6 +184,7 @@ pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
+    guard: Rc<RequestGuard>,
 }
 
 #[pymethods]
@@ -200,6 +214,7 @@ impl FixtureRequestState {
                 .as_ref()
                 .map(|owner| owner.name().function_name()),
             self.scope,
+            &self.guard,
         )
     }
 }

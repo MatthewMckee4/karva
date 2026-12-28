@@ -38,6 +38,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     function_arguments,
                     setup_result,
                     skipped_setup,
+                    request_guards,
                 },
             setup_duration,
             output_capture,
@@ -87,6 +88,9 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         self.set_coverage_context(&settings.identity.qualified_name, CoveragePhase::Teardown);
         let teardown_start = Instant::now();
         let mut finalizer_diagnostics = self.package_runner.clean_up_test_attempt(self.py);
+        for guard in request_guards {
+            guard.deactivate();
+        }
         // Argument references can keep fixture values alive after cache cleanup.
         // Include their destruction in teardown attribution and timing.
         drop(function_arguments);

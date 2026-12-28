@@ -27,7 +27,7 @@ use crate::utils::run_coroutine;
 
 use super::PackageRunner;
 use super::failure::TestError;
-use super::request::RequestContext;
+use super::request::{RequestContext, RequestGuard};
 
 impl PackageRunner<'_, '_> {
     /// Resolves and runs auto-use fixtures at the start of one scope.
@@ -91,9 +91,6 @@ impl PackageRunner<'_, '_> {
 
     /// Releases cached fixture instances in reverse setup order.
     fn clean_up_scope(&self, py: Python<'_>, scope: ScopeKey<'_>) -> Vec<Diagnostic> {
-        if matches!(scope, ScopeKey::Function) {
-            self.fixtures.deactivate_requests();
-        }
         let order = self.fixtures.cache.borrow_mut().take_order(scope);
         for fixture in order
             .into_iter()
@@ -231,10 +228,12 @@ impl PackageRunner<'_, '_> {
             }
         }
 
+        let mut request_guards = Vec::new();
         let test_request = if takes_request && let Some(request) = &request {
             request
                 .request(py, None, FixtureScope::Function, None)
-                .map(|value| {
+                .map(|(value, guard)| {
+                    request_guards.push(guard);
                     function_arguments.insert("request".to_owned(), value);
                 })
         } else {
@@ -253,6 +252,7 @@ impl PackageRunner<'_, '_> {
             function_arguments,
             setup_result,
             skipped_setup,
+            request_guards,
         }
     }
 }
@@ -263,7 +263,6 @@ pub(super) struct FixtureRuntime {
     cache: RefCell<FixtureCache>,
     active: RefCell<Vec<FixtureSetup>>,
     cleanup_diagnostics: RefCell<Vec<Diagnostic>>,
-    requests: RefCell<Vec<Weak<RequestContext>>>,
 }
 
 struct FixtureSetup {
@@ -281,6 +280,7 @@ pub(in crate::runner) struct FixtureInstance {
     result: Result<Py<PyAny>, Box<FixtureCallError>>,
     has_parameters: bool,
     finalizer: RefCell<Option<Finalizer>>,
+    request_guards: Vec<Rc<RequestGuard>>,
     dependencies: Vec<Weak<Self>>,
     dependents: RefCell<Vec<Weak<Self>>>,
     retired: Cell<bool>,
@@ -331,17 +331,6 @@ impl FixtureInstance {
 }
 
 impl FixtureRuntime {
-    pub(super) fn track_request(&self, request: &Rc<RequestContext>) {
-        self.requests.borrow_mut().push(Rc::downgrade(request));
-    }
-
-    pub(super) fn deactivate_requests(&self) {
-        let mut requests = self.requests.borrow_mut();
-        for request in requests.drain(..).filter_map(|request| request.upgrade()) {
-            request.deactivate();
-        }
-    }
-
     fn retire(&self, py: Python<'_>, fixture: &FixtureInstance) {
         if fixture.retired.replace(true) {
             return;
@@ -358,6 +347,9 @@ impl FixtureRuntime {
         if let Some(finalizer) = finalizer {
             let diagnostics = finalizer.run(py);
             self.cleanup_diagnostics.borrow_mut().extend(diagnostics);
+        }
+        for guard in &fixture.request_guards {
+            guard.deactivate();
         }
         self.cache.borrow_mut().remove(fixture);
     }
@@ -491,7 +483,15 @@ impl FixtureRuntime {
             dependencies: Vec::new(),
         });
         let mut finalizer = None;
-        let result = self.call_fixture(py, fixture_plan, fixture, inputs, &mut finalizer);
+        let mut request_guards = Vec::new();
+        let result = self.call_fixture(
+            py,
+            fixture_plan,
+            fixture,
+            inputs,
+            &mut finalizer,
+            &mut request_guards,
+        );
         let dependencies = self
             .active
             .borrow_mut()
@@ -514,6 +514,7 @@ impl FixtureRuntime {
             has_parameters: parameter.is_some()
                 || dependencies.iter().any(|item| item.has_parameters),
             finalizer: RefCell::new(finalizer),
+            request_guards,
             dependencies: dependencies.iter().map(Rc::downgrade).collect(),
             dependents: RefCell::default(),
             retired: Cell::new(false),
@@ -542,6 +543,7 @@ impl FixtureRuntime {
         fixture: &NormalizedFixture,
         inputs: FixtureInputs<'_>,
         finalizer: &mut Option<Finalizer>,
+        request_guards: &mut Vec<Rc<RequestGuard>>,
     ) -> Result<Py<PyAny>, FixtureCallError> {
         let request = inputs.request;
         let mut arguments = Vec::new();
@@ -589,7 +591,7 @@ impl FixtureRuntime {
             if fixture.takes_request()
                 && let Some(request) = request
             {
-                let value = request.request(
+                let (value, guard) = request.request(
                     py,
                     Some(fixture.identity().clone()),
                     request.fixture_scope(fixture),
@@ -598,6 +600,7 @@ impl FixtureRuntime {
                         .get(fixture.function_name())
                         .map(|param| param.value.as_ref()),
                 )?;
+                request_guards.push(guard);
                 arguments.push(("request", value));
             }
             let result = fixture.call(py, &arguments)?;
@@ -742,6 +745,7 @@ pub(super) struct PreparedFixtures {
     /// Whether fixture setup completed or blocked the test call.
     pub(super) setup_result: Result<(), TestError>,
     pub(super) skipped_setup: Option<TestExecutionOutcome>,
+    pub(super) request_guards: Vec<Rc<RequestGuard>>,
 }
 
 /// Raw fixture call error paired with its relationship to the blocked test.

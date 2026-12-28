@@ -95,6 +95,41 @@ fn request_getfixturevalue_reuses_nested_values_and_tears_them_down(
 }
 
 #[test]
+fn module_fixture_request_remains_valid_during_its_teardown() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture(scope="module")
+            def shared():
+                return "shared"
+
+            @karva.fixture(scope="module")
+            def owner(request):
+                value = request.getfixturevalue("shared")
+                yield value
+                assert request.getfixturevalue("shared") == value
+
+            def test_owner(owner):
+                assert owner == "shared"
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_owner(owner='shared')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
 fn request_getfixturevalue_reports_recursive_dependencies() {
     let context = TestContext::with_file(
         "test.py",
