@@ -8,7 +8,7 @@ use camino::Utf8PathBuf;
 use karva_diagnostic::{RenderedDiagnostic, TestCaseResult};
 use karva_logging::{TerminalColor, VerbosityLevel};
 use karva_metadata::{Options, RunIgnoredMode};
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{ParameterCase, TestCacheKey};
 use karva_snapshot::inline::InlineUpdate;
 use serde::{Deserialize, Serialize};
 
@@ -102,7 +102,7 @@ pub enum WireMessage {
 
         /// Stable parameter expansion index, absent for function-level identity.
         #[serde(rename = "i", default, skip_serializing_if = "Option::is_none")]
-        case_index: Option<usize>,
+        case_index: Option<ParameterCase>,
     },
 
     /// Ordinary passing result without repeated display identity or empty payloads.
@@ -115,6 +115,10 @@ pub enum WireMessage {
         /// Dotted module name preserved independently of display separators.
         #[serde(rename = "m")]
         module_name: String,
+
+        /// Zero-based declaration index of each parametrized argument, independent of execution order.
+        #[serde(rename = "i", default, skip_serializing_if = "BTreeMap::is_empty")]
+        parameter_indices: BTreeMap<String, usize>,
 
         /// Module-relative display name, including resolved fixture parameters.
         #[serde(rename = "n")]

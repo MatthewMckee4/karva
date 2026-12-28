@@ -18,14 +18,17 @@ use karva_metadata::filter::FiltersetSet;
 use karva_project::Project;
 
 use super::config::{ParallelTestConfig, RunOutput};
-use super::planning::{collect_tests, last_failed_set, previous_durations, write_last_failed};
+use super::planning::{
+    collect_tests, collection_settings, last_failed_set, previous_durations, write_last_failed,
+};
 use super::recovery::recover_crashed_workers;
 use super::spawn::{spawn_worker, spawn_workers};
 use super::supervision::WaitOutcome;
 use super::worker::Worker;
 use crate::binary::find_karva_worker_binary;
 use crate::partition::{
-    Partition, partition_tests, prune_excluded_modules, scheduled_test_count, select_tests,
+    Partition, StaticFilter, partition_tests, prune_excluded_modules, scheduled_test_count,
+    select_tests,
 };
 use crate::shutdown::shutdown_receiver;
 use crate::worker_args::{WorkerSpawn, worker_configuration};
@@ -92,7 +95,7 @@ fn run_tests(
 
     let filter =
         FiltersetSet::new(&args.filter_expressions).context("invalid `--filter` expression")?;
-    let collected = collect_tests(project, printer, config.num_workers)?;
+    let collected = collect_tests(project, config.num_workers)?;
 
     let total_tests = scheduled_test_count(&collected);
     let max_useful_workers = total_tests.max(1);
@@ -132,10 +135,12 @@ fn run_tests(
         &last_failed_set,
         config.last_failed,
         config.partition,
-        &filter,
+        &mut StaticFilter::new(&filter, project.cwd(), collection_settings(project)),
     );
     // Coverage totals and strict tag validation depend on loading every module.
-    let pruned = if project.settings().coverage().sources.is_empty()
+    // A mutant's tests may too, and failing without one would wrongly kill it.
+    let pruned = if mutation.is_none()
+        && project.settings().coverage().sources.is_empty()
         && !project.settings().test().strict_tags
     {
         prune_excluded_modules(&mut selected)
@@ -226,6 +231,7 @@ fn run_tests(
     } else {
         project.settings().max_fail()
     };
+    let is_mutation = mutation.is_some();
     std::sync::Arc::make_mut(&mut configuration).mutation = mutation;
     let mut spawn = WorkerSpawn {
         configuration,
@@ -270,6 +276,7 @@ fn run_tests(
             &mut controller,
             max_fail,
             run_deadline,
+            is_mutation,
         )? {
             WaitOutcome::WorkersCrashed(crashed_workers) => {
                 worker_crashed = true;

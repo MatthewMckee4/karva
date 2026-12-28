@@ -14,7 +14,8 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         } else {
             QualifiedTestName::new(self.input.test.name().clone())
         }
-        .with_case_index(self.input.identity.case_index)
+        .with_case(self.input.identity.case)
+        .with_parameter_indices(self.input.identity.parameter_indices.clone())
     }
 
     /// Returns exact identity before fixture setup when possible.

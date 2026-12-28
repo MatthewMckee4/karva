@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::Path;
 use std::rc::Rc;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use karva_collector::{CollectedDoctest, DoctestTarget};
 use karva_python_semantic::ModulePath;
@@ -11,16 +12,73 @@ use pyo3::types::{PyDict, PyFunction, PyModule};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
-use ruff_source_file::{LineIndex, SourceFileBuilder};
+use ruff_source_file::{SourceFile, SourceFileBuilder};
 use ruff_text_size::TextRange;
 
 use crate::Context;
+use crate::discovery::models::function::{Binding, Method};
 use crate::discovery::{DiscoveredModule, DiscoveredTestFunction, DiscoveryError, DiscoveryIssue};
 use crate::extensions::fixtures::python::FixtureFunctionDefinition;
 use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
 use crate::extensions::tags::Tags;
 use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use crate::extensions::tags::validation::unknown_runtime_tags;
+
+/// Source definitions collected from one module before its Python module is imported.
+pub struct ModuleDefinitions {
+    /// Complete module statements used to locate runtime-discovered module marks.
+    pub body: Box<[Stmt]>,
+
+    /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
+    pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
+
+    pub doctests: Vec<CollectedDoctest>,
+
+    pub fixtures: Vec<StmtFunctionDef>,
+}
+
+/// Parsed modules that provide imported fixtures, shared across one discovery pass.
+///
+/// The file is still read for every fixture, so a provider rewritten during the pass is
+/// parsed again and diagnostics always point into the current source.
+#[derive(Default)]
+pub struct FixtureProviders(HashMap<Utf8PathBuf, FixtureProvider>);
+
+struct FixtureProvider {
+    /// Shared by every fixture from this provider instead of one source copy per fixture.
+    source_file: SourceFile,
+
+    body: Box<[Stmt]>,
+}
+
+impl FixtureProviders {
+    /// Returns `None` when the source is not a Python module.
+    fn load(
+        &mut self,
+        path: &Utf8Path,
+        python_version: PythonVersion,
+    ) -> io::Result<Option<&FixtureProvider>> {
+        let source_text = fs::read_to_string(path)?;
+
+        let is_current = self
+            .0
+            .get(path)
+            .is_some_and(|provider| provider.source_file.source_text() == source_text);
+        if !is_current {
+            let options = ParseOptions::from(Mode::Module).with_target_version(python_version);
+            let Some(parsed) = parse_unchecked(&source_text, options).try_into_module() else {
+                return Ok(None);
+            };
+            let provider = FixtureProvider {
+                body: parsed.into_syntax().body.into(),
+                source_file: SourceFileBuilder::new(path.as_str(), source_text).finish(),
+            };
+            self.0.insert(path.to_path_buf(), provider);
+        }
+
+        Ok(self.0.get(path))
+    }
+}
 
 /// Visitor for discovering executable tests and fixture definitions in a given module.
 ///
@@ -31,6 +89,9 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
 
     /// The module being populated with discovered test functions and fixtures.
     module: &'b mut DiscoveredModule,
+
+    /// Parsed provider modules reused across the discovery pass.
+    fixture_providers: &'b mut FixtureProviders,
 
     /// Complete module statements used to locate runtime-discovered module marks.
     module_body: Box<[Stmt]>,
@@ -47,6 +108,9 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     /// Module-level native tags parsed once and shared by every test.
     module_tags: Tags,
 
+    /// Cache class validation so inherited setup is inspected and reported once.
+    valid_classes: HashMap<String, bool>,
+
     /// Issues produced while discovering this module, in source order.
     issues: Vec<DiscoveryIssue>,
 }
@@ -56,16 +120,19 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
         py: Python<'py>,
         context: &'ctx Context<'a>,
         module: &'b mut DiscoveredModule,
+        fixture_providers: &'b mut FixtureProviders,
         module_body: Box<[Stmt]>,
     ) -> Self {
         Self {
             context,
             module,
+            fixture_providers,
             module_body,
             py_module: None,
             py,
             tried_to_import_module: false,
             module_tags: Tags::default(),
+            valid_classes: HashMap::new(),
             issues: Vec::new(),
         }
     }
@@ -220,6 +287,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         &mut self,
         stmt_function_def: StmtFunctionDef,
         case_filter: Option<Vec<usize>>,
+        selector: String,
     ) {
         self.try_import_module();
 
@@ -227,48 +295,121 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             return;
         };
 
-        if let Ok(py_function) = py_module.getattr(stmt_function_def.name.to_string()) {
-            match DiscoveredTestFunction::new_function(
-                self.py,
-                self.module,
-                py_module,
-                &self.module_tags,
-                Rc::new(stmt_function_def),
-                py_function.unbind(),
-                case_filter,
-            ) {
-                Ok(test_function) => {
-                    if self.context.settings().test().strict_tags {
-                        let unknown = unknown_runtime_tags(
-                            test_function.function_statement(),
-                            test_function.diagnostic_range(),
-                            &self.module_body,
-                            &test_function.tags,
-                            self.context.settings().tags(),
-                        );
-                        if !unknown.is_empty() {
-                            for unknown in unknown {
-                                self.issues.push(DiscoveryIssue::Error(
-                                    DiscoveryError::UnknownTag {
-                                        source_file: self.module.source_file(),
-                                        name: unknown.name,
-                                        range: unknown.range,
-                                        suggestion: unknown.suggestion,
-                                    },
-                                ));
-                            }
+        let (py_function, method) =
+            if let Some((class_name, method_name)) = selector.split_once("::") {
+                let Ok(class) = py_module.getattr(class_name) else {
+                    self.issues
+                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: self.module.name().to_string(),
+                        reason: format!(
+                            "test class `{class_name}` was not found while discovering `{selector}`"
+                        ),
+                    }));
+                    return;
+                };
+                if !*self
+                    .valid_classes
+                    .entry(class_name.to_owned())
+                    .or_insert_with(|| {
+                        if let Err(error) = validate_test_class(&class, class_name) {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                    module_name: self.module.name().to_string(),
+                                    reason: error,
+                                }));
+                            return false;
+                        }
+                        true
+                    })
+                {
+                    return;
+                }
+                let py_function = match class.getattr(method_name) {
+                    Ok(function) => function,
+                    Err(error) => {
+                        self.issues
+                            .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                module_name: self.module.name().to_string(),
+                                reason: format!(
+                                    "test method `{selector}` could not be resolved: {error}"
+                                ),
+                            }));
+                        return;
+                    }
+                };
+                let has_receiver = !stmt_function_def.decorator_list.iter().any(|decorator| {
+                matches!(&decorator.expression, Expr::Name(name) if name.id == "staticmethod")
+            });
+                (
+                    py_function,
+                    Some(Method {
+                        class: class.unbind(),
+                        name: method_name.to_owned(),
+                        has_receiver,
+                    }),
+                )
+            } else {
+                (
+                    match py_module.getattr(stmt_function_def.name.to_string()) {
+                        Ok(function) => function,
+                        Err(error) => {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                    module_name: self.module.name().to_string(),
+                                    reason: format!(
+                                        "test function `{}` could not be resolved: {error}",
+                                        stmt_function_def.name
+                                    ),
+                                }));
                             return;
                         }
+                    },
+                    None,
+                )
+            };
+        match DiscoveredTestFunction::new_function(
+            self.py,
+            self.module,
+            py_module,
+            &self.module_tags,
+            Rc::new(stmt_function_def),
+            Binding {
+                selector,
+                function: py_function.unbind(),
+                method,
+            },
+            case_filter,
+        ) {
+            Ok(test_function) => {
+                if self.context.settings().test().strict_tags {
+                    let unknown = unknown_runtime_tags(
+                        test_function.function_statement(),
+                        test_function.diagnostic_range(),
+                        &self.module_body,
+                        &test_function.tags,
+                        self.context.settings().tags(),
+                    );
+                    if !unknown.is_empty() {
+                        for unknown in unknown {
+                            self.issues
+                                .push(DiscoveryIssue::Error(DiscoveryError::UnknownTag {
+                                    source_file: self.module.source_file(),
+                                    name: unknown.name,
+                                    range: unknown.range,
+                                    suggestion: unknown.suggestion,
+                                }));
+                        }
+                        return;
                     }
-                    self.module.add_test_function(test_function);
                 }
-                Err(error) => {
-                    self.issues
-                        .push(DiscoveryIssue::Error(DiscoveryError::Import {
-                            module_name: self.module.name().to_string(),
-                            reason: error.value(self.py).to_string(),
-                        }));
-                }
+                self.module.add_test_function(test_function);
+            }
+            Err(error) => {
+                self.issues
+                    .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                        module_name: self.module.name().to_string(),
+                        reason: error.value(self.py).to_string(),
+                    }));
             }
         }
     }
@@ -492,8 +633,11 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             self.module.module_path().clone()
         };
 
-        let source_text = match fs::read_to_string(utf8_file_name) {
-            Ok(source_text) => source_text,
+        let provider = match self
+            .fixture_providers
+            .load(utf8_file_name, self.context.python_version())
+        {
+            Ok(provider) => provider?,
             Err(err) => {
                 self.issues
                     .push(DiscoveryIssue::Error(DiscoveryError::ImportedFixture {
@@ -505,15 +649,11 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             }
         };
 
-        let stmt_function_def = find_function_statement(
-            &func_name,
-            function_first_line(&function),
-            &source_text,
-            self.context.python_version(),
-        )?;
+        let stmt_function_def =
+            find_function_statement(&func_name, function_first_line(&function), provider)?;
 
         let is_generator_function = is_generator(&stmt_function_def);
-        let source_file = SourceFileBuilder::new(utf8_file_name.as_str(), source_text).finish();
+        let source_file = provider.source_file.clone();
         let rejected_name = if is_conftest {
             name
         } else {
@@ -562,22 +702,27 @@ pub fn discover(
     context: &Context,
     py: Python,
     module: &mut DiscoveredModule,
-    module_body: Box<[Stmt]>,
-    test_function_defs: Vec<(StmtFunctionDef, Option<Vec<usize>>)>,
-    doctests: Vec<CollectedDoctest>,
-    fixture_function_defs: Vec<StmtFunctionDef>,
+    fixture_providers: &mut FixtureProviders,
+    definitions: ModuleDefinitions,
 ) -> Vec<DiscoveryIssue> {
+    let ModuleDefinitions {
+        body,
+        tests: test_function_defs,
+        doctests,
+        fixtures: fixture_function_defs,
+    } = definitions;
+
     let is_conftest = module
         .path()
         .file_name()
         .is_some_and(|name| name == "conftest.py");
 
-    let mut visitor = FunctionDefinitionVisitor::new(py, context, module, module_body);
+    let mut visitor = FunctionDefinitionVisitor::new(py, context, module, fixture_providers, body);
 
     let duplicate_test_indices = duplicate_definition_indices(
         &test_function_defs,
-        |(test_function_def, _)| test_function_def.name.to_string(),
-        |(test_function_def, _)| test_function_def.range,
+        |(_, _, selector)| selector.clone(),
+        |(test_function_def, _, _)| test_function_def.range,
         |name, first_definition, duplicate_definition| {
             visitor
                 .issues
@@ -590,7 +735,9 @@ pub fn discover(
         },
     );
 
-    for (index, (test_function_def, case_filter)) in test_function_defs.into_iter().enumerate() {
+    for (index, (test_function_def, case_filter, selector)) in
+        test_function_defs.into_iter().enumerate()
+    {
         if duplicate_test_indices.contains(&index) {
             continue;
         }
@@ -605,7 +752,7 @@ pub fn discover(
             continue;
         }
 
-        visitor.process_test_function(test_function_def, case_filter);
+        visitor.process_test_function(test_function_def, case_filter, selector);
     }
 
     visitor.process_doctests(doctests);
@@ -732,6 +879,83 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
         .ok()
 }
 
+/// Reject setup that would silently change test behavior if skipped.
+fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), String> {
+    for lifecycle in [
+        "setup_method",
+        "teardown_method",
+        "setup_class",
+        "teardown_class",
+    ] {
+        if class.getattr(lifecycle).is_ok() {
+            return Err(format!(
+                "test class `{name}` uses unsupported xUnit lifecycle method `{lifecycle}`"
+            ));
+        }
+    }
+    let object = class.py().get_type::<PyAny>();
+    for key in ["__init__", "__new__"] {
+        if class
+            .getattr(key)
+            .and_then(|value| Ok(!value.is(&object.getattr(key)?)))
+            .unwrap_or(true)
+        {
+            return Err(format!(
+                "test class `{name}` defines a custom constructor. Move setup into fixtures."
+            ));
+        }
+    }
+    if let Some(fixture) = class_autouse_fixture(class)
+        .map_err(|err| format!("could not inspect test class `{name}`: {err}"))?
+    {
+        return Err(format!(
+            "test class `{name}` uses unsupported autouse fixture `{fixture}`. Karva cannot run this class without its setup and teardown."
+        ));
+    }
+    Ok(())
+}
+
+/// Inspect raw attributes in resolution order without invoking descriptors.
+fn class_autouse_fixture(class: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let pytest_fixture = loaded_pytest_fixture_type(class.py());
+    let mut seen = HashSet::new();
+    for base in class.getattr("__mro__")?.try_iter()? {
+        let base = base?;
+        if base.is(class.py().get_type::<PyAny>()) {
+            break;
+        }
+        for item in base
+            .getattr("__dict__")?
+            .call_method0("items")?
+            .try_iter()?
+        {
+            let (name, value) = item?.extract::<(String, Bound<'_, PyAny>)>()?;
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let autouse = if let Ok(fixture) = value.cast::<FixtureFunctionDefinition>() {
+                fixture.borrow().auto_use
+            } else if value.is_exact_instance_of::<PyFunction>()
+                || pytest_fixture
+                    .as_ref()
+                    .is_some_and(|ty| value.is_exact_instance(ty))
+            {
+                value
+                    .getattr("_fixture_function_marker")
+                    .or_else(|_| value.getattr("_pytestfixturefunction"))
+                    .and_then(|marker| marker.getattr("autouse")?.is_truthy())
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if autouse {
+                return Ok(Some(name));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.
 fn loaded_pytest_fixture_type(py: Python<'_>) -> Option<Bound<'_, PyAny>> {
     let modules = py
@@ -762,25 +986,17 @@ fn is_fixture_value(value: &Bound<'_, PyAny>) -> bool {
 fn find_function_statement(
     name: &str,
     first_line: Option<usize>,
-    source_text: &str,
-    python_version: PythonVersion,
+    provider: &FixtureProvider,
 ) -> Option<Rc<StmtFunctionDef>> {
-    let mut parse_options = ParseOptions::from(Mode::Module);
-
-    parse_options = parse_options.with_target_version(python_version);
-
-    let parsed = parse_unchecked(source_text, parse_options).try_into_module()?;
-
-    let module = parsed.into_syntax();
-    let definitions = matching_module_functions(&module.body, name);
+    let definitions = matching_module_functions(&provider.body, name);
     let definition = if let [definition] = definitions.as_slice() {
         *definition
     } else {
         let first_line = first_line?;
-        let lines = LineIndex::from_source_text(source_text);
+        let source = provider.source_file.to_source_code();
         definitions
             .into_iter()
-            .find(|definition| lines.line_index(definition.range.start()).get() == first_line)?
+            .find(|definition| source.line_index(definition.range.start()).get() == first_line)?
     };
     Some(Rc::new(definition.clone()))
 }

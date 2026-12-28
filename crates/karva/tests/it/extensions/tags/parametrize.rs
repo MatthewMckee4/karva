@@ -2933,7 +2933,7 @@ def test_autouse():
 }
 
 #[rstest]
-fn rejects_indirect_pytest_parameters(
+fn resolves_indirect_pytest_parameters(
     #[values("True", "indirect=True", "indirect=['client']")] option: &str,
 ) {
     let context = TestContext::with_file(
@@ -2943,26 +2943,23 @@ fn rejects_indirect_pytest_parameters(
 import pytest
 
 @pytest.fixture
-def client():
-    return "built"
+def client(request):
+    return "built-" + request.param
 
 @pytest.mark.parametrize("client", ["raw"], {option})
 def test_client(client):
-    assert client == "raw"
+    assert client == "built-raw"
 "#
         ),
     );
     assert_cmd_snapshot!(context.command(), @"
-    success: false
-    exit_code: 1
+    success: true
+    exit_code: 0
     ----- stdout -----
         Starting 1 test across 1 worker
-    diagnostics:
-
-    error[failed-to-import-module]: Failed to import python module `test`: Karva does not support indirect pytest parametrization. Use direct parameters or run this test with pytest.
-
+            PASS [TIME] test::test_client('raw')
     ────────────
-         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
 
     ----- stderr -----
     ");

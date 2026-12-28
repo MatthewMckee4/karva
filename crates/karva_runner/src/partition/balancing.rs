@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use karva_cli::PartitionSelection;
-use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 
 use super::collection::{TestInfo, collect_test_paths_recursive};
 use super::ordering::{order_tests_for_partitioning, seeded_order_key};
-use super::{Partition, TestOrdering};
+use super::{Partition, StaticFilter, TestOrdering};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 /// Tests sharing one module import, weighted as a unit before large groups split.
@@ -58,7 +57,7 @@ pub fn select_tests(
     last_failed_cache: &HashSet<TestCacheKey>,
     last_failed: LastFailedSelection,
     partition_selection: Option<PartitionSelection>,
-    filter: &FiltersetSet,
+    filter: &mut StaticFilter<'_>,
 ) -> Vec<TestInfo> {
     let mut test_infos = Vec::new();
     collect_test_paths_recursive(package, &mut test_infos, previous_durations, filter);
@@ -282,17 +281,25 @@ fn find_lightest_partition(partitions: &[Partition]) -> usize {
 fn is_cached_failure<'a>(
     test: &TestInfo,
     last_failed: &'a HashSet<TestCacheKey>,
-    failed_function_roots: &OnceCell<HashSet<&'a str>>,
+    failed_function_roots: &OnceCell<HashSet<(&'a str, Option<usize>)>>,
 ) -> bool {
     last_failed.contains(test.qualified_name.as_str())
         || last_failed.contains(test.identity.function_root.as_ref())
-        || (test.qualified_name == test.identity.function_root.as_ref()
-            && failed_function_roots
-                .get_or_init(|| {
-                    last_failed
-                        .iter()
-                        .map(TestCacheKey::test_function_name)
-                        .collect()
-                })
-                .contains(test.identity.function_root.as_ref()))
+        || failed_function_roots
+            .get_or_init(|| {
+                last_failed
+                    .iter()
+                    .flat_map(|key| {
+                        let function = key.test_function_name();
+                        [
+                            Some((function, None)),
+                            key.fixture_case_group()
+                                .map(|group| (function, Some(group))),
+                        ]
+                        .into_iter()
+                        .flatten()
+                    })
+                    .collect()
+            })
+            .contains(&(test.identity.function_root.as_ref(), test.case_index))
 }

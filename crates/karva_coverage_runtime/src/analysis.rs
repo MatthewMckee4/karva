@@ -41,10 +41,12 @@ impl SourceAnalysis<'_> {
     ) -> io::Result<BTreeMap<String, FileEntry>> {
         let mut files = BTreeMap::new();
         for path in walk_source_files(roots) {
-            if is_measured(&path) {
+            // Errors show ordinary paths wherever Windows can still open them.
+            let path = dunce::simplified(&path);
+            if is_measured(path) {
                 continue;
             }
-            if let Some((file, _)) = self.analyze(&path)? {
+            if let Some((file, _)) = self.analyze(path)? {
                 files.insert(path.to_string_lossy().into_owned(), file);
             }
         }

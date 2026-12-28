@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use karva_metadata::filter::{FiltersetSet, StaticTestName};
 use karva_python_semantic::TestCacheKey;
+
+use super::pruning::StaticFilter;
 
 /// Test metadata needed to filter, group, weight, and dispatch one test.
 #[derive(Debug, Clone)]
@@ -38,11 +39,8 @@ pub(super) struct TestIdentity {
     /// Qualified name without a statically known `[idx]` suffix.
     pub(super) function_root: Arc<str>,
 
-    /// Whether the active filter rejects every case, judging by name alone.
+    /// Whether the active filter provably rejects every case this can report.
     pub(super) excluded: bool,
-
-    /// Whether source alone establishes the results of every test in the module.
-    pub(super) predictable: bool,
 }
 
 /// Recursively collect test metadata from package and subpackages.
@@ -50,7 +48,7 @@ pub(super) fn collect_test_paths_recursive(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
     previous_durations: &HashMap<TestCacheKey, Duration>,
-    filter: &FiltersetSet,
+    filter: &mut StaticFilter<'_>,
 ) {
     collect_with_benchmark_policy(package, test_infos, previous_durations, filter, false);
 }
@@ -60,7 +58,7 @@ fn collect_with_benchmark_policy(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
     previous_durations: &HashMap<TestCacheKey, Duration>,
-    filter: &FiltersetSet,
+    filter: &mut StaticFilter<'_>,
     inherited_benchmark: bool,
 ) {
     let inherited_benchmark = inherited_benchmark
@@ -72,25 +70,30 @@ fn collect_with_benchmark_policy(
         let benchmark = inherited_benchmark || module.uses_benchmark();
         let module_name: Arc<str> = module.path.module_name().into();
         let module_path = module.path.path();
-        let predictable = module.has_predictable_results();
-        for test_fn_def in &module.test_function_defs {
-            let function_name = test_fn_def.name.as_str();
+        let evidence = filter.name_evidence(module);
+        for (index, test_fn_def) in module.test_function_defs.iter().enumerate() {
+            let function_name = module.test_selector(index, test_fn_def);
             let qualified_function: Arc<str> = format!("{module_name}::{function_name}").into();
             let identity = Arc::new(TestIdentity {
                 benchmark,
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
-                excluded: filter.excludes(if module.has_exact_test_name(test_fn_def) {
-                    StaticTestName::Exact(&qualified_function)
-                } else {
-                    StaticTestName::MaybeParametrized(&qualified_function)
-                }),
+                excluded: filter.excludes(module, test_fn_def, evidence, &qualified_function),
                 function_root: qualified_function,
-                predictable,
             });
             let case_count = module.count_parametrize_cases(test_fn_def);
 
-            if let Some(case_count) = case_count
+            if let Some(selected) = module.selected_cases(index) {
+                for &idx in selected {
+                    let qualified_name = format!("{}[{idx}]", identity.function_root);
+                    test_infos.push(TestInfo {
+                        identity: Arc::clone(&identity),
+                        duration: previous_durations.get(qualified_name.as_str()).copied(),
+                        qualified_name,
+                        case_index: Some(idx),
+                    });
+                }
+            } else if let Some(case_count) = case_count
                 && case_count > 0
             {
                 let fallback_duration = u32::try_from(case_count).ok().and_then(|case_count| {
@@ -133,7 +136,6 @@ fn collect_with_benchmark_policy(
                 selector: format!("{module_path}::{function_name}").into(),
                 function_root: qualified_function,
                 excluded: false,
-                predictable,
             });
             test_infos.push(TestInfo {
                 duration: previous_durations

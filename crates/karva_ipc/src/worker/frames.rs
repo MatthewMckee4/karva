@@ -1,9 +1,12 @@
 //! Borrowed hot-path frames matching the owned worker protocol.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use karva_diagnostic::{TestCaseOutcome, TestCaseResult};
-use karva_python_semantic::{QualifiedFunctionName, QualifiedTestName, TestCacheKey};
+use karva_python_semantic::{
+    ParameterCase, QualifiedFunctionName, QualifiedTestName, TestCacheKey,
+};
 use serde::Serialize;
 
 /// Borrows one checkpoint identity without constructing its cache-key string.
@@ -14,7 +17,7 @@ pub(super) fn checkpoint(
     BorrowedCheckpointFrame::TestCheckpoint {
         parameters: test_name.parameters(),
         function_name: include_function.then(|| test_name.function_name()),
-        case_index: test_name.case_index(),
+        case_index: test_name.case(),
     }
 }
 
@@ -33,6 +36,7 @@ pub(super) fn completion<'a>(
             cache_key,
             module_name: result.module_name(),
             name: result.name(),
+            parameter_indices: result.parameter_indices(),
             duration: result.duration(),
         }
     } else {
@@ -56,7 +60,7 @@ enum BorrowedCheckpointFrame<'a> {
 
         /// Stable parameter expansion index.
         #[serde(rename = "i", skip_serializing_if = "Option::is_none")]
-        case_index: Option<usize>,
+        case_index: Option<ParameterCase>,
     },
 }
 
@@ -76,6 +80,10 @@ enum BorrowedEventFrame<'a> {
         /// Dotted module identity.
         #[serde(rename = "m")]
         module_name: &'a str,
+
+        /// Zero-based declaration index of each parametrized argument, independent of execution order.
+        #[serde(rename = "i", skip_serializing_if = "BTreeMap::is_empty")]
+        parameter_indices: &'a BTreeMap<String, usize>,
 
         /// Module-relative display name.
         #[serde(rename = "n")]
@@ -126,7 +134,7 @@ mod tests {
         let owned = WireMessage::TestCheckpoint {
             parameters: test_name.parameters().map(str::to_owned),
             function_name: include_function.then(|| test_name.function_name().to_string()),
-            case_index: test_name.case_index(),
+            case_index: test_name.case(),
         };
 
         assert_eq!(
@@ -141,11 +149,17 @@ mod tests {
         #[values(TestCaseOutcome::Passed, TestCaseOutcome::Skipped { reason: None })]
         outcome: TestCaseOutcome,
         #[values(false, true)] has_output: bool,
+        #[values(false, true)] indexed: bool,
     ) {
         let test_name = QualifiedTestName::new(QualifiedFunctionName::new(
             "test_example".to_string(),
             ModulePath::new_with_name("test.py", "tests.test".to_string()),
         ));
+        let test_name = if indexed {
+            test_name.with_parameter_indices([("value".to_owned(), 1)].into())
+        } else {
+            test_name
+        };
         let cache_key = test_name.cache_key();
         let result: TestCaseResult = TestCaseResult::new(
             &test_name,
@@ -160,6 +174,7 @@ mod tests {
                 cache_key,
                 module_name: result.module_name().to_string(),
                 name: result.name().to_string(),
+                parameter_indices: result.parameter_indices().clone(),
                 duration: result.duration(),
             }
         } else {

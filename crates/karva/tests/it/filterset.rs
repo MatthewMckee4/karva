@@ -1200,6 +1200,280 @@ fn filter_loads_files_that_might_match(
     ");
 }
 
+/// Fixture parameters name tests whether the fixture is local, inherited, or imported.
+#[rstest]
+fn filter_matches_fixture_parameters_from_any_source(
+    #[values(
+        "test(~pg)",
+        "test(/pg/)",
+        "test(#*pg*)",
+        "(test(~lite) | test(~pg)) - test(~lite)"
+    )]
+    filter: &str,
+) {
+    let context = fixture_parameter_context();
+
+    assert_cmd_snapshot!(
+        context
+            .command_no_parallel()
+            .args(["--status-level=all", "-E", filter]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_imported::test_c('pg')
+            SKIP [TIME] test_imported::test_c('lite')
+            PASS [TIME] test_local::test_a('pg')
+            SKIP [TIME] test_local::test_a('lite')
+            PASS [TIME] inherited.test_inherited::test_b('pg')
+            SKIP [TIME] inherited.test_inherited::test_b('lite')
+    ────────────
+         Summary [TIME] 6 tests run: 3 passed, 3 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn filter_excludes_fixture_parameters_from_any_source() {
+    let context = fixture_parameter_context();
+    let run = |filter: &str| {
+        let mut command = context.command_no_parallel();
+        command.args(["--status-level=all", "-E", filter]);
+        command
+    };
+
+    assert_cmd_snapshot!(run("test(~missing)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            SKIP [TIME] test_imported::test_c('pg')
+            SKIP [TIME] test_imported::test_c('lite')
+            SKIP [TIME] test_local::test_a('pg')
+            SKIP [TIME] test_local::test_a('lite')
+            SKIP [TIME] inherited.test_inherited::test_b('pg')
+            SKIP [TIME] inherited.test_inherited::test_b('lite')
+    ────────────
+         Summary [TIME] 6 tests run: 0 passed, 6 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(=test_imported::test_other)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            SKIP [TIME] test_imported::test_c
+            SKIP [TIME] test_local::test_a('pg')
+            SKIP [TIME] test_local::test_a('lite')
+            SKIP [TIME] inherited.test_inherited::test_b('pg')
+            SKIP [TIME] inherited.test_inherited::test_b('lite')
+    ────────────
+         Summary [TIME] 5 tests run: 0 passed, 5 skipped
+
+    ----- stderr -----
+    ");
+}
+
+fn fixture_parameter_context() -> TestContext {
+    let fixture = |options: &str| {
+        format!(
+            "import karva\n@karva.fixture(params=['pg', 'lite']{options})\n\
+             def database(request): return request.param\n"
+        )
+    };
+    let context = TestContext::with_file("plugin.py", fixture(", auto_use=True"));
+    context.write_file(
+        "test_local.py",
+        format!("{}def test_a(database): pass\n", fixture("")),
+    );
+    context.write_file("inherited/conftest.py", fixture(", auto_use=True"));
+    context.write_file("inherited/test_inherited.py", "def test_b(): pass\n");
+    context.write_file(
+        "test_imported.py",
+        "from plugin import database\ndef test_c(): pass\n",
+    );
+    context
+}
+
+/// Test classes match by class or method name, wherever their methods are defined.
+#[test]
+fn filter_matches_test_classes() {
+    let context = TestContext::with_files([
+        (
+            "plugin.py",
+            "class Base:\n    def test_shared(self): pass\nclass TestPlugin(Base): pass\n",
+        ),
+        (
+            "test_classes.py",
+            r"
+from plugin import Base, TestPlugin
+
+class Shared:
+    def test_shared(self): pass
+
+class TestLocal:
+    def test_own(self): pass
+
+class TestInherited(Shared): pass
+
+class TestImported(Base): pass
+",
+        ),
+        ("test_plain.py", "def test_plain(): pass\n"),
+    ]);
+
+    let run = |filter: &str| {
+        let mut command = context.command_no_parallel();
+        command.args(["--status-level=pass", "-E", filter]);
+        command
+    };
+
+    assert_cmd_snapshot!(run("test(~TestLocal)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] test_classes::TestLocal::test_own
+    ────────────
+         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(~test_shared)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] plugin::TestPlugin::test_shared
+            PASS [TIME] test_classes::TestInherited::test_shared
+    ────────────
+         Summary [TIME] 4 tests run: 2 passed, 2 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(=test_classes::TestImported::test_shared)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+    ────────────
+         Summary [TIME] 4 tests run: 0 passed, 4 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(~TestInherited) & test(~test_shared)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] test_classes::TestInherited::test_shared
+    ────────────
+         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(=test_classes::TestLocal::test_missing)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+    ────────────
+         Summary [TIME] 4 tests run: 0 passed, 4 skipped
+
+    ----- stderr -----
+    ");
+}
+
+/// Unseen fixtures can only extend a name, so another test's exact name still excludes.
+#[test]
+fn filter_loads_files_whose_parameters_are_unknown() {
+    let context = TestContext::with_files([
+        (
+            "plugin.py",
+            "import karva\n@karva.fixture(auto_use=True)\ndef resource(): pass\n",
+        ),
+        ("tests/conftest.py", "from plugin import resource\n"),
+        ("tests/test_a.py", "def test_alpha(): pass\n"),
+        (
+            "tests/test_b.py",
+            "print('loaded')\ndef test_beta(): pass\n",
+        ),
+    ]);
+    let run = |filter: &str| {
+        let mut command = context.command_no_parallel();
+        command.args(["-s", "-E", filter]);
+        command
+    };
+
+    assert_cmd_snapshot!(run("test(=tests.test_a::test_alpha)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] tests.test_a::test_alpha
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("test(~alpha)"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+    loaded
+            PASS [TIME] tests.test_a::test_alpha
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn filter_loads_files_that_might_report_other_tests(
+    #[values(
+        "class TestMore:\n    value = 1",
+        "from plugin import *",
+        "from plugin import test_more",
+        "def pytest_generate_tests(metafunc): pass",
+        "globals()['test_more'] = print"
+    )]
+    source: &str,
+) {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_alpha(): pass\n"),
+        ("plugin.py", "def test_more(): pass\n"),
+    ]);
+    context.write_file("test_b.py", format!("{source}\n{BROKEN_MODULE}"));
+
+    assert_cmd_snapshot!(
+        context
+            .command_no_parallel()
+            .args(["-E", "test(=test_a::test_alpha)"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 4 tests across 1 worker
+            PASS [TIME] test_a::test_alpha
+
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_b`: No module named 'missing_dependency'
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
 #[test]
 fn filter_loads_every_file_for_coverage_and_strict_tags() {
     let context = TestContext::with_files([

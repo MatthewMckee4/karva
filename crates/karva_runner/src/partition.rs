@@ -18,7 +18,7 @@ use collection::{TestIdentity, TestInfo};
 use karva_python_semantic::TestCacheKey;
 #[cfg(test)]
 use ordering::order_tests_for_partitioning;
-pub use pruning::prune_excluded_modules;
+pub use pruning::{StaticFilter, prune_excluded_modules};
 pub use recovery::{CompletedTestIndex, UnattributedCrashRecovery};
 
 /// Ordering strategy for partition inputs.
@@ -128,9 +128,10 @@ impl Partition {
 
     /// Whether this assignment contains a cached failure eligible for priority scheduling.
     pub(super) fn has_cached_failure(&self, last_failed: &HashSet<TestCacheKey>) -> bool {
+        let groups = failed_fixture_groups(last_failed);
         self.tests
             .iter()
-            .any(|test| is_scheduled_failure(test, last_failed))
+            .any(|test| is_scheduled_failure(test, last_failed, &groups))
     }
 
     /// Whether this assignment has any worker selectors.
@@ -146,8 +147,9 @@ impl Partition {
         last_failed: &HashSet<TestCacheKey>,
         previous_durations: &HashMap<TestCacheKey, Duration>,
     ) {
+        let groups = failed_fixture_groups(last_failed);
         self.tests.sort_by_cached_key(|test| {
-            let failed = is_scheduled_failure(test, last_failed);
+            let failed = is_scheduled_failure(test, last_failed, &groups);
             let duration = scheduled_duration(test, previous_durations);
             if failed {
                 (Reverse(failed), duration, None)
@@ -175,10 +177,24 @@ impl Partition {
     }
 }
 
-fn is_scheduled_failure(test: &ScheduledTest, last_failed: &HashSet<TestCacheKey>) -> bool {
+fn failed_fixture_groups(last_failed: &HashSet<TestCacheKey>) -> HashSet<(&str, usize)> {
+    last_failed
+        .iter()
+        .filter_map(|key| Some((key.test_function_name(), key.fixture_case_group()?)))
+        .collect()
+}
+
+fn is_scheduled_failure(
+    test: &ScheduledTest,
+    last_failed: &HashSet<TestCacheKey>,
+    groups: &HashSet<(&str, usize)>,
+) -> bool {
     let key = test.cache_key();
     last_failed.contains(&key)
         || last_failed.contains(&TestCacheKey::function_name(key.test_function_name()))
+        || test
+            .case_index
+            .is_some_and(|case| groups.contains(&(key.test_function_name(), case)))
 }
 
 fn scheduled_duration(
@@ -202,7 +218,13 @@ pub fn scheduled_test_count(package: &karva_collector::CollectedPackage) -> usiz
             module
                 .test_function_defs
                 .iter()
-                .map(|test| module.count_parametrize_cases(test).unwrap_or(1).max(1))
+                .enumerate()
+                .map(|(index, test)| {
+                    module.selected_cases(index).map_or_else(
+                        || module.count_parametrize_cases(test).unwrap_or(1).max(1),
+                        <[usize]>::len,
+                    )
+                })
                 .fold(module.doctests.len(), usize::saturating_add)
         })
         .fold(0usize, usize::saturating_add);

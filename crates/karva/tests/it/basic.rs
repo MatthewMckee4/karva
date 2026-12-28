@@ -3897,42 +3897,67 @@ def test_typeerror():
 }
 
 #[test]
-fn rejects_unsupported_class_method_selector() {
+fn runs_pytest_style_classes_with_fixtures_and_parameters() {
     let context = TestContext::with_file(
         "test.py",
-        indoc! {r"
+        indoc! {r#"
+            import karva
+
+            @karva.fixture
+            def value():
+                return 41
+
             class TestCheckout:
-                def test_total(self): assert True
-        "},
+                def test_total(self, value):
+                    assert value + 1 == 42
+
+                @karva.tags.parametrize("number", [1, 2])
+                def test_positive(self, number):
+                    assert number > 0
+
+            def test_module_level():
+                assert True
+        "#},
     );
-    assert_cmd_snapshot!(context.command().arg("test.py::TestCheckout::test_total"), @"
-    success: false
-    exit_code: 2
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
     ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::TestCheckout::test_total(value=41)
+            PASS [TIME] test::TestCheckout::test_positive(number=1)
+            PASS [TIME] test::TestCheckout::test_positive(number=2)
+            PASS [TIME] test::test_module_level
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
 
     ----- stderr -----
-    karva failed
-      Cause: test selector `<temp_dir>/test.py::TestCheckout::test_total` is unsupported: Karva only runs top-level test functions; use `path.py::test_function` instead of a class or nested selector
     ");
 }
 
 #[test]
-fn rejects_unsupported_class_method_selector_with_case_index() {
+fn selects_a_class_method_and_parameter_case() {
     let context = TestContext::with_file(
         "test.py",
-        indoc! {r"
+        indoc! {r#"
+            import karva
+
             class TestCheckout:
-                def test_total(self): assert True
-        "},
+                @karva.tags.parametrize("number", [1, 2])
+                def test_positive(self, number):
+                    assert number > 0
+        "#},
     );
-    assert_cmd_snapshot!(context.command().arg("test.py::TestCheckout::test_total[0]"), @"
-    success: false
-    exit_code: 2
+    assert_cmd_snapshot!(context.command_no_parallel().args(["test.py::TestCheckout::test_positive[1]"]), @"
+    success: true
+    exit_code: 0
     ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::TestCheckout::test_positive(number=2)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
 
     ----- stderr -----
-    karva failed
-      Cause: test selector `<temp_dir>/test.py::TestCheckout::test_total[0]` is unsupported: Karva only runs top-level test functions; use `path.py::test_function` instead of a class or nested selector
     ");
 }
 
@@ -3979,95 +4004,6 @@ def test_fresh_import():
     ----- stdout -----
         Starting 1 test across 1 worker
             PASS [TIME] test_imports::test_fresh_import
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn warns_about_test_class_once_when_selectors_share_a_file_with_whole_selection() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_a(): pass
-def test_b(): pass
-def test_c(): pass
-
-class TestGroup:
-    def test_method(self): assert False
-",
-    );
-    let selectors = ["test.py::test_b", "test.py::test_a"];
-
-    assert_cmd_snapshot!(context.command_no_parallel().args(selectors), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 2 tests across 1 worker
-            PASS [TIME] test::test_a
-            PASS [TIME] test::test_b
-    ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-    assert_cmd_snapshot!(
-        context.command_no_parallel().args(selectors).args(["test.py", "."]),
-        @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    warning[unsupported-test-class]: Karva does not collect test class `TestGroup` in `test.py`. Move its tests to module-level functions.
-        Starting 3 tests across 1 worker
-            PASS [TIME] test::test_a
-            PASS [TIME] test::test_b
-            PASS [TIME] test::test_c
-    ────────────
-         Summary [TIME] 3 tests run: 3 passed, 0 skipped
-
-    ----- stderr -----
-    "
-    );
-}
-
-#[test]
-fn warns_about_uncollected_test_classes() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-def test_function(): pass
-
-class TestGroup:
-    def test_method(self): assert False
-
-class TestHelper:
-    def helper(self): pass
-
-class TestDisabled:
-    __test__ = False
-    def test_method(self): pass
-",
-    );
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-    warning[unsupported-test-class]: Karva does not collect test class `TestGroup` in `test.py`. Move its tests to module-level functions.
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_function
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-    assert_cmd_snapshot!(context.command().arg("test.py::test_function"), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_function
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
 

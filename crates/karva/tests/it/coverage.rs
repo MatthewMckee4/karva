@@ -2035,6 +2035,79 @@ fn test_cov_context_attributes_one_line_functions_consistently() {
     );
 }
 
+/// Python 3.13 and later report a one-line function only while a tool receives
+/// `PY_START`, which must include its first call.
+#[test]
+fn test_cov_context_attributes_one_line_functions_under_other_tools() {
+    let context = TestContext::with_files([
+        (
+            "src/app.py",
+            indoc! {r"
+                def profiled(): return 1
+                def hooked(): return 1
+                def monitored(): return 1
+            "},
+        ),
+        (
+            "test_tools.py",
+            indoc! {r"
+                import cProfile
+                import sys
+
+                from src.app import hooked, monitored, profiled
+
+                def test_profiler():
+                    assert cProfile.Profile().runcall(profiled) == 1
+
+                def test_hook():
+                    sys.setprofile(lambda *args: None)
+                    hooked()
+                    sys.setprofile(None)
+
+                def test_monitoring():
+                    if sys.version_info >= (3, 12):
+                        monitoring = sys.monitoring
+                        event = monitoring.events.PY_START
+                        monitoring.use_tool_id(4, 'test')
+                        monitoring.register_callback(4, event, lambda *args: monitoring.DISABLE)
+                        monitoring.set_events(4, event)
+                        monitored()
+                        monitoring.set_events(4, 0)
+                        monitoring.free_tool_id(4)
+                    else:
+                        monitored()
+            "},
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args([
+        "--cov=src",
+        "--cov-context=test",
+        "--cov-report=json",
+        "--status-level=none",
+        "test_tools.py",
+    ]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+
+    let report: serde_json::Value =
+        serde_json::from_str(&context.read_file("coverage.json")).expect("coverage report");
+    assert_eq!(
+        report["files"]["src/app.py"]["contexts"],
+        serde_json::json!({
+            "1": ["session", "test_tools::test_profiler|run"],
+            "2": ["session", "test_tools::test_hook|run"],
+            "3": ["session", "test_tools::test_monitoring|run"],
+        })
+    );
+}
+
 #[test]
 fn test_cov_branch_context_survives_exceptions_through_unmeasured_code() {
     let context = TestContext::with_files([
@@ -3184,6 +3257,72 @@ def test_false():
     src/unexecuted.py       4      4        2        0      0%   2-5, 3->4, 3->5
     [LONG-LINE]
     TOTAL                   9      4        4        0     54%
+
+    ----- stderr -----
+    ");
+}
+
+/// Overlapping roots, path aliases, and working-directory changes in workers must
+/// not make the controller report a source twice or lose one.
+#[rstest]
+fn test_cov_reports_each_source_once(#[values(1, 3)] workers: usize) {
+    let context = TestContext::with_files([
+        ("src/pkg/used.py", "VALUE = 1\n"),
+        ("src/pkg/aliased.py", "VALUE = 1\n"),
+        ("src/pkg/unused.py", "VALUE = 1\n"),
+        (
+            "tests/test_alias.py",
+            r"
+import runpy
+
+def test_alias():
+    runpy.run_path('src/../src/./pkg/aliased.py')
+",
+        ),
+        (
+            "tests/test_chdir.py",
+            r"
+import runpy
+
+def test_chdir(monkeypatch):
+    monkeypatch.chdir('src/pkg')
+    runpy.run_path('used.py')
+",
+        ),
+        (
+            "tests/test_create.py",
+            r"
+from pathlib import Path
+
+def test_create():
+    Path('src/pkg/created.py').write_text('VALUE = 1')
+",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context.command()
+            .arg(format!("--num-workers={workers}"))
+            .arg("--cov=src")
+            .arg("--cov=src/pkg")
+            .arg("--cov=./src/../src/pkg/unused.py")
+            .arg("--status-level=none")
+            .arg("tests"),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    Name                 Stmts   Miss   Cover
+    [LONG-LINE]
+    src/pkg/aliased.py       1      0    100%
+    src/pkg/created.py       1      1      0%
+    src/pkg/unused.py        1      1      0%
+    src/pkg/used.py          1      0    100%
+    [LONG-LINE]
+    TOTAL                    4      2     50%
 
     ----- stderr -----
     ");

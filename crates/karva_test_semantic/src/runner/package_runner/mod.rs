@@ -5,26 +5,29 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use karva_coverage_runtime::CoverageSession;
-use karva_python_semantic::QualifiedTestName;
+use karva_python_semantic::{QualifiedFunctionName, QualifiedTestName};
 use pyo3::prelude::*;
 
 use crate::diagnostic::invalid_parametrize_diagnostic;
 use crate::discovery::{DiscoveredModule, DiscoveredPackage, DiscoveredTestFunction};
 use crate::extensions::fixtures::FixtureScope;
 use crate::output_capture::{PythonStdinCapture, StdinCapture};
-use crate::runner::fixture_resolver::FixturePlanCompiler;
+use crate::runner::fixture_resolver::{FixturePlanCompiler, indirect_fixture_definition};
 use crate::runner::scoped_storage::ScopeKey;
 use crate::runner::test_iterator::{CompiledTestPlan, PendingTestPlan, TestVariantIterator};
-use crate::runner::{FinalizerCache, FixtureCache};
 use crate::unhandled_exceptions::UnhandledExceptionCapture;
 use crate::{Context, RunState};
+use fixture::FixtureRuntime;
 
 mod failure;
 mod fixture;
 mod outcome;
+mod request;
 mod variant;
 
+pub(super) use fixture::FixtureInstance;
 pub use fixture::{FixtureCallError, FixtureChainEntry};
+pub use request::FixtureRequestState;
 
 use failure::TestError;
 
@@ -38,6 +41,12 @@ struct TestContext<'a> {
     module: &'a DiscoveredModule,
     test: &'a DiscoveredTestFunction,
     case_index: Option<usize>,
+    /// First consumer of a shared fixture, or this test's original position.
+    order: usize,
+    /// Number of parameter values shared with the other consumers in this group.
+    rounds: usize,
+    /// Local combinations consumed before switching to the next test.
+    batch: usize,
 }
 
 /// Tracks selected-test counts and start order for scope cleanup.
@@ -88,10 +97,8 @@ pub struct PackageRunner<'context, 'settings> {
     context: &'context Context<'settings>,
     /// Result accumulator exclusively owned by this runner during execution.
     state: &'context mut RunState,
-    /// Fixture values retained until their declared scope completes.
-    fixture_cache: FixtureCache,
-    /// Fixture finalizers retained until their declared scope completes.
-    finalizer_cache: FinalizerCache,
+    /// Fixture values and finalizers retained until their declared scope completes.
+    fixtures: Rc<FixtureRuntime>,
     /// Active coverage session for this worker, when coverage is enabled.
     coverage: Option<&'context CoverageSession>,
     /// Worker-wide capture whose attempt attribution follows this runner.
@@ -103,6 +110,7 @@ pub struct PackageRunner<'context, 'settings> {
 
     /// Module whose scoped fixtures are currently being prepared or executed.
     active_module: Option<Utf8PathBuf>,
+    indirect_fixtures: HashSet<QualifiedFunctionName>,
     /// Process stdin guard shared by all captured test attempts in this worker.
     stdin_capture: Option<StdinCapture>,
     /// Python stdin guard shared by all captured test attempts in this worker.
@@ -120,13 +128,13 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         Self {
             context,
             state,
-            fixture_cache: FixtureCache::default(),
-            finalizer_cache: FinalizerCache::default(),
+            fixtures: Rc::default(),
             coverage,
             exception_capture,
             failed_count: 0,
             reported_fixture_errors: HashSet::new(),
             active_module: None,
+            indirect_fixtures: HashSet::new(),
             stdin_capture: None,
             python_stdin_capture: None,
         }
@@ -198,8 +206,14 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut child_parents = parents.to_vec();
         child_parents.push(package);
 
+        let indirect_fixtures = HashSet::new();
         for module in package.modules().values() {
-            let mut compiler = FixturePlanCompiler::new(&child_parents, module, package.path());
+            let mut compiler = FixturePlanCompiler::new(
+                &child_parents,
+                module,
+                package.path(),
+                &indirect_fixtures,
+            );
             for test in module.test_functions() {
                 let Some(statement) = test.function_statement() else {
                     continue;
@@ -234,18 +248,43 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         valid
     }
 
+    fn collect_indirect_fixtures(
+        package: &DiscoveredPackage,
+        parents: &[&DiscoveredPackage],
+        fixtures: &mut HashSet<QualifiedFunctionName>,
+    ) {
+        let mut chain = parents.to_vec();
+        chain.push(package);
+        for module in package.modules().values() {
+            let names = module
+                .test_functions()
+                .iter()
+                .flat_map(|test| test.tags.indirect_fixture_names());
+            fixtures.extend(
+                names
+                    .filter_map(|name| indirect_fixture_definition(&chain, module, name))
+                    .cloned(),
+            );
+        }
+        for package in package.packages().values() {
+            Self::collect_indirect_fixtures(package, &chain, fixtures);
+        }
+    }
+
     /// Compiles every test fixture graph before any fixture code executes.
     fn compile_test_plans(
         py: Python<'_>,
         package: &DiscoveredPackage,
         parents: &[&DiscoveredPackage],
         plans: &mut CompiledTestPlans,
+        indirect_fixtures: &HashSet<QualifiedFunctionName>,
     ) {
         let mut child_parents = parents.to_vec();
         child_parents.push(package);
 
         for module in package.modules().values() {
-            let mut compiler = FixturePlanCompiler::new(&child_parents, module, package.path());
+            let mut compiler =
+                FixturePlanCompiler::new(&child_parents, module, package.path(), indirect_fixtures);
             let mut module_plans = Vec::with_capacity(module.test_functions().len());
 
             for test in module.test_functions() {
@@ -255,7 +294,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                 ));
             }
 
-            let fixture_plan = Rc::new(compiler.finish());
+            let fixture_plan = Rc::new(compiler.finish(py));
             for (name, plan) in module_plans {
                 plans.insert(
                     (module.path().clone(), name),
@@ -265,7 +304,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
 
         for child_package in package.packages().values() {
-            Self::compile_test_plans(py, child_package, &child_parents, plans);
+            Self::compile_test_plans(py, child_package, &child_parents, plans, indirect_fixtures);
         }
     }
 
@@ -276,7 +315,8 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
 
         let mut test_plans = HashMap::new();
-        Self::compile_test_plans(py, session, &[], &mut test_plans);
+        Self::collect_indirect_fixtures(session, &[], &mut self.indirect_fixtures);
+        Self::compile_test_plans(py, session, &[], &mut test_plans, &self.indirect_fixtures);
 
         if let Err(error) =
             self.run_auto_use_fixtures(py, &[], session, session.path(), FixtureScope::Session)
@@ -350,6 +390,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     module,
                     test,
                     case_index: None,
+                    order: contexts.len(),
+                    rounds: 1,
+                    batch: 1,
                 });
             }
         }
@@ -388,6 +431,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     module: context.module,
                     test: context.test,
                     case_index: *case_index,
+                    order: ordered.len(),
+                    rounds: 1,
+                    batch: 1,
                 });
             }
         }
@@ -397,13 +443,12 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     fn execute_one_test<'a>(
         &mut self,
         py: Python<'_>,
-        module: &DiscoveredModule,
-        test: &'a DiscoveredTestFunction,
+        context: &TestContext<'a>,
         test_plans: &mut CompiledTestPlans,
         variant_iterators: &mut VariantIterators<'a>,
-        case_index: Option<usize>,
     ) -> bool {
-        let key = (module.path().clone(), test.name().to_string());
+        let test = context.test;
+        let key = (context.module.path().clone(), test.name().to_string());
         if !variant_iterators.contains_key(&key) {
             let Some(test_plan) = test_plans.remove(&key) else {
                 return false;
@@ -413,21 +458,39 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let Some(iterator) = variant_iterators.get_mut(&key) else {
             return false;
         };
-        let variant = if let Some(index) = case_index {
-            iterator.next_case(index)
-        } else {
-            iterator.next()
-        };
+        if let Some(index) = context.case_index {
+            let mut passed = true;
+            let mut ran = false;
+            for index in iterator.case_range(index) {
+                let Some(variant) = iterator.next_case(index) else {
+                    break;
+                };
+                ran = true;
+                let variant_passed = self.execute_test_variant(py, variant);
+                self.record_outcome(variant_passed);
+                passed &= variant_passed;
+                if self.max_fail_reached() {
+                    break;
+                }
+            }
+            return ran && passed;
+        }
+        let variant = iterator.next();
         let Some(variant) = variant else {
             return false;
         };
         let mut passed = self.execute_test_variant(py, variant);
         self.record_outcome(passed);
-        if case_index.is_some() {
+
+        if self.max_fail_reached() {
             return passed;
         }
-
-        for variant in iterator {
+        let remaining = if context.rounds > 1 {
+            context.batch - 1
+        } else {
+            usize::MAX
+        };
+        for variant in iterator.take(remaining) {
             let variant_passed = self.execute_test_variant(py, variant);
             self.record_outcome(variant_passed);
             passed &= variant_passed;
@@ -481,6 +544,29 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         self.active_module = None;
     }
 
+    /// Bring consumers of a scoped parameter together at its first use, keeping
+    /// unrelated tests in order. Fixture names resolve within the current module.
+    fn group_shared_fixtures(contexts: &mut [TestContext<'_>], plans: &CompiledTestPlans) {
+        for module in contexts.chunk_by_mut(|a, b| a.module.path() == b.module.path()) {
+            let mut first = HashMap::new();
+            for context in module.iter_mut() {
+                let key = (
+                    context.module.path().clone(),
+                    context.test.name().to_string(),
+                );
+                if let Some(schedule) = plans.get(&key).and_then(CompiledTestPlan::shared_schedule)
+                {
+                    context.order = *first.entry(&schedule.axes).or_insert(context.order);
+                    context.rounds = schedule.rounds();
+                    context.batch = schedule.batch;
+                }
+            }
+            if !first.is_empty() {
+                module.sort_by_key(|context| context.order);
+            }
+        }
+    }
+
     /// Executes the selected tests in scheduler order, preserving each fixture scope.
     fn execute_ordered(
         &mut self,
@@ -493,6 +579,12 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         } else {
             let mut contexts = Vec::new();
             Self::collect_test_contexts(session, &[], &mut contexts);
+            if test_plans
+                .values()
+                .any(|plan| plan.shared_schedule().is_some())
+            {
+                Self::group_shared_fixtures(&mut contexts, test_plans);
+            }
             contexts
         };
         let mut scopes = ScopeLifetimeState::new(&contexts);
@@ -501,7 +593,19 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut variant_iterators = VariantIterators::new();
         let mut passed = true;
 
-        for context in &contexts {
+        // Keep the active scoped value alive across consumers. Advance each
+        // iterator once per parameter without materializing the Cartesian product.
+        let schedule = contexts
+            .chunk_by(|a, b| a.order == b.order)
+            .flat_map(|group| {
+                let rounds = group.first().map_or(1, |item| item.rounds);
+                (0..rounds).flat_map(move |round| {
+                    group
+                        .iter()
+                        .map(move |context| (context, round + 1 == rounds))
+                })
+            });
+        for (context, last_round) in schedule {
             let mut package_error = None;
             let mut package_chain = context.parents.clone();
             package_chain.push(context.package);
@@ -552,28 +656,16 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         self.register_error_test(context.test, error);
                         false
                     } else {
-                        self.execute_one_test(
-                            py,
-                            context.module,
-                            context.test,
-                            test_plans,
-                            &mut variant_iterators,
-                            context.case_index,
-                        )
+                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                     }
                 } else {
-                    self.execute_one_test(
-                        py,
-                        context.module,
-                        context.test,
-                        test_plans,
-                        &mut variant_iterators,
-                        context.case_index,
-                    )
+                    self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                 }
             };
             passed &= test_passed;
-            self.cleanup_finished_scopes(py, context, &mut scopes);
+            if last_round {
+                self.cleanup_finished_scopes(py, context, &mut scopes);
+            }
             if self.max_fail_reached() {
                 break;
             }

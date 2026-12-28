@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -227,6 +228,10 @@ struct TestReport<'a> {
     /// Fully qualified test identifier used elsewhere in Karva output.
     full_name: &'a str,
 
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    parameter_indices: &'a BTreeMap<String, usize>,
+
     status: TestStatus,
 
     /// Full test lifecycle duration in seconds.
@@ -273,6 +278,7 @@ impl<'a> TestReport<'a> {
             module: case.module_name(),
             name: case.name(),
             full_name: case.full_name(),
+            parameter_indices: case.parameter_indices(),
             status,
             duration_seconds: case.duration().as_secs_f64(),
             skip_reason,

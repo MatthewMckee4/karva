@@ -1,5 +1,6 @@
 //! Stable flat serialization for internally grouped test results.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::ser::SerializeStruct;
@@ -25,6 +26,10 @@ struct SerializedTestCaseResult<D> {
 
     /// Fully qualified user-visible test name.
     full_name: String,
+
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    #[serde(default)]
+    parameter_indices: BTreeMap<String, usize>,
 
     /// Final semantic outcome after retry policy has completed.
     outcome: TestCaseOutcome<D>,
@@ -54,7 +59,8 @@ impl<D: Serialize> Serialize for TestCaseResult<D> {
     where
         S: Serializer,
     {
-        let optional_fields = usize::from(self.payload.retry.is_some())
+        let optional_fields = usize::from(!self.identity.parameter_indices.is_empty())
+            + usize::from(self.payload.retry.is_some())
             + usize::from(self.payload.captured_output.is_some())
             + usize::from(!self.payload.attempts.is_empty())
             + usize::from(!self.payload.benchmarks.is_empty());
@@ -62,6 +68,9 @@ impl<D: Serialize> Serialize for TestCaseResult<D> {
         result.serialize_field("module_name", &self.identity.module_name)?;
         result.serialize_field("name", &self.identity.name)?;
         result.serialize_field("full_name", &self.identity.full_name)?;
+        if !self.identity.parameter_indices.is_empty() {
+            result.serialize_field("parameter_indices", &self.identity.parameter_indices)?;
+        }
         result.serialize_field("outcome", &self.payload.outcome)?;
         result.serialize_field("duration", &self.payload.duration)?;
         if let Some(retry) = self.payload.retry.as_ref() {
@@ -91,6 +100,7 @@ impl<'de, D: Deserialize<'de>> Deserialize<'de> for TestCaseResult<D> {
                 module_name: result.module_name,
                 name: result.name,
                 full_name: result.full_name,
+                parameter_indices: result.parameter_indices,
             },
             payload: TestCaseResultPayload {
                 outcome: result.outcome,

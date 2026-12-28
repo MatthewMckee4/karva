@@ -77,12 +77,16 @@ appear when the file loads, such as import errors, are not reported for that run
 Its `conftest.py` and fixtures do not run unless another selected file needs them.
 
 A file is always loaded when its result might depend on tags, parameter values,
-doctests, or anything else Karva cannot tell from the source. To make the most of
-this on a large suite, filter by exact name, or combine a name with a tag:
+doctests, or anything else Karva cannot tell from the source. That includes files
+affected by test classes, `import *`, collection hooks, or fixtures with `params`.
+If a file or its `conftest.py` imports names from outside the standard library, only an
+exact name can rule it out. When an imported fixture has `params`, the skipped
+count can be low, because each test in a file that is not loaded counts once.
+
+To make the most of this on a large suite, use exact names:
 
 ```bash
 uv run karva test -E 'test(=tests.test_login::test_expired)'
-uv run karva test -E 'test(~login) & tag(slow)'
 ```
 
 Every file is loaded when coverage or `strict-tags` is enabled. Run the suite

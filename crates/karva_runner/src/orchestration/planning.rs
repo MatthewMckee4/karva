@@ -13,32 +13,33 @@ use karva_python_semantic::TestCacheKey;
 use crate::collection::ParallelCollector;
 
 /// Collects tests without enabling fixture discovery.
-pub(super) fn collect_tests(
-    project: &Project,
-    printer: karva_logging::Printer,
-    num_workers: usize,
-) -> Result<CollectedPackage> {
+pub(super) fn collect_tests(project: &Project, num_workers: usize) -> Result<CollectedPackage> {
     let mut test_paths = Vec::new();
     for path in project.test_paths() {
         test_paths.push(path?);
     }
     tracing::debug!(target: "karva_runner::orchestration", path_count = test_paths.len(), "Found test paths");
 
-    let collection_settings = CollectionSettings {
-        python_version: project.metadata().python_version(),
-        test_function_prefix: &project.settings().test().test_function_prefix,
-        respect_ignore_files: project.settings().src().respect_ignore_files,
-        collect_fixtures: false,
-        collect_doctests: project.settings().test().doctest_modules,
-    };
-    let collector = ParallelCollector::new(project.cwd(), collection_settings, num_workers);
+    let collector =
+        ParallelCollector::new(project.cwd(), collection_settings(project), num_workers);
     let collection_start_time = std::time::Instant::now();
-    let collected = collector.collect_all(test_paths, printer)?;
+    let collected = collector.collect_all(test_paths)?;
     tracing::info!(target: "karva_runner::orchestration",
         "Collected all tests in {}",
         karva_logging::time::format_duration(collection_start_time.elapsed())
     );
     Ok(collected)
+}
+
+/// Syntax rules for scheduling, which needs no fixture definitions.
+pub(super) fn collection_settings(project: &Project) -> CollectionSettings<'_> {
+    CollectionSettings {
+        python_version: project.metadata().python_version(),
+        test_function_prefix: &project.settings().test().test_function_prefix,
+        respect_ignore_files: project.settings().src().respect_ignore_files,
+        collect_fixtures: false,
+        collect_doctests: project.settings().test().doctest_modules,
+    }
 }
 
 pub(super) fn previous_durations(

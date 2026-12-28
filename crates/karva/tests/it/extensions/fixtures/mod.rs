@@ -10,6 +10,8 @@ pub mod mock_diagnostics;
 pub mod mocker;
 pub mod mocker_more;
 pub mod more_builtins;
+pub mod param_matrix;
 pub mod pytest_monkeypatch;
+pub mod request_param;
 pub mod retries;
 pub mod scopes;

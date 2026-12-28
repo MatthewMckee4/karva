@@ -5,7 +5,6 @@ use insta_cmd::assert_cmd_snapshot;
 use insta::assert_snapshot;
 #[cfg(unix)]
 use std::process::Stdio;
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crate::common::TestContext;
@@ -240,4 +239,94 @@ def test_fast():
 
     ----- stderr -----
     ");
+}
+
+/// A worker that reported its results but cannot exit is asked to terminate,
+/// so it does not hold the run for the whole grace period.
+#[test]
+fn test_run_timeout_stops_finished_worker_that_cannot_exit() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import threading
+
+def test_leaks_thread():
+    threading.Thread(target=threading.Event().wait).start()
+        ",
+    );
+    let start = Instant::now();
+
+    // Receipt: five seconds covers cold worker startup in the lifecycle tests.
+    assert_cmd_snapshot!(
+        context
+            .command()
+            .args(["--run-timeout=5", "--termination-grace-period=60"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_leaks_thread
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    error: run timed out before all tests completed
+
+    ----- stderr -----
+    "
+    );
+
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
+/// Fail-fast also stops a finished worker that cannot exit.
+#[cfg(unix)]
+#[test]
+fn test_fail_fast_stops_finished_worker_that_cannot_exit() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import threading
+
+def test_leaks_thread():
+    threading.Thread(target=threading.Event().wait).start()
+    assert False
+        ",
+    );
+    let start = Instant::now();
+
+    assert_cmd_snapshot!(
+        context
+            .command()
+            .args(["--fail-fast", "--termination-grace-period=60"]),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test::test_leaks_thread
+
+    failures:
+
+    test::test_leaks_thread:
+
+    error[test-failure]: Test `test_leaks_thread` failed
+     --> test.py:4:5
+      |
+    4 | def test_leaks_thread():
+      |     ^^^^^^^^^^^^^^^^^
+    info: Test failed here
+     --> test.py:6:5
+      |
+    6 |     assert False
+      |     ^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+
+    assert!(start.elapsed() < Duration::from_secs(60));
 }
