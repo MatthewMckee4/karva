@@ -130,6 +130,19 @@ pub(super) fn classify_test_result(
         );
     }
 
+    // pytest.xfail() stops the call even when no xfail mark is present.
+    if let Ok(outcomes) = py.import("_pytest.outcomes")
+        && let Ok(xfailed) = outcomes.getattr("XFailed")
+        && matches!(error.matches(py, &xfailed), Ok(true))
+    {
+        return ClassifiedTestResult::new(
+            TestExecutionOutcome::ExpectedFailure {
+                reason: extract_skip_reason(py, &error),
+            },
+            false,
+        );
+    }
+
     // A decorator may run before calling the test with incomplete arguments.
     // Once the test body appears in the traceback, matching text is a failure.
     let test_name = context.definition.name().function_name();

@@ -63,3 +63,6 @@ import pytest
 def test_export():
     assert False  # Replace with an assertion for the known bug.
 ```
+
+Calling `pytest.xfail(reason)` inside a test stops the test immediately and
+records an expected failure.
