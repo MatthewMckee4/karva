@@ -94,3 +94,19 @@ def test_render():
     assert "was green match" in page
     assert "&lt;script&gt;bad()" in page
     assert "&lt;title&gt;" in page
+
+
+@pytest.mark.skipif(not hasattr(replay.os, "getsid"), reason="Unix sessions only")
+def test_stop_session(monkeypatch):
+    """Stop a detached worker after its controller exits and spare other runs."""
+    killed = []
+
+    def gone(*_args):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(replay.os, "killpg", gone)
+    monkeypatch.setattr(replay.subprocess, "check_output", lambda _args: b"21 22 23")
+    monkeypatch.setattr(replay.os, "getsid", {21: 20, 22: 10, 23: 20}.__getitem__)
+    monkeypatch.setattr(replay.os, "kill", lambda pid, _sig: killed.append(pid))
+    replay.stop_session(20)
+    assert killed == [21, 23]

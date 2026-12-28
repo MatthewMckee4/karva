@@ -35,6 +35,19 @@ def unpack(archive, root):
     return project
 
 
+def stop_session(leader):
+    """Stop workers that Karva moved into their own process groups."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(leader, signal.SIGKILL)
+    # macOS has no signal-by-session operation. Check membership immediately
+    # before signalling each PID so concurrent releases remain independent.
+    pids = subprocess.check_output(["/bin/ps", "-axo", "pid="]).split()
+    for pid in map(int, pids):
+        with contextlib.suppress(ProcessLookupError):
+            if os.getsid(pid) == leader:
+                os.kill(pid, signal.SIGKILL)
+
+
 def run_offline(command, project, work, venv, timeout):
     """Restrict writes to this release and allow only local Unix socket IPC."""
     interpreter = (venv / "bin/python").resolve()
@@ -78,8 +91,7 @@ def run_offline(command, project, work, venv, timeout):
             try:
                 code = process.wait(timeout=timeout)
             finally:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
+                stop_session(process.pid)
         if code:
             log.seek(0)
             raise ValueError(log.read().decode(errors="replace"))
