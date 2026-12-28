@@ -35,6 +35,256 @@ fn fixture_params_expand_cases(#[values("karva", "pytest")] framework: &str) {
 }
 
 #[rstest]
+fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")] framework: &str) {
+    let marker = if framework == "pytest" {
+        "pytest.mark.case(\"method\", level=2)"
+    } else {
+        "karva.tags.case(\"method\", level=2)"
+    };
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node"
+                assert request.node.nodeid.endswith("::test_node")
+                marker = request.node.get_closest_marker("case")
+                assert marker.name == "case"
+                assert marker.args == ("method",)
+                assert marker.kwargs == {{"level": 2}}
+                assert request.node.get_closest_marker("missing") is None
+                return True
+
+            @{marker}
+            def test_node(inspect_node):
+                assert inspect_node
+        "#
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_parameter_identity_and_case_marker() {
+    let context = TestContext::with_file(
+        "test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node[one]"
+                marker = request.node.get_closest_marker("case")
+                assert marker.args == ("case",)
+                return True
+
+            @pytest.mark.parametrize(
+                "value",
+                [pytest.param(1, id="one", marks=pytest.mark.case("case"))],
+            )
+            def test_node(value, inspect_node):
+                assert value == 1
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(one)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_implicit_parameter_identity() {
+    let context = TestContext::with_file(
+        "test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node[1]"
+                assert request.node.nodeid == "test_node.py::test_node[1]"
+                return True
+
+            @pytest.mark.parametrize("value", [1])
+            def test_node(value, inspect_node):
+                assert value == 1
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(value=1, inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_root_relative_nodeid() {
+    let context = TestContext::with_file(
+        "nested/test_node.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def inspect_node(request):
+                assert request.node.name == "test_node"
+                assert request.node.nodeid == "nested/test_node.py::test_node"
+                return True
+
+            def test_node(inspect_node):
+                assert inspect_node
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] nested.test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_node_uses_scope_node_for_module_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture(scope="module")
+            def inspect_node(request):
+                assert request.node.name == "test_node.py"
+                assert request.node.nodeid == "test_node.py"
+                return True
+
+            def test_node(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn request_node_uses_class_node_for_class_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+            import pytest
+
+            pytestmark = pytest.mark.modulemark
+
+            @{framework}.fixture(scope="class")
+            def inspect_node(request):
+                if request.node.name == "TestThing":
+                    assert request.node.nodeid == "test_node.py::TestThing"
+                    assert request.node.get_closest_marker("classmark").name == "classmark"
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                else:
+                    assert request.node.name == "test_module"
+                    assert request.node.nodeid == "test_node.py::test_module"
+                    assert request.node.get_closest_marker("classmark") is None
+                    assert request.node.get_closest_marker("modulemark").name == "modulemark"
+                assert request.node.get_closest_marker("methodmark") is None
+                return True
+
+            @pytest.mark.classmark
+            class TestThing:
+                @pytest.mark.methodmark
+                def test_class(self, inspect_node):
+                    assert inspect_node
+
+            def test_module(inspect_node):
+                assert inspect_node
+        "#,
+    );
+    let context = TestContext::with_file("test_node.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_node::TestThing::test_class(inspect_node=True)
+            PASS [TIME] test_node::test_module(inspect_node=True)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_uses_root_relative_nodeid_for_package_fixture() {
+    let context = TestContext::with_files([
+        ("nested/__init__.py", ""),
+        (
+            "nested/test_node.py",
+            indoc! {r#"
+                import pytest
+
+                @pytest.fixture(scope="package")
+                def inspect_node(request):
+                    assert request.node.name == "nested"
+                    assert request.node.nodeid == "nested"
+                    return True
+
+                def test_node(inspect_node):
+                    assert inspect_node
+            "#},
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] nested.test_node::test_node(inspect_node=True)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
 fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framework: &str) {
     let source = format!(
         r"

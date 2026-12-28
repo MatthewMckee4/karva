@@ -1336,10 +1336,10 @@ class TestImported(Base): pass
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 4 tests across 1 worker
+        Starting 5 tests across 1 worker
             PASS [TIME] test_classes::TestLocal::test_own
     ────────────
-         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+         Summary [TIME] 5 tests run: 1 passed, 4 skipped
 
     ----- stderr -----
     ");
@@ -1347,11 +1347,12 @@ class TestImported(Base): pass
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 4 tests across 1 worker
+        Starting 5 tests across 1 worker
             PASS [TIME] plugin::TestPlugin::test_shared
+            PASS [TIME] test_classes::TestImported::test_shared
             PASS [TIME] test_classes::TestInherited::test_shared
     ────────────
-         Summary [TIME] 4 tests run: 2 passed, 2 skipped
+         Summary [TIME] 5 tests run: 3 passed, 2 skipped
 
     ----- stderr -----
     ");
@@ -1359,9 +1360,10 @@ class TestImported(Base): pass
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 4 tests across 1 worker
+        Starting 5 tests across 1 worker
+            PASS [TIME] test_classes::TestImported::test_shared
     ────────────
-         Summary [TIME] 4 tests run: 0 passed, 4 skipped
+         Summary [TIME] 5 tests run: 1 passed, 4 skipped
 
     ----- stderr -----
     ");
@@ -1369,10 +1371,10 @@ class TestImported(Base): pass
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 4 tests across 1 worker
+        Starting 5 tests across 1 worker
             PASS [TIME] test_classes::TestInherited::test_shared
     ────────────
-         Summary [TIME] 4 tests run: 1 passed, 3 skipped
+         Summary [TIME] 5 tests run: 1 passed, 4 skipped
 
     ----- stderr -----
     ");
@@ -1380,9 +1382,9 @@ class TestImported(Base): pass
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 4 tests across 1 worker
+        Starting 5 tests across 1 worker
     ────────────
-         Summary [TIME] 4 tests run: 0 passed, 4 skipped
+         Summary [TIME] 5 tests run: 0 passed, 5 skipped
 
     ----- stderr -----
     ");
