@@ -60,6 +60,66 @@ def test_tmpdir(tmpdir):
 }
 
 #[test]
+fn test_tmpdir_mkdir_child() {
+    let test_context = TestContext::with_file(
+        "test.py",
+        r#"
+import pathlib
+
+def test_tmpdir_mkdir_child(tmpdir):
+    child = tmpdir.mkdir('child')
+    assert isinstance(child, pathlib.Path)
+    assert child == tmpdir / 'child'
+    assert child.is_dir()
+    nested = child.mkdir('nested')
+    assert nested == child / 'nested'
+    assert nested.is_dir()
+    pathlib_child = tmpdir / 'pathlib-child'
+    assert pathlib_child.mkdir() is None
+    assert pathlib_child.is_dir()
+    kwargs_child = tmpdir / 'kwargs-child'
+    assert kwargs_child.mkdir(mode=0o700, parents=False, exist_ok=False) is None
+    assert kwargs_child.is_dir()
+"#,
+    );
+
+    assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        ────────────
+             Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+}
+
+#[test]
+fn test_tmpdir_mkdir_child_existing_raises() {
+    let test_context = TestContext::with_file(
+        "test.py",
+        r#"
+import karva
+
+def test_tmpdir_mkdir_child_existing_raises(tmpdir):
+    tmpdir.mkdir('child')
+    with karva.raises(FileExistsError):
+        tmpdir.mkdir('child')
+"#,
+    );
+
+    assert_cmd_snapshot!(test_context.command().arg("--status-level=none"), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        ────────────
+             Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+}
+
+#[test]
 fn test_tmp_path_factory() {
     let test_context = TestContext::with_file(
         "test.py",
