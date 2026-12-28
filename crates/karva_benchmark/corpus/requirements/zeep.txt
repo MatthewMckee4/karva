@@ -1,0 +1,6 @@
+freezegun==1.5.5
+httpx==0.29.0
+pretend==1.0.9
+pytest-asyncio==1.5.0
+pytest-httpx==1.0.0
+requests-mock==1.12.1
