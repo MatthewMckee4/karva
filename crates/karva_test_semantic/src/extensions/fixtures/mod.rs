@@ -82,7 +82,7 @@ impl Hash for FixtureIdentity {
 /// Represents a pytest-style fixture discovered from Python source code.
 ///
 /// Fixtures provide reusable setup and teardown logic for tests. They can be
-/// scoped to function, module, package, or session level, and may optionally
+/// scoped to function, class, module, package, or session level, and may optionally
 /// be auto-used without explicit declaration.
 #[derive(Clone, Debug)]
 pub struct DiscoveredFixture {
