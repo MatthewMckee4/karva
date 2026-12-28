@@ -166,11 +166,15 @@ Prefer Cobertura XML unless an integration specifically expects LCOV. Both expor
 
 Cobertura `<source>` is `.` and each `<class filename>` is repository-relative. LCOV `SF` paths are also repository-relative. This keeps reports portable when CI generates and consumes artifacts in different checkout directories.
 
-Combine native artifacts from CI shards before reporting:
+### Combine coverage from CI shards
+
+After each shard runs `uv run karva test --cov=src`, save `.karva/coverage/data.json` under a unique name such as `shard-a.json`. The exported `coverage.json` report cannot be combined.
+
+Download the native files into `artifacts/` in a checkout of the same revision, then generate a single report:
 
 ```bash
 uv run karva coverage combine artifacts/
-uv run karva coverage combine shard-a.json shard-b.json
+uv run karva coverage xml
 ```
 
 With no paths, `combine` discovers artifacts under `.karva/coverage/pending/`. Successfully consumed inputs are removed after the combined artifact is atomically replaced. Pass `--keep` to retain them or `--append` to include the existing combined artifact.
