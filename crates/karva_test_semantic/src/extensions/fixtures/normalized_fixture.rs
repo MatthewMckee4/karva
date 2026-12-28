@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -128,6 +129,12 @@ pub struct NormalizedFixture {
 
     /// Whether this fixture is declared on a test class and needs the test instance.
     pub(crate) is_method: bool,
+
+    /// Test class used to create the retained instance for non-function scopes.
+    pub(crate) method_class: Option<Py<PyAny>>,
+
+    /// Lazy instance shared by all fixtures on one concrete test class.
+    pub(crate) method_instance: Option<Rc<RefCell<Option<Py<PyAny>>>>>,
 
     /// Reference to the Python callable that produces the fixture value.
     pub(crate) py_function: Py<PyAny>,

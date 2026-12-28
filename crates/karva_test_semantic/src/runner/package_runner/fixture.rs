@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_diagnostic::{Diagnostic, FixtureFailure, FixtureUsage, Severity, TestExecutionOutcome};
-use pyo3::exceptions::PyLookupError;
+use pyo3::exceptions::{PyLookupError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
 
@@ -607,11 +607,35 @@ impl FixtureRuntime {
                 )?;
                 arguments.push(("request", value));
             }
-            let result = fixture.call(
-                py,
-                &arguments,
-                fixture.is_method.then_some(inputs.test_instance).flatten(),
-            )?;
+            let method_instance = if fixture.is_method {
+                if scope == FixtureScope::Function {
+                    inputs.test_instance.map(|instance| instance.clone_ref(py))
+                } else {
+                    let Some(class) = fixture.method_class.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no owning test class",
+                            fixture.function_name()
+                        )));
+                    };
+                    let Some(cell) = fixture.method_instance.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no retained instance",
+                            fixture.function_name()
+                        )));
+                    };
+                    let mut retained = cell.borrow_mut();
+                    Some(if let Some(instance) = retained.as_ref() {
+                        instance.clone_ref(py)
+                    } else {
+                        let instance = class.call0(py)?;
+                        *retained = Some(instance.clone_ref(py));
+                        instance
+                    })
+                }
+            } else {
+                None
+            };
+            let result = fixture.call(py, &arguments, method_instance.as_ref())?;
             get_value_and_generator(py, fixture, result)
         })();
         let (value, generator) = match result {

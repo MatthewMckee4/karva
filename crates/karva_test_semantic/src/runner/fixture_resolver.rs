@@ -381,6 +381,8 @@ impl<'a> FixturePlanCompiler<'a> {
             package_owner: package_owner.to_path_buf(),
             is_generator: fixture.is_generator(),
             is_method: fixture.is_method(),
+            method_class: fixture.method_class().map(|class| class.clone_ref(py)),
+            method_instance: fixture.method_instance().cloned(),
             py_function: fixture.function().clone_ref(py),
         };
 
@@ -468,11 +470,12 @@ impl<'a> FixturePlanCompiler<'a> {
         // A class fixture shadows an autouse fixture with the same public name,
         // even when the class fixture itself is explicitly requested instead of autouse.
         auto_use_fixtures.retain(|fixture| !class_names.contains(fixture.name().function_name()));
-        auto_use_fixtures.extend(
-            self.class_fixtures
-                .iter()
-                .filter(|fixture| fixture.auto_use() && scope == fixture.scope()),
-        );
+        auto_use_fixtures.extend(self.class_fixtures.iter().filter(|fixture| {
+            fixture.auto_use()
+                && (scope == fixture.scope()
+                    || (scope == FixtureScope::Function
+                        && fixture.scope() != FixtureScope::Function))
+        }));
         auto_use_fixtures.retain(|fixture| {
             !self
                 .request

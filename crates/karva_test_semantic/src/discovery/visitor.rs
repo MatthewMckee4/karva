@@ -432,6 +432,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
     fn discover_class_fixtures(&mut self, class: &Bound<'_, PyAny>) -> Vec<DiscoveredFixture> {
         let mut fixtures = Vec::new();
         let mut seen = HashSet::new();
+        let class_instance = Rc::new(std::cell::RefCell::new(None));
         let Ok(mro) = class.getattr("__mro__").and_then(|value| value.try_iter()) else {
             return fixtures;
         };
@@ -528,7 +529,18 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     continue;
                 };
                 if static_value.is_none() {
-                    fixture.mark_method();
+                    let Some(owner_name) = class
+                        .getattr("__name__")
+                        .ok()
+                        .and_then(|value| value.extract::<String>().ok())
+                    else {
+                        continue;
+                    };
+                    fixture.mark_method(
+                        class.clone().unbind(),
+                        &owner_name,
+                        Rc::clone(&class_instance),
+                    );
                 }
                 fixtures.push(fixture);
             }

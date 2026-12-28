@@ -71,6 +71,66 @@ class TestFixtures:
 }
 
 #[test]
+fn non_function_class_fixtures_use_a_retained_class_instance() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+owners = []
+
+class TestModuleFixture:
+    @pytest.fixture(scope="module", autouse=True)
+    def owner(self, request):
+        owners.append((self, request.scope))
+        return None
+
+    @pytest.fixture(scope="module")
+    def other(self, request):
+        owners.append((self, request.scope))
+        return None
+
+    def test_first(self, owner):
+        assert owners[0][0] is not self
+        assert owners[0][1] == "module"
+        assert owners[0][0].__class__ is TestModuleFixture
+
+    def test_second(self, owner, other):
+        assert owners[0][0] is not self
+        assert owners[0][0] is owners[1][0]
+        assert len(owners) == 2
+        assert owners[0][0].__class__ is TestModuleFixture
+
+class TestOtherModuleFixture:
+    @pytest.fixture(scope="module", autouse=True)
+    def owner(self, request):
+        owners.append((self, request.scope))
+        return None
+
+    def test_owner_is_not_shared(self, owner):
+        assert len(owners) == 3
+        assert owners[-1][0] is not self
+        assert owners[-1][1] == "module"
+        assert owners[-1][0].__class__ is TestOtherModuleFixture
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestModuleFixture::test_first(owner=None)
+            PASS [TIME] test_classes::TestModuleFixture::test_second(owner=None, other=None)
+            PASS [TIME] test_classes::TestOtherModuleFixture::test_owner_is_not_shared(owner=None)
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn class_fixture_overrides_can_use_the_module_fixture() {
     let context = TestContext::with_file(
         "test_classes.py",

@@ -1,5 +1,6 @@
 //! Fixture definitions, dependency resolution, caching, and teardown semantics.
 
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -33,9 +34,9 @@ use crate::extensions::tags::parametrize::{ParametrizationArgs, fixture_paramete
 
 /// Cheap run-local key for one qualified fixture definition.
 ///
-/// The qualified name is hashed once during discovery. Equality still compares
-/// the full name, so independently discovered imports share scoped values and
-/// hash collisions cannot merge distinct fixtures.
+/// The qualified name, plus the owning test class for class-local fixtures, is
+/// hashed once during discovery. Equality compares that same key, so broader
+/// scoped fixtures from different test classes cannot share values.
 #[derive(Clone, Debug)]
 pub struct FixtureIdentity {
     /// Source definition retained for diagnostics and execution.
@@ -43,6 +44,9 @@ pub struct FixtureIdentity {
 
     /// Precomputed qualified-name hash used by fixture hot paths.
     hash: u64,
+
+    /// Optional owning test class used to keep class-local scoped values isolated.
+    owner: Option<Rc<str>>,
 }
 
 impl FixtureIdentity {
@@ -53,7 +57,16 @@ impl FixtureIdentity {
         Self {
             definition,
             hash: hasher.finish(),
+            owner: None,
         }
+    }
+
+    fn set_owner(&mut self, owner: &str) {
+        self.owner = Some(Rc::from(owner));
+        let mut hasher = DefaultHasher::new();
+        self.definition.name().hash(&mut hasher);
+        owner.hash(&mut hasher);
+        self.hash = hasher.finish();
     }
 
     fn definition(&self) -> &Rc<FunctionDefinition> {
@@ -67,7 +80,7 @@ impl FixtureIdentity {
 
 impl PartialEq for FixtureIdentity {
     fn eq(&self, other: &Self) -> bool {
-        self.name() == other.name()
+        self.name() == other.name() && self.owner == other.owner
     }
 }
 
@@ -99,6 +112,12 @@ pub struct DiscoveredFixture {
     /// that ``DiscoveredFixture`` stays cheaply ``Clone`` without needing a
     /// Python token (``Py<T>`` only supports ``clone_ref(py)``).
     function: Rc<Py<PyAny>>,
+
+    /// Owning class used to bind non-function-scoped class fixtures.
+    method_class: Option<Rc<Py<PyAny>>>,
+
+    /// Lazy instance shared by all fixtures discovered on one concrete test class.
+    method_instance: Option<Rc<RefCell<Option<Py<PyAny>>>>>,
 
     /// Whether this fixture is a generator (uses yield for teardown).
     is_generator: bool,
@@ -180,6 +199,8 @@ impl DiscoveredFixture {
             scope,
             auto_use,
             function: Rc::new(function),
+            method_class: None,
+            method_instance: None,
             is_generator,
             is_method: false,
             parameters: None,
@@ -218,8 +239,24 @@ impl DiscoveredFixture {
         self.is_method
     }
 
-    pub(crate) fn mark_method(&mut self) {
+    pub(crate) fn mark_method(
+        &mut self,
+        class: Py<PyAny>,
+        class_name: &str,
+        instance: Rc<RefCell<Option<Py<PyAny>>>>,
+    ) {
         self.is_method = true;
+        self.identity.set_owner(class_name);
+        self.method_class = Some(Rc::new(class));
+        self.method_instance = Some(instance);
+    }
+
+    pub(crate) fn method_class(&self) -> Option<&Py<PyAny>> {
+        self.method_class.as_deref()
+    }
+
+    pub(crate) fn method_instance(&self) -> Option<&Rc<RefCell<Option<Py<PyAny>>>>> {
+        self.method_instance.as_ref()
     }
 
     pub(crate) fn stmt_function_def(&self) -> &Rc<StmtFunctionDef> {
