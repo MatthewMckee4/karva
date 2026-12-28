@@ -136,6 +136,7 @@ impl PackageRunner<'_, '_> {
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
             class_owner: input.class_owner.as_deref(),
+            class_variant: input.class_variant.as_deref(),
             request: active_request,
             direct: Some(&input.params),
         };
@@ -274,6 +275,7 @@ pub(in crate::runner) struct FixtureInstance {
     package_owner: Utf8PathBuf,
     module_owner: Option<Utf8PathBuf>,
     class_owner: Option<Utf8PathBuf>,
+    class_variant: Option<String>,
     parameter: Option<FixtureParameter>,
     result: Result<Py<PyAny>, Box<FixtureCallError>>,
     has_parameters: bool,
@@ -298,7 +300,15 @@ impl FixtureInstance {
     }
 
     /// A different case can invalidate a fixture through a transitive dynamic dependency.
-    fn matches_parameters(&self, py: Python<'_>, request: Option<&RequestContext>) -> bool {
+    fn matches_parameters(
+        &self,
+        py: Python<'_>,
+        request: Option<&RequestContext>,
+        class_variant: Option<&str>,
+    ) -> bool {
+        if self.scope == FixtureScope::Class && self.class_variant.as_deref() != class_variant {
+            return false;
+        }
         if !self.has_parameters && request.is_none_or(|request| request.indirect.is_empty()) {
             return true;
         }
@@ -313,9 +323,9 @@ impl FixtureInstance {
         };
         matches
             && self.dependencies.iter().all(|dependency| {
-                dependency
-                    .upgrade()
-                    .is_some_and(|dependency| dependency.matches_parameters(py, request))
+                dependency.upgrade().is_some_and(|dependency| {
+                    dependency.matches_parameters(py, request, class_variant)
+                })
             })
     }
 
@@ -397,7 +407,9 @@ impl FixtureRuntime {
             .cache
             .borrow()
             .get(fixture.identity(), key)
-            .is_some_and(|cached| cached.matches_parameters(py, request.map(Rc::as_ref)))
+            .is_some_and(|cached| {
+                cached.matches_parameters(py, request.map(Rc::as_ref), inputs.class_variant)
+            })
         {
             return Ok(());
         }
@@ -451,7 +463,7 @@ impl FixtureRuntime {
         }
         let cached = self.cache.borrow().get(fixture.identity(), scope);
         if let Some(cached) = cached {
-            if cached.matches_parameters(py, request.map(Rc::as_ref)) {
+            if cached.matches_parameters(py, request.map(Rc::as_ref), inputs.class_variant) {
                 self.remember_dependency(&cached);
                 let value = cached.value(py)?;
                 if let Some(request) = request {
@@ -504,6 +516,11 @@ impl FixtureRuntime {
             },
             class_owner: if effective_scope == FixtureScope::Class {
                 inputs.class_owner.map(Utf8Path::to_path_buf)
+            } else {
+                None
+            },
+            class_variant: if effective_scope == FixtureScope::Class {
+                inputs.class_variant.map(ToOwned::to_owned)
             } else {
                 None
             },
@@ -651,6 +668,7 @@ impl FixtureRuntime {
 struct FixtureInputs<'a> {
     module_owner: Option<&'a Utf8Path>,
     class_owner: Option<&'a Utf8Path>,
+    class_variant: Option<&'a str>,
     request: Option<&'a Rc<RequestContext>>,
     direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
 }

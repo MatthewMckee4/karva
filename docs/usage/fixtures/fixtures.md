@@ -51,6 +51,9 @@ def test_second(counter):
 
 The fixture is created once for each test class and reused by that class's
 methods. It is torn down after the last method in the class finishes.
+Standalone module-level tests each receive their own class-scope lifetime.
+Class-scoped values are local to a worker, so parallel workers create separate
+instances.
 
 ```py title="test.py"
 import karva

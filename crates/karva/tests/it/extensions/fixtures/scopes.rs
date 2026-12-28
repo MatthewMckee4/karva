@@ -3,7 +3,7 @@ use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 
 use crate::common::TestContext;
-use crate::extensions::get_auto_use_kw;
+use crate::extensions::{get_auto_use_kw, get_parametrize_function};
 
 #[rstest]
 fn test_fixture_class_scope_is_shared_per_test_class(#[values("pytest", "karva")] framework: &str) {
@@ -33,6 +33,9 @@ class TestSecond:
 
 def test_module_function(class_fixture):
     assert class_fixture == 5
+
+def test_module_function_second(class_fixture):
+    assert class_fixture == 7
 "#
         ),
     );
@@ -42,13 +45,14 @@ def test_module_function(class_fixture):
         success: true
         exit_code: 0
         ----- stdout -----
-            Starting 4 tests across 1 worker
+            Starting 5 tests across 1 worker
                 PASS [TIME] test::TestFirst::test_one(class_fixture=1)
                 PASS [TIME] test::TestFirst::test_two(class_fixture=1)
                 PASS [TIME] test::TestSecond::test_three(class_fixture=3)
                 PASS [TIME] test::test_module_function(class_fixture=5)
+                PASS [TIME] test::test_module_function_second(class_fixture=7)
         ────────────
-             Summary [TIME] 4 tests run: 4 passed, 0 skipped
+             Summary [TIME] 5 tests run: 5 passed, 0 skipped
 
         ----- stderr -----
         ");
@@ -139,6 +143,48 @@ def test_module_function():
                 PASS [TIME] test::test_module_function
         ────────────
              Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[rstest]
+fn test_parametrized_module_function_gets_a_class_lifetime_per_case(
+    #[values("pytest", "karva")] framework: &str,
+) {
+    let parametrize = get_parametrize_function(framework);
+    let context = TestContext::with_file(
+        "test.py",
+        format!(
+            r#"
+import {framework}
+
+calls = []
+
+@{framework}.fixture(scope="class")
+def class_fixture():
+    calls.append("setup")
+    yield len(calls)
+    calls.append("teardown")
+
+@{parametrize}("value", [1, 2])
+def test_value(value, class_fixture):
+    assert class_fixture == (1 if value == 1 else 3)
+"#
+        ),
+    );
+
+    allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel(), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+            Starting 1 test across 1 worker
+                PASS [TIME] test::test_value(value=1, class_fixture=1)
+                PASS [TIME] test::test_value(value=2, class_fixture=3)
+        ────────────
+             Summary [TIME] 2 tests run: 2 passed, 0 skipped
 
         ----- stderr -----
         ");

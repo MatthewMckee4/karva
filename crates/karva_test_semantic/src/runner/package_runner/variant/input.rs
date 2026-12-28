@@ -58,6 +58,8 @@ pub(in super::super) struct VariantInput<'test> {
     pub(in super::super) module_path: Utf8PathBuf,
     /// Test-class identity used by class-scoped fixture storage.
     pub(in super::super) class_owner: Option<Utf8PathBuf>,
+    /// Parameterized test identity used to invalidate class-scoped fixtures.
+    pub(in super::super) class_variant: Option<String>,
 }
 
 impl<'test> VariantInput<'test> {
@@ -97,7 +99,8 @@ impl<'test> VariantInput<'test> {
             },
             tags,
             module_path,
-            class_owner: super::super::class_owner_for_test(test),
+            class_owner: Some(super::super::class_owner_for_test(test)),
+            class_variant: case.map(|case| format!("{}[{case:?}]", test.name())),
         }
     }
 }
