@@ -22,7 +22,9 @@ mod static_results;
 
 pub use compatibility::{CompatibilityFinding, check_pytest_file};
 pub use imports::project_import_paths;
-pub use models::{CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType};
+pub use models::{
+    CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType, Selectors,
+};
 pub use parametrize::count_parametrize_cases_with_bindings;
 pub use static_results::NameEvidence;
 use static_results::{StaticExpansion, StaticResults};
@@ -1500,8 +1502,20 @@ class Thing:
             .expect("module should collect");
         let names = function_names(&module.test_function_defs);
         assert_eq!(names, ["test_inherited", "test_overridden", "test_local"]);
-        assert!(module.test_function_sources[0].is_some());
-        assert!(module.test_function_sources[1].is_none());
+        assert!(
+            module
+                .test_function_selectors
+                .as_ref()
+                .and_then(|s| s.source(0))
+                .is_some()
+        );
+        assert!(
+            module
+                .test_function_selectors
+                .as_ref()
+                .and_then(|s| s.source(1))
+                .is_none()
+        );
         for (index, function) in module.test_function_defs.iter().enumerate() {
             assert_eq!(
                 module.test_selector(index, function),
@@ -1546,8 +1560,10 @@ class Thing:
             ["test_inherited"]
         );
         assert_eq!(
-            module.test_function_sources[0]
+            module
+                .test_function_selectors
                 .as_ref()
+                .and_then(|s| s.source(0))
                 .expect("inherited method source")
                 .name(),
             tests.join("base.py").as_str()

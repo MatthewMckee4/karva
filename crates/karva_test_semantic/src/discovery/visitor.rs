@@ -32,8 +32,8 @@ pub struct ModuleDefinitions {
     /// Test functions with the parametrize indices to run (`None` for every case) and qualified names.
     pub tests: Vec<(StmtFunctionDef, Option<Vec<usize>>, String)>,
 
-    /// Source files for inherited test methods collected from project-local base classes.
-    pub test_sources: Vec<Option<SourceFile>>,
+    /// Sparse method metadata, including the source of inherited tests.
+    pub selectors: Option<Box<karva_collector::Selectors>>,
 
     pub doctests: Vec<CollectedDoctest>,
 
@@ -713,7 +713,7 @@ pub fn discover(
     let ModuleDefinitions {
         body,
         tests: test_function_defs,
-        test_sources,
+        selectors,
         doctests,
         fixtures: fixture_function_defs,
     } = definitions;
@@ -762,7 +762,7 @@ pub fn discover(
             test_function_def,
             case_filter,
             selector,
-            test_sources.get(index).and_then(Clone::clone),
+            selectors.as_ref().and_then(|s| s.source(index)).cloned(),
         );
     }
 
