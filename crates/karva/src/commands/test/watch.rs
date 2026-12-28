@@ -1,12 +1,14 @@
+//! Reruns tests when Python files change.
+
+use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use colored::Colorize;
-use crossbeam_channel::unbounded;
-use notify_debouncer_mini::new_debouncer;
-use notify_debouncer_mini::notify::RecursiveMode;
+use crossbeam_channel::{Receiver, unbounded};
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
 use karva_cli::SubTestCommand;
 use karva_logging::Printer;
@@ -15,13 +17,77 @@ use karva_runner::ParallelTestConfig;
 
 use super::print_test_output;
 
+/// How long after a first change further changes join the same rerun.
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(200);
+
+/// One reported change to a Python file.
+struct FileChange {
+    path: PathBuf,
+    reported_at: Instant,
+}
+
+/// Whether `path` still holds exactly what Karva wrote to it.
+///
+/// `rewritten_sources` maps canonical paths to the contents the latest run wrote.
+fn is_unchanged_rewrite(path: &Path, rewritten_sources: &HashMap<PathBuf, String>) -> bool {
+    if !rewritten_sources.is_empty()
+        && let Ok(canonical) = path.canonicalize()
+        && let Some(written) = rewritten_sources.get(&canonical)
+    {
+        std::fs::read_to_string(canonical).is_ok_and(|current| current == *written)
+    } else {
+        false
+    }
+}
+
+/// Reports changes to Python files under `root` until the watcher is dropped.
+fn watch_python_files(root: &Path) -> Result<(RecommendedWatcher, Receiver<FileChange>)> {
+    let (sender, receiver) = unbounded();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
+        let event = match event {
+            Ok(event) => event,
+            Err(err) => {
+                tracing::warn!("Failed to receive a file change: {err}");
+                return;
+            }
+        };
+        // Linux reports every file a test run opens as an access.
+        if event.kind.is_access() {
+            return;
+        }
+        let reported_at = Instant::now();
+        for path in event.paths {
+            if path.extension().is_some_and(|extension| extension == "py")
+                && let Err(err) = sender.send(FileChange { path, reported_at })
+            {
+                tracing::debug!("Watch session ended before a file change was sent: {err}");
+            }
+        }
+    })?;
+    watcher.watch(root, RecursiveMode::Recursive)?;
+    Ok((watcher, receiver))
+}
+
+/// Collects `first` and every change reported within its debounce window or already queued.
+fn collect_changes(first: FileChange, changes: &Receiver<FileChange>) -> BTreeSet<PathBuf> {
+    let deadline = first.reported_at + DEBOUNCE_WINDOW;
+    let mut paths = BTreeSet::from([first.path]);
+    while let Ok(change) = changes.recv_deadline(deadline) {
+        paths.insert(change.path);
+    }
+    paths
+}
+
+/// Runs the suite once and prints its results, reporting errors without ending the session.
+///
+/// Returns the source files Karva rewrote, as in [`karva_runner::RunOutput::rewritten_sources`].
 fn run_and_print(
     project: &Project,
     config: &ParallelTestConfig,
     sub_command: &SubTestCommand,
     printer: Printer,
     durations: Option<usize>,
-) {
+) -> HashMap<PathBuf, String> {
     let start_time = Instant::now();
     match karva_runner::run_parallel_tests(project, config, sub_command, printer) {
         Ok(output) => {
@@ -39,12 +105,14 @@ fn run_and_print(
             {
                 tracing::error!("Failed to print run timeout message: {err}");
             }
+            output.rewritten_sources
         }
         Err(err) => {
             let mut stderr = std::io::stderr().lock();
             if let Err(write_err) = writeln!(stderr, "{} {err}", "error:".red().bold()) {
                 tracing::error!("Failed to print test runner error: {write_err}");
             }
+            HashMap::new()
         }
     }
 }
@@ -60,6 +128,7 @@ fn print_watching_message(printer: Printer) -> Result<()> {
     Ok(())
 }
 
+/// Runs the suite, then reruns it after each change until interrupted.
 pub fn run_watch_loop(
     project: &Project,
     config: &ParallelTestConfig,
@@ -67,32 +136,10 @@ pub fn run_watch_loop(
     printer: Printer,
     durations: Option<usize>,
 ) -> Result<()> {
-    run_and_print(project, config, sub_command, printer, durations);
+    // Watch before the first run so that a file saved during it is not missed.
+    let (_watcher, changes) = watch_python_files(project.cwd().as_std_path())?;
 
-    let (tx, file_rx) = unbounded::<Vec<PathBuf>>();
-    let mut debouncer = new_debouncer(
-        Duration::from_millis(200),
-        move |res: notify_debouncer_mini::DebounceEventResult| {
-            if let Ok(events) = res {
-                let py_paths: Vec<_> = events
-                    .into_iter()
-                    .filter(|e| e.path.extension().is_some_and(|ext| ext == "py"))
-                    .map(|e| e.path)
-                    .collect();
-                if !py_paths.is_empty()
-                    && let Err(err) = tx.send(py_paths)
-                {
-                    tracing::debug!(
-                        "watch event receiver closed before file changes were sent: {err}"
-                    );
-                }
-            }
-        },
-    )?;
-
-    debouncer
-        .watcher()
-        .watch(project.cwd().as_std_path(), RecursiveMode::Recursive)?;
+    let mut rewritten_sources = run_and_print(project, config, sub_command, printer, durations);
 
     let shutdown_rx = karva_runner::shutdown_receiver();
 
@@ -103,18 +150,16 @@ pub fn run_watch_loop(
             recv(shutdown_rx) -> _ => {
                 break;
             }
-            recv(file_rx) -> result => {
-                let Ok(changed_paths) = result else {
+            recv(changes) -> change => {
+                let Ok(change) = change else {
                     break;
                 };
 
-                // Drain any additional queued events
-                let mut all_paths = changed_paths;
-                while let Ok(more_paths) = file_rx.try_recv() {
-                    all_paths.extend(more_paths);
+                let mut changed_paths = collect_changes(change, &changes);
+                changed_paths.retain(|path| !is_unchanged_rewrite(path, &rewritten_sources));
+                if changed_paths.is_empty() {
+                    continue;
                 }
-                all_paths.sort();
-                all_paths.dedup();
 
                 // Clear screen
                 {
@@ -127,14 +172,14 @@ pub fn run_watch_loop(
                     let mut stdout = printer.stream_for_message().lock();
                     writeln!(stdout, "{}", "File changes detected:".bold())?;
                     let cwd = project.cwd().as_std_path();
-                    for path in &all_paths {
+                    for path in &changed_paths {
                         let display = path.strip_prefix(cwd).unwrap_or(path);
                         writeln!(stdout, "  {}", display.display().to_string().dimmed())?;
                     }
                     writeln!(stdout)?;
                 }
 
-                run_and_print(project, config, sub_command, printer, durations);
+                rewritten_sources = run_and_print(project, config, sub_command, printer, durations);
 
                 print_watching_message(printer)?;
             }

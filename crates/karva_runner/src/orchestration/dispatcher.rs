@@ -6,6 +6,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
@@ -365,10 +366,14 @@ impl EventDispatcher {
     }
 
     /// Writes received inline snapshots, reporting each one that could not be written.
-    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) {
-        for message in std::mem::take(&mut self.inline_updates).apply(cwd) {
+    ///
+    /// Returns the contents written to each changed file, keyed by canonical path.
+    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) -> HashMap<PathBuf, String> {
+        let applied = std::mem::take(&mut self.inline_updates).apply(cwd);
+        for message in applied.problems {
             self.results.register_inline_update_failure(&message);
         }
+        applied.written
     }
 
     /// Materializes deferred crash results after recovery has finished.

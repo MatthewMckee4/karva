@@ -10,6 +10,8 @@ uv run karva test --watch
 
 Karva watches Python source files under the project root. Edits to `.py` files queue a fresh run; edits to other files are ignored.
 
+Changes saved while tests are running, including during the first run, start another run when the current one finishes. Inline snapshots that Karva updates itself do not.
+
 The watcher debounces rapid saves so a single editor write does not produce multiple runs.
 
 ## Combining with other flags

@@ -1,5 +1,8 @@
 //! Public controller configuration and completed-run output.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 use camino::Utf8PathBuf;
 use karva_cli::PartitionSelection;
 use karva_diagnostic::AggregatedResults;
@@ -125,4 +128,8 @@ pub struct RunOutput {
 
     /// Whether the run was stopped because the configured run timeout elapsed.
     pub timed_out: bool,
+
+    /// Contents of each source file whose inline snapshots this run updated,
+    /// keyed by canonical path.
+    pub rewritten_sources: HashMap<PathBuf, String>,
 }
