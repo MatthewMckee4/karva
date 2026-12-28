@@ -19,6 +19,14 @@ pub(in crate::discovery) struct Method {
     pub(in crate::discovery) has_receiver: bool,
 }
 
+/// Runtime objects used for one class test invocation and its xUnit hooks.
+pub(crate) struct MethodAttempt {
+    pub(crate) callable: Py<PyAny>,
+    pub(crate) setup: Option<Py<PyAny>>,
+    pub(crate) teardown: Option<Py<PyAny>>,
+    pub(crate) setup_error: Option<PyErr>,
+}
+
 /// A source selector and its runtime binding, resolved together at import.
 pub(in crate::discovery) struct Binding {
     pub(in crate::discovery) selector: String,
@@ -166,21 +174,35 @@ impl DiscoveredTestFunction {
         fixtures
     }
 
-    pub(crate) fn callable_for_attempt(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    pub(crate) fn method_attempt_for_attempt(&self, py: Python<'_>) -> PyResult<MethodAttempt> {
         let Some(method) = &self.method else {
-            return Ok(self.py_function.clone_ref(py));
+            return Ok(MethodAttempt {
+                callable: self.py_function.clone_ref(py),
+                setup: None,
+                teardown: None,
+                setup_error: None,
+            });
         };
         let instance = method.class.call0(py)?;
         let callable = instance.getattr(py, method.name.as_str())?;
         // Native Karva decorators can wrap a method in a non-descriptor callable.
-        if method.has_receiver && callable.getattr(py, "__self__").is_err() {
+        let callable = if method.has_receiver && callable.getattr(py, "__self__").is_err() {
             let functools = py.import("functools")?;
-            return Ok(functools
+            functools
                 .getattr("partial")?
-                .call1((callable, instance))?
-                .unbind());
-        }
-        Ok(callable)
+                .call1((callable, &instance))?
+                .unbind()
+        } else {
+            callable
+        };
+        let setup = instance.getattr(py, "setup_method").ok();
+        let teardown = instance.getattr(py, "teardown_method").ok();
+        Ok(MethodAttempt {
+            callable,
+            setup,
+            teardown,
+            setup_error: None,
+        })
     }
 
     pub(crate) fn source_file(&self) -> &SourceFile {
