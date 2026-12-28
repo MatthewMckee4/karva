@@ -44,7 +44,7 @@ impl PackageRunner<'_, '_> {
         scope: FixtureScope,
     ) -> Result<(), TestError> {
         let module_owner = self.active_module.clone();
-        let scope_key = scope_key(scope, current_package, module_owner.as_deref());
+        let scope_key = scope_key(scope, current_package, module_owner.as_deref(), None);
         let mut compiler = FixturePlanCompiler::new(
             parents,
             current,
@@ -158,6 +158,7 @@ impl PackageRunner<'_, '_> {
         };
         let fixture_inputs = FixtureInputs {
             module_owner: self.active_module.as_deref(),
+            class_owner: input.class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
             test_instance: test_instance.as_ref(),
@@ -186,21 +187,11 @@ impl PackageRunner<'_, '_> {
         let mut function_arguments = FixtureArguments::default();
         let mut setup_scopes_by_fixture = HashMap::new();
 
-        // Run broader dependencies before function-scoped autouse fixtures.
-        let has_function_auto_use = input.fixtures.auto_use.iter().any(|&id| {
-            fixture_setup_order(
-                fixture_plan,
-                id,
-                active_request,
-                &mut setup_scopes_by_fixture,
-            )
-            .scope
-                == FixtureScope::Function
-        });
-        let setup_scopes = if has_function_auto_use {
-            FixtureScope::Function.scopes_above()
-        } else {
+        // Class and function autouse fixtures must follow broader dependencies.
+        let setup_scopes = if input.fixtures.auto_use.is_empty() {
             &[FixtureScope::Function]
+        } else {
+            FixtureScope::Function.scopes_above()
         };
         for &scope in setup_scopes.iter().rev() {
             let mut pass = SetupPass {
@@ -309,6 +300,7 @@ pub(in crate::runner) struct FixtureInstance {
     scope: FixtureScope,
     package_owner: Utf8PathBuf,
     module_owner: Option<Utf8PathBuf>,
+    class_owner: Option<Utf8PathBuf>,
     parameter: Option<FixtureParameter>,
     result: Result<Py<PyAny>, Box<FixtureCallError>>,
     has_parameters: bool,
@@ -328,6 +320,7 @@ impl FixtureInstance {
             self.scope,
             &self.package_owner,
             self.module_owner.as_deref(),
+            self.class_owner.as_deref(),
         )
     }
 
@@ -425,6 +418,7 @@ impl FixtureRuntime {
             effective_scope,
             fixture.package_owner(),
             inputs.module_owner,
+            inputs.class_owner,
         );
         if self
             .cache
@@ -464,7 +458,12 @@ impl FixtureRuntime {
         let module_owner = inputs.module_owner;
         let fixture = fixture_plan.fixture(fixture_id);
         let effective_scope = fixture_scope(fixture, request);
-        let scope = scope_key(effective_scope, fixture.package_owner(), module_owner);
+        let scope = scope_key(
+            effective_scope,
+            fixture.package_owner(),
+            module_owner,
+            inputs.class_owner,
+        );
         let parameter = request.and_then(|request| request.indirect.get(fixture.function_name()));
         if fixture.parameters.is_some() && parameter.is_none() {
             let message = format!(
@@ -527,6 +526,11 @@ impl FixtureRuntime {
             package_owner: fixture.package_owner().to_path_buf(),
             module_owner: if effective_scope == FixtureScope::Module {
                 module_owner.map(Utf8Path::to_path_buf)
+            } else {
+                None
+            },
+            class_owner: if effective_scope == FixtureScope::Class {
+                inputs.class_owner.map(Utf8Path::to_path_buf)
             } else {
                 None
             },
@@ -719,6 +723,7 @@ fn run_request_finalizers(
 #[derive(Clone, Copy, Default)]
 struct FixtureInputs<'a> {
     module_owner: Option<&'a Utf8Path>,
+    class_owner: Option<&'a Utf8Path>,
     request: Option<&'a Rc<RequestContext>>,
     direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
     test_instance: Option<&'a Py<PyAny>>,
@@ -794,11 +799,13 @@ fn scope_key<'a>(
     scope: FixtureScope,
     package_owner: &'a Utf8Path,
     module_owner: Option<&'a Utf8Path>,
+    class_owner: Option<&'a Utf8Path>,
 ) -> ScopeKey<'a> {
     match scope {
         FixtureScope::Session => ScopeKey::Session,
         FixtureScope::Package => ScopeKey::Package(package_owner),
         FixtureScope::Module => ScopeKey::Module(module_owner.map_or(package_owner, |path| path)),
+        FixtureScope::Class => class_owner.map_or(ScopeKey::Function, ScopeKey::Class),
         FixtureScope::Function => ScopeKey::Function,
     }
 }

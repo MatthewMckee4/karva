@@ -47,6 +47,25 @@ def test_second(counter):
     assert counter["count"] == 0
 ```
 
+### Class Scope
+
+The fixture is created once for each test class and reused by that class's
+methods. It is torn down after the last method in the class finishes.
+Standalone module-level tests each receive their own class-scope lifetime.
+Class-scoped values are local to a worker, so parallel workers create separate
+instances.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture(scope="class")
+def shared_resource():
+    resource = ExpensiveResource()
+    yield resource
+    resource.close()
+```
+
 ### Module Scope
 
 The fixture is created once per test module and shared across all tests in that module:
@@ -132,7 +151,7 @@ fixture or indirect parametrization.
 | Property | Value |
 | --- | --- |
 | `fixturename`, `fixturenames` | The current fixture name and active fixture names. |
-| `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
+| `scope` | `"function"`, `"class"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 

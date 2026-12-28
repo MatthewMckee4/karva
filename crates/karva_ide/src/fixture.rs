@@ -45,6 +45,9 @@ pub enum FixtureScope {
     #[default]
     Function,
 
+    /// Shared by tests in one test class.
+    Class,
+
     /// Shared by tests in one module.
     Module,
 
@@ -65,6 +68,7 @@ impl FixtureScope {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Function => "function",
+            Self::Class => "class",
             Self::Module => "module",
             Self::Package => "package",
             Self::Session => "session",
@@ -78,6 +82,7 @@ impl TryFrom<&str> for FixtureScope {
     fn try_from(value: &str) -> Result<Self, Self::Error> {
         match value {
             "function" => Ok(Self::Function),
+            "class" => Ok(Self::Class),
             "module" => Ok(Self::Module),
             "package" => Ok(Self::Package),
             "session" => Ok(Self::Session),

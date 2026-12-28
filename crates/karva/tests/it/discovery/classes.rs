@@ -1,6 +1,7 @@
 //! Integration coverage for pytest-style test classes.
 
 use insta_cmd::assert_cmd_snapshot;
+use rstest::rstest;
 
 use crate::common::TestContext;
 
@@ -70,29 +71,32 @@ class TestFixtures:
     ");
 }
 
-#[test]
-fn non_function_class_fixtures_use_a_retained_class_instance() {
+#[rstest]
+fn non_function_class_fixtures_use_a_retained_class_instance(
+    #[values("module", "class")] scope: &str,
+) {
     let context = TestContext::with_file(
         "test_classes.py",
-        r#"
+        format!(
+            r#"
 import pytest
 
 owners = []
 
 class TestModuleFixture:
-    @pytest.fixture(scope="module", autouse=True)
+    @pytest.fixture(scope="{scope}", autouse=True)
     def owner(self, request):
         owners.append((self, request.scope))
         return None
 
-    @pytest.fixture(scope="module")
+    @pytest.fixture(scope="{scope}")
     def other(self, request):
         owners.append((self, request.scope))
         return None
 
     def test_first(self, owner):
         assert owners[0][0] is not self
-        assert owners[0][1] == "module"
+        assert owners[0][1] == "{scope}"
         assert owners[0][0].__class__ is TestModuleFixture
 
     def test_second(self, owner, other):
@@ -102,7 +106,7 @@ class TestModuleFixture:
         assert owners[0][0].__class__ is TestModuleFixture
 
 class TestOtherModuleFixture:
-    @pytest.fixture(scope="module", autouse=True)
+    @pytest.fixture(scope="{scope}", autouse=True)
     def owner(self, request):
         owners.append((self, request.scope))
         return None
@@ -110,9 +114,10 @@ class TestOtherModuleFixture:
     def test_owner_is_not_shared(self, owner):
         assert len(owners) == 3
         assert owners[-1][0] is not self
-        assert owners[-1][1] == "module"
+        assert owners[-1][1] == "{scope}"
         assert owners[-1][0].__class__ is TestOtherModuleFixture
-"#,
+"#
+        ),
     );
 
     assert_cmd_snapshot!(context.command_no_parallel(), @"
