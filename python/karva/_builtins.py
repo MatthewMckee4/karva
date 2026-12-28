@@ -43,6 +43,7 @@ __all__ = [
     "caplog",
     "capsys",
     "capsysbinary",
+    "class_mocker",
     "mocker",
     "module_mocker",
     "monkeypatch",
@@ -86,6 +87,12 @@ def _mocker_impl() -> Generator[MockerFixture, None, None]:
 @fixture
 def mocker() -> Generator[MockerFixture, None, None]:
     """Provide call-aware mocks and restore patches after each test attempt."""
+    yield from _mocker_impl()
+
+
+@fixture(scope="class")
+def class_mocker() -> Generator[MockerFixture, None, None]:
+    """Own call-aware mocks and patches for one test class."""
     yield from _mocker_impl()
 
 

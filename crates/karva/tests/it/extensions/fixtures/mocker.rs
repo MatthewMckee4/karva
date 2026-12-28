@@ -148,6 +148,43 @@ def test_stopall_continues_after_restore_error(mocker):
 }
 
 #[test]
+fn class_mocker_keeps_patches_until_class_teardown() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+
+
+class TestClassMocker:
+    def test_starts_a_class_patch(self, class_mocker):
+        class_mocker.patch("os.getcwd", return_value="class")
+        assert os.getcwd() == "class"
+
+    def test_keeps_the_class_patch(self, class_mocker):
+        assert os.getcwd() == "class"
+
+
+def test_class_patch_is_restored(class_mocker):
+    assert os.getcwd() != "class"
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test::TestClassMocker::test_starts_a_class_patch(class_mocker)
+            PASS [TIME] test::TestClassMocker::test_keeps_the_class_patch(class_mocker)
+            PASS [TIME] test::test_class_patch_is_restored(class_mocker)
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn mocker_spies_and_stubs_sync_and_async_callables() {
     let context = TestContext::with_file(
         "test.py",

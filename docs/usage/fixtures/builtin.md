@@ -444,11 +444,11 @@ The supported pytest-mock surface uses Python's `unittest.mock`:
   values or side effects. For spies, `side_effect=True` restores forwarding to
   the original callable. Direct constructors and stubs are not tracked or reset.
 
-Use `module_mocker`, `package_mocker`, or `session_mocker` from fixtures with
-longer lifetimes. Each owns independent patches and call history for its scope;
+Use `class_mocker`, `module_mocker`, `package_mocker`, or `session_mocker` from
+fixtures with longer lifetimes. Each owns independent patches and call history
+for its scope;
 `session_mocker` is local to each worker. Broader-scoped mocks retain state across
-retries. `class_mocker` requires test-class and class-scope support, which Karva
-does not yet provide. Pytest-mock configuration is not provided.
+retries. Pytest-mock configuration is not provided.
 
 Failed mock assertions point to the calling test or fixture. Last-call assertion
 failures include focused differences for positional and keyword arguments,

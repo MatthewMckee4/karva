@@ -260,6 +260,196 @@ def test_second(SCOPED):
     assert_eq!(context.read_file("restored.txt"), "restored");
 }
 
+#[test]
+fn class_mocker_supports_method_kinds_and_class_isolation() {
+    let context = TestContext::with_files([(
+        "test.py",
+        r#"
+import os
+
+
+class TestFirst:
+    @classmethod
+    def test_01_class_method(cls, class_mocker):
+        assert cls.__name__ == "TestFirst"
+        cls.patch = class_mocker.patch("os.getcwd", return_value="first")
+        assert os.getcwd() == "first"
+
+    @staticmethod
+    def test_02_static_method(class_mocker):
+        assert os.getcwd() == "first"
+        assert TestFirst.patch.call_count == 2
+
+    def test_03_instance_method(self, class_mocker):
+        assert os.getcwd() == "first"
+        assert TestFirst.patch.call_count == 3
+
+
+class TestSecond:
+    def test_second_class_starts_clean(self, class_mocker):
+        assert os.getcwd() != "first"
+        cwd_patch = class_mocker.patch("os.getcwd", return_value="second")
+        assert os.getcwd() == "second"
+        cwd_patch.assert_called_once_with()
+
+
+def test_module_starts_clean(class_mocker):
+    assert os.getcwd() != "first"
+    assert os.getcwd() != "second"
+"#
+        .to_owned(),
+    )]);
+
+    insta::allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel().args(["--status-level=none"]), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        ────────────
+             Summary [TIME] 5 tests run: 5 passed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[test]
+fn class_mocker_isolated_between_workers() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+
+
+class TestFirst:
+    def test_first(self, class_mocker):
+        assert os.getcwd() not in {"first", "second"}
+        class_mocker.patch("os.getcwd", return_value="first")
+        assert os.getcwd() == "first"
+
+
+class TestSecond:
+    def test_second(self, class_mocker):
+        assert os.getcwd() not in {"first", "second"}
+        class_mocker.patch("os.getcwd", return_value="second")
+        assert os.getcwd() == "second"
+"#,
+    );
+
+    assert_cmd_snapshot!(context
+        .command()
+        .env("KARVA_MAX_PARALLELISM", "2")
+        .args(["--num-workers=2", "--status-level=none"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn class_mocker_retains_state_across_retry_and_cleans_after_failure() {
+    let context = TestContext::with_files([
+        ("state.py", "value = 'original'\n".to_owned()),
+        (
+            "test.py",
+            r#"
+import os
+from pathlib import Path
+import karva
+import state
+
+
+@karva.fixture(scope="module")
+def observer():
+    yield
+    assert state.value == "original"
+    Path("cleaned.txt").write_text("clean", encoding="utf-8")
+
+
+class TestRetry:
+    def test_retry(self, observer, class_mocker):
+        attempt = int(os.environ["KARVA_ATTEMPT"])
+        if attempt == 1:
+            class_mocker.patch("state.value", return_value="patched")
+        assert state.value() == "patched"
+        assert state.value.call_count == attempt
+        assert attempt == 2
+"#
+            .to_owned(),
+        ),
+    ]);
+
+    insta::allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel().args(["--retry=1", "--status-level=none"]), @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        ────────────
+             Summary [TIME] 1 test run: 1 passed (1 flaky), 0 skipped
+           FLAKY 2/2 [TIME] test::TestRetry::test_retry(observer=None, class_mocker)
+
+        ----- stderr -----
+        ");
+    }
+    assert_eq!(context.read_file("cleaned.txt"), "clean");
+}
+
+#[test]
+fn class_mocker_rejects_narrow_fixture_dependencies() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import karva
+
+
+@karva.fixture(scope="class")
+def class_resource():
+    return object()
+
+
+@karva.fixture(scope="module")
+def invalid(class_resource):
+    return class_resource
+
+
+def test_invalid(invalid):
+    pass
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_invalid
+
+    failures:
+
+    test::test_invalid:
+
+    error[fixture-scope-mismatch]: Fixture `invalid` with `module` scope cannot depend on fixture `class_resource` with `class` scope
+      --> test.py:11:5
+       |
+    11 | def invalid(class_resource):
+       |     ^^^^^^^
+    info: Fixture `class_resource` has `class` scope
+     --> test.py:6:5
+      |
+    6 | def class_resource():
+      |     ^^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
 #[rstest]
 fn scoped_mockers_respect_module_and_package_boundaries(
     #[values("module", "package", "session")] scope: &str,
