@@ -23,6 +23,9 @@ pub struct DiscoveredModule {
     /// Fixture definitions rejected during discovery.
     rejected_fixtures: Vec<RejectedFixture>,
 
+    /// Plugin module names explicitly declared by this conftest module.
+    pytest_plugins: Vec<String>,
+
     /// Original source code for diagnostic reporting.
     source_file: SourceFile,
 }
@@ -35,6 +38,7 @@ impl DiscoveredModule {
             test_functions: Vec::new(),
             fixtures: Vec::new(),
             rejected_fixtures: Vec::new(),
+            pytest_plugins: Vec::new(),
             source_file,
         }
     }
@@ -82,6 +86,14 @@ impl DiscoveredModule {
 
     pub(crate) fn add_rejected_fixture(&mut self, fixture: RejectedFixture) {
         self.rejected_fixtures.push(fixture);
+    }
+
+    pub(crate) fn set_pytest_plugins(&mut self, plugins: Vec<String>) {
+        self.pytest_plugins = plugins;
+    }
+
+    pub(crate) fn pytest_plugins(&self) -> &[String] {
+        &self.pytest_plugins
     }
 
     pub(crate) fn source_file(&self) -> SourceFile {

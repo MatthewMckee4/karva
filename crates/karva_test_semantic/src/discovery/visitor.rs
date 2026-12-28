@@ -238,6 +238,20 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
                 })),
         }
     }
+
+    /// Returns plugin modules explicitly declared by an imported conftest.
+    fn explicit_plugin_names(&self) -> Vec<String> {
+        let Some(module) = self.py_module.as_ref() else {
+            return Vec::new();
+        };
+        let Ok(value) = module.getattr("pytest_plugins") else {
+            return Vec::new();
+        };
+        if let Ok(name) = value.extract::<String>() {
+            return vec![name];
+        }
+        value.extract::<Vec<String>>().unwrap_or_default()
+    }
 }
 
 /// Reports whether a module contains a relative import at any syntax depth.
@@ -1210,7 +1224,40 @@ pub fn discover(
         visitor.try_import_module();
     }
     visitor.find_extra_fixtures(is_conftest);
+    if is_conftest {
+        let plugin_names = visitor.explicit_plugin_names();
+        visitor.module.set_pytest_plugins(plugin_names);
+    }
 
+    visitor.issues
+}
+
+/// Discovers fixtures from a plugin module explicitly named by `pytest_plugins`.
+///
+/// The plugin has already been imported by the caller; this function only
+/// parses its source and inspects fixture definitions. It does not discover
+/// plugins transitively or load entry points.
+pub(super) fn discover_explicit_plugin(
+    context: &Context,
+    py: Python,
+    module: &mut DiscoveredModule,
+    fixture_providers: &mut FixtureProviders,
+    py_module: Bound<'_, PyModule>,
+) -> Vec<DiscoveryIssue> {
+    let source_text = module.source_file().source_text().to_owned();
+    let options = ParseOptions::from(Mode::Module).with_target_version(context.python_version());
+    let Some(parsed) = parse_unchecked(&source_text, options).try_into_module() else {
+        return Vec::new();
+    };
+    let mut visitor = FunctionDefinitionVisitor::new(
+        py,
+        context,
+        module,
+        fixture_providers,
+        parsed.into_syntax().body.into(),
+    );
+    visitor.process_imported_module(py_module);
+    visitor.find_extra_fixtures(false);
     visitor.issues
 }
 

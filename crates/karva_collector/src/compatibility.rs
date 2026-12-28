@@ -135,8 +135,8 @@ fn inspect_statement(
                 path,
                 "pytest-plugin",
                 assign.range(),
-                "This file declares pytest plugins, which Karva does not load.",
-                "Check whether the plugin feature has a Karva equivalent.",
+                "Karva only loads fixtures from explicitly declared pytest plugins; plugin hooks are not run.",
+                "Keep plugin fixtures explicit and replace unsupported plugin hooks or run this suite with pytest.",
                 lines,
             ));
         }

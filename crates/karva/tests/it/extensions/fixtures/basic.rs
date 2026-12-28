@@ -80,6 +80,201 @@ def x():
 }
 
 #[test]
+fn test_fixture_from_explicit_pytest_plugin_and_local_wrapper() {
+    let context = TestContext::with_files([
+        (
+            "plugin.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def source():
+    return "plugin"
+"#,
+        ),
+        (
+            "conftest.py",
+            r#"
+import karva
+
+pytest_plugins = ["plugin"]
+
+@karva.fixture
+def source(source):
+    return source + "-wrapped"
+"#,
+        ),
+        (
+            "test.py",
+            r#"
+def test_source(source):
+    assert source == "plugin-wrapped"
+"#,
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_source(source='plugin-wrapped')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn test_pytest_plugin_is_not_loaded_without_explicit_declaration() {
+    let context = TestContext::with_files([
+        (
+            "plugin.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def source():
+    return "plugin"
+"#,
+        ),
+        (
+            "test.py",
+            r#"
+def test_source(source):
+    assert source == "plugin"
+"#,
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_source
+
+    failures:
+
+    test::test_source:
+
+    error[missing-fixtures]: Test `test_source` has missing fixtures
+     --> test.py:2:5
+      |
+    2 | def test_source(source):
+      |     ^^^^^^^^^^^
+    info: Missing fixtures: `source`
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn test_child_conftest_overrides_parent_plugin_fixture() {
+    let context = TestContext::with_files([
+        (
+            "plugin.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def source():
+    return "plugin"
+"#,
+        ),
+        (
+            "conftest.py",
+            r#"
+pytest_plugins = ["plugin"]
+"#,
+        ),
+        (
+            "child/conftest.py",
+            r#"
+import karva
+
+@karva.fixture
+def source():
+    return "child"
+"#,
+        ),
+        (
+            "child/test.py",
+            r#"
+def test_source(source):
+    assert source == "child"
+"#,
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] child.test::test_source(source='child')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn test_same_name_parent_wrapper_keeps_different_name_dependency() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            r#"
+import karva
+
+@karva.fixture
+def tmp_path(tmp_path_factory):
+    return tmp_path_factory.mktemp("parent")
+"#,
+        ),
+        (
+            "child/conftest.py",
+            r#"
+import karva
+
+@karva.fixture
+def tmp_path(tmp_path):
+    assert tmp_path.is_dir()
+    return "child"
+"#,
+        ),
+        (
+            "child/test.py",
+            r#"
+def test_tmp_path(tmp_path):
+    assert tmp_path == "child"
+"#,
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] child.test::test_tmp_path(tmp_path='child')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
 fn test_fixture_with_name_parameter() {
     let context = TestContext::with_file(
         "test.py",
