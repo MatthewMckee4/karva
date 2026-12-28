@@ -250,39 +250,16 @@ fn import_package_relative<'py>(
     let sys = py.import("sys")?;
     let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
     if original_name != import_name
-        && let Some(existing) = modules.get_item(original_name)?
+        && let Some(existing) =
+            existing_module_at_path(&modules, original_name, module_path, "Module")?
     {
-        let existing_file = existing
-            .getattr("__file__")
-            .ok()
-            .and_then(|file| file.extract::<String>().ok());
-        if existing_file
-            .as_deref()
-            .is_some_and(|file| Path::new(file) == module_path.as_std_path())
-        {
-            return Ok(existing.cast_into::<PyModule>()?);
-        }
-        return Err(pyo3::exceptions::PyImportError::new_err(format!(
-            "Module `{original_name}` is already imported from another path"
-        )));
+        return Ok(existing);
     }
-    if let Some(existing) = modules.get_item(import_name)? {
-        let existing_file = existing
-            .getattr("__file__")
-            .ok()
-            .and_then(|file| file.extract::<String>().ok());
-        if existing_file
-            .as_deref()
-            .is_some_and(|file| Path::new(file) == module_path.as_std_path())
-        {
-            if original_name != import_name {
-                modules.set_item(original_name, &existing)?;
-            }
-            return Ok(existing.cast_into::<PyModule>()?);
+    if let Some(existing) = existing_module_at_path(&modules, import_name, module_path, "Module")? {
+        if original_name != import_name {
+            modules.set_item(original_name, &existing)?;
         }
-        return Err(pyo3::exceptions::PyImportError::new_err(format!(
-            "Module `{import_name}` is already imported from another path"
-        )));
+        return Ok(existing);
     }
 
     let package_name = import_name.split('.').next().ok_or_else(|| {
@@ -290,21 +267,8 @@ fn import_package_relative<'py>(
             "Invalid package module name `{original_name}`"
         ))
     })?;
-    if let Some(existing) = modules.get_item(package_name)? {
-        let package_file = existing
-            .getattr("__file__")
-            .ok()
-            .and_then(|file| file.extract::<String>().ok());
-        let expected_file = import_root.join(package_name).join("__init__.py");
-        if package_file
-            .as_deref()
-            .is_none_or(|file| Path::new(file) != expected_file.as_std_path())
-        {
-            return Err(pyo3::exceptions::PyImportError::new_err(format!(
-                "Package `{package_name}` is already imported from another path"
-            )));
-        }
-    }
+    let expected_file = import_root.join(package_name).join("__init__.py");
+    existing_module_at_path(&modules, package_name, &expected_file, "Package")?;
 
     let sys_path = sys.getattr("path")?;
     sys_path.call_method1("insert", (0, import_root.as_str()))?;
@@ -318,25 +282,36 @@ fn import_package_relative<'py>(
             "Module `{import_name}` resolved to another path"
         )));
     }
-    if original_name != import_name {
-        if let Some(existing) = modules.get_item(original_name)? {
-            let existing_file = existing
-                .getattr("__file__")
-                .ok()
-                .and_then(|file| file.extract::<String>().ok());
-            if existing_file
-                .as_deref()
-                .is_none_or(|file| Path::new(file) != module_path.as_std_path())
-            {
-                return Err(pyo3::exceptions::PyImportError::new_err(format!(
-                    "Module `{original_name}` is already imported from another path"
-                )));
-            }
-        } else {
-            modules.set_item(original_name, &imported)?;
-        }
+    if original_name != import_name
+        && existing_module_at_path(&modules, original_name, module_path, "Module")?.is_none()
+    {
+        modules.set_item(original_name, &imported)?;
     }
     Ok(imported)
+}
+
+fn existing_module_at_path<'py>(
+    modules: &Bound<'py, PyDict>,
+    name: &str,
+    expected_path: &Utf8Path,
+    kind: &str,
+) -> PyResult<Option<Bound<'py, PyModule>>> {
+    let Some(existing) = modules.get_item(name)? else {
+        return Ok(None);
+    };
+    let existing_file = existing
+        .getattr("__file__")
+        .ok()
+        .and_then(|file| file.extract::<String>().ok());
+    if existing_file
+        .as_deref()
+        .is_some_and(|file| Path::new(file) == expected_path.as_std_path())
+    {
+        return Ok(Some(existing.cast_into::<PyModule>()?));
+    }
+    Err(pyo3::exceptions::PyImportError::new_err(format!(
+        "{kind} `{name}` is already imported from another path"
+    )))
 }
 
 impl FunctionDefinitionVisitor<'_, '_, '_, '_> {

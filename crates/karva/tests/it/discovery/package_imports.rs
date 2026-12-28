@@ -8,7 +8,7 @@ fn package_absolute_imports_work_without_a_collection_root_init() {
         ("tests/test_itsdangerous/__init__.py", ""),
         (
             "tests/test_itsdangerous/test_signer.py",
-            "import builtins\n\nbuiltins._karva_package_import_count = getattr(builtins, '_karva_package_import_count', 0) + 1\nVALUE = 'package signer'\nIMPORTS = builtins._karva_package_import_count\n",
+            "import builtins\n\nbuiltins._karva_package_import_count = getattr(builtins, '_karva_package_import_count', 0) + 1\nVALUE = 'package signer'\nIMPORTS = builtins._karva_package_import_count\n\ndef test_signer_module_was_loaded_once():\n    assert IMPORTS == 1\n",
         ),
         (
             "tests/test_itsdangerous/test_timed.py",
@@ -25,11 +25,43 @@ fn package_absolute_imports_work_without_a_collection_root_init() {
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 2 tests across 1 worker
+        Starting 3 tests across 1 worker
             PASS [TIME] tests.test_itsdangerous.test_relative::test_relative_import
+            PASS [TIME] tests.test_itsdangerous.test_signer::test_signer_module_was_loaded_once
             PASS [TIME] tests.test_itsdangerous.test_timed::test_absolute_import
     ────────────
-         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn package_import_collision_is_reported() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            "import sys\nsys.path.insert(0, 'other')\nimport test_itsdangerous\n",
+        ),
+        ("tests/test_itsdangerous/__init__.py", ""),
+        (
+            "tests/test_itsdangerous/test_timed.py",
+            "def test_package_collision():\n    pass\n",
+        ),
+        ("other/test_itsdangerous/__init__.py", ""),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `tests.test_itsdangerous.test_timed`: Package `test_itsdangerous` is already imported from another path
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
 
     ----- stderr -----
     ");
