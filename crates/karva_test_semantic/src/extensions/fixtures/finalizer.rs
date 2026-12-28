@@ -45,7 +45,7 @@ pub struct Finalizer {
     pub(crate) definition: Rc<FunctionDefinition>,
 
     /// Callbacks registered through `request.addfinalizer`, in registration order.
-    pub(crate) callbacks: Rc<RefCell<Vec<Py<PyAny>>>>,
+    pub(crate) callbacks: Option<Rc<RefCell<Vec<Py<PyAny>>>>>,
 }
 
 impl Finalizer {
@@ -68,13 +68,15 @@ impl Finalizer {
                 diagnostics.push(self.diagnostic(py, &reason, error));
             }
         }
-        while let Some(callback) = { self.callbacks.borrow_mut().pop() } {
-            if let Err(error) = callback.bind(py).call0() {
-                diagnostics.push(self.diagnostic(
-                    py,
-                    "Fixture finalizer callback failed",
-                    Some(&error),
-                ));
+        if let Some(callbacks) = self.callbacks {
+            while let Some(callback) = { callbacks.borrow_mut().pop() } {
+                if let Err(error) = callback.bind(py).call0() {
+                    diagnostics.push(self.diagnostic(
+                        py,
+                        "Fixture finalizer callback failed",
+                        Some(&error),
+                    ));
+                }
             }
         }
         diagnostics

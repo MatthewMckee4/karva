@@ -614,7 +614,7 @@ impl FixtureRuntime {
                 generator,
                 is_async: fixture.statement().is_async,
                 definition: Rc::clone(fixture.definition()),
-                callbacks: request_callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new()))),
+                callbacks: request_callbacks,
             });
         }
         value.map_err(|error| {
