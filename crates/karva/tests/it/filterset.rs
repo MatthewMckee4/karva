@@ -1091,11 +1091,13 @@ def test_cases(value, missing_fixture):
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-           ERROR [TIME] test::test_cases
+           ERROR [TIME] test::test_cases(selected)
+           ERROR [TIME] test::test_cases(also-selected)
 
     failures:
 
-    test::test_cases:
+    test::test_cases(also-selected):
+    test::test_cases(selected):
 
     error[missing-fixtures]: Test `test_cases` has missing fixtures
      --> test.py:9:5
@@ -1105,7 +1107,7 @@ def test_cases(value, missing_fixture):
     info: Missing fixtures: `missing_fixture`
 
     ────────────
-         Summary [TIME] 2 tests run: 0 passed, 1 error, 1 skipped
+         Summary [TIME] 3 tests run: 0 passed, 2 errors, 1 skipped
 
     ----- stderr -----
     ");

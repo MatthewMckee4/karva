@@ -254,13 +254,21 @@ def test_missing_fixture(case, missing):
 
     failures:
 
-    test_b::test_missing_fixture:
-    test_b::test_missing_fixture:
+    test_b::test_missing_fixture(case=0):
+    test_b::test_missing_fixture(case=1):
+    test_b::test_missing_fixture(case=2):
+    test_b::test_missing_fixture(case=3):
+    test_b::test_missing_fixture(case=4):
+    test_b::test_missing_fixture(case=5):
+    test_b::test_missing_fixture(case=6):
+    test_b::test_missing_fixture(case=7):
+    test_b::test_missing_fixture(case=8):
+    test_b::test_missing_fixture(case=9):
 
     test_b.py:6:5: error[missing-fixtures] Test `test_missing_fixture` has missing fixtures: `missing`
 
     ────────────
-         Summary [TIME] 4 tests run: 2 passed, 2 errors, 0 skipped
+         Summary [TIME] 12 tests run: 2 passed, 10 errors, 0 skipped
 
     ----- stderr -----
     ");
@@ -272,12 +280,21 @@ def test_missing_fixture(case, missing):
 
     failures:
 
-    test_b::test_missing_fixture:
+    test_b::test_missing_fixture(case=0):
+    test_b::test_missing_fixture(case=1):
+    test_b::test_missing_fixture(case=2):
+    test_b::test_missing_fixture(case=3):
+    test_b::test_missing_fixture(case=4):
+    test_b::test_missing_fixture(case=5):
+    test_b::test_missing_fixture(case=6):
+    test_b::test_missing_fixture(case=7):
+    test_b::test_missing_fixture(case=8):
+    test_b::test_missing_fixture(case=9):
 
     test_b.py:6:5: error[missing-fixtures] Test `test_missing_fixture` has missing fixtures: `missing`
 
     ────────────
-         Summary [TIME] 3 tests run: 2 passed, 1 error, 0 skipped
+         Summary [TIME] 12 tests run: 2 passed, 10 errors, 0 skipped
 
     ----- stderr -----
     ");

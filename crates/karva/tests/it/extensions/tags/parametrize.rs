@@ -3029,12 +3029,12 @@ def test_default(engine):
     exit_code: 1
     ----- stdout -----
         Starting 2 tests across 1 worker
-           ERROR [TIME] test::test_override
+           ERROR [TIME] test::test_override(backend='sqlite')
             PASS [TIME] test::test_default(engine='engine:postgresql')
 
     failures:
 
-    test::test_override:
+    test::test_override(backend='sqlite'):
 
     error[fixture-scope-mismatch]: Fixture `engine` with `module` scope cannot depend on parametrized argument `backend` with `function` scope
      --> test.py:9:5
