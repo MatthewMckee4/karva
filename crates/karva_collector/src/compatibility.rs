@@ -414,7 +414,10 @@ fn supported_attribute(owner: &str, attr: &str) -> bool {
                 | "getfixturevalue"
                 | "node"
         ),
-        "request.node" => matches!(attr, "name" | "nodeid" | "get_closest_marker"),
+        "request.node" => matches!(
+            attr,
+            "name" | "nodeid" | "iter_markers" | "get_closest_marker"
+        ),
         _ => false,
     }
 }
@@ -662,6 +665,7 @@ class TestGroup:
         request.addfinalizer(lambda: None)
         return request.getfixturevalue(request.param.name)
     def test_one(self, request, value):
+        assert list(request.node.iter_markers("slow"))
         assert request.node.get_closest_marker("slow")
         assert request.node.name in request.node.nodeid
         request.node.add_marker("later")
