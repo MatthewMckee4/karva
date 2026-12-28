@@ -21,6 +21,11 @@ pub enum DiscoveryError {
         module_name: String,
         reason: String,
     },
+    Generation {
+        source_file: SourceFile,
+        range: TextRange,
+        reason: String,
+    },
     ImportedFixture {
         fixture_name: String,
         source_path: Utf8PathBuf,
@@ -63,6 +68,11 @@ impl DiscoveryError {
                 module_name,
                 reason,
             } => failed_to_import_module_diagnostic(&module_name, &reason),
+            Self::Generation {
+                source_file,
+                range,
+                reason,
+            } => crate::diagnostic::generation_diagnostic(source_file, range, &reason),
             Self::ImportedFixture {
                 fixture_name,
                 source_path,

@@ -46,3 +46,23 @@ Return a backend name or a `(name, options)` pair. Tests can request
 runner through teardown. Give `anyio_backend` at least the scope of the
 longest-lived async fixture that uses it. Karva uses AnyIO's runner directly
 and does not run pytest plugin hooks or enable AnyIO auto mode.
+
+## Generate parameter cases
+
+Define a synchronous `pytest_generate_tests(metafunc)` in a test module or
+`conftest.py`. Karva calls the module hook first, then each enclosing
+`conftest.py` from nearest to outermost. Calls to `metafunc.parametrize`
+combine with decorator cases and support IDs, case marks and indirect fixtures.
+
+```python
+def pytest_generate_tests(metafunc):
+    if "backend" in metafunc.fixturenames:
+        metafunc.parametrize("backend", ["memory", "disk"], indirect=True)
+```
+
+Hooks can inspect `function`, `module`, `cls` and `fixturenames`. Use
+`definition.iter_markers(name)` or `definition.get_closest_marker(name)` to
+read pytest marks before cases are generated. Fixture names include required
+test arguments and fixtures requested with `usefixtures`.
+They omit dependencies introduced by other fixtures. Karva does not provide
+pytest's configuration object, plugin hooks or hook wrappers.

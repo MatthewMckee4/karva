@@ -94,7 +94,9 @@ fn inspect_statement(
             }
         }
         Stmt::FunctionDef(function) => {
-            if function.name.starts_with("pytest_") {
+            if function.name.starts_with("pytest_")
+                && function.name.as_str() != "pytest_generate_tests"
+            {
                 findings.insert(finding(
                     path,
                     "pytest-hook",
@@ -259,7 +261,7 @@ class TestGroup:
 def configured(request):
     return request.config
 
-def pytest_generate_tests(metafunc):
+def pytest_collection_modifyitems(items):
     pass
 "#,
         );
@@ -363,6 +365,10 @@ def test_direct(value):
 def test_empty_indirect(value):
     pass
 
+def pytest_generate_tests(metafunc):
+    if "generated" in metafunc.fixturenames:
+        metafunc.parametrize("generated", [1, 2])
+
 def request_handler(request):
     return request.method
 "#,
@@ -389,7 +395,7 @@ class TestGroup:
 ",
             PythonVersion::PY312,
         );
-        assert!(findings.is_empty());
+        assert_eq!(findings.len(), 0);
     }
 
     #[test]

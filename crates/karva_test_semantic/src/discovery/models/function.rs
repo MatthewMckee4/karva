@@ -156,6 +156,41 @@ impl DiscoveredTestFunction {
         })
     }
 
+    /// Generated dimensions precede decorator dimensions. Keep the original
+    /// Python callable untouched so repeated discovery cannot accumulate marks.
+    pub(in crate::discovery) fn generate_cases(
+        &mut self,
+        module: &Bound<'_, PyModule>,
+        inherited: &[Py<PyAny>],
+    ) -> PyResult<()> {
+        let local = module.dict().get_item("pytest_generate_tests")?;
+        if local.is_none() && inherited.is_empty() {
+            return Ok(());
+        }
+        let py = module.py();
+        let hooks = PyList::empty(py);
+        if let Some(hook) = local {
+            hooks.append(hook)?;
+        }
+        for hook in inherited.iter().rev() {
+            hooks.append(hook)?;
+        }
+        let mut names = self.required_fixtures();
+        names.extend(self.tags.use_fixture_names());
+        let class = self.method.as_ref().map(|method| method.class.bind(py));
+        let marks = py.import("karva._generate")?.call_method1(
+            "generate",
+            (self.py_function.bind(py), module, class, names, hooks),
+        )?;
+        if let Some(mut generated) =
+            Tags::from_pytest_marks(py, &marks.unbind(), Some(&module.dict()))?
+        {
+            generated.extend(&self.tags);
+            self.tags = generated;
+        }
+        Ok(())
+    }
+
     pub(crate) fn new_doctest(
         py: Python<'_>,
         module: &DiscoveredModule,
