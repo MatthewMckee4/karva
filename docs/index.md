@@ -27,15 +27,15 @@ description: A Python test framework, written in Rust.
   </div>
   <div class="benchmark-chart" role="group" aria-label="Benchmark runtime comparison">
     <div class="benchmark-row benchmark-row--karva">
-      <strong>karva</strong><progress max="93" value="2.6" aria-label="Karva: 2.6 seconds">2.6 seconds</progress><span>2.60s</span>
+      <strong>karva</strong><progress max="6" value="0.53" aria-label="Karva: 0.53 seconds">0.53 seconds</progress><span>0.53s</span>
     </div>
     <div class="benchmark-row benchmark-row--xdist">
-      <strong>pytest-xdist</strong><progress max="93" value="60.5" aria-label="pytest-xdist: 60.5 seconds">60.5 seconds</progress><span>60.50s</span>
+      <strong>pytest-xdist</strong><progress max="6" value="4.76" aria-label="pytest-xdist: 4.76 seconds">4.76 seconds</progress><span>4.76s</span>
     </div>
     <div class="benchmark-row benchmark-row--pytest">
-      <strong>pytest</strong><progress max="93" value="92.2" aria-label="pytest: 92.2 seconds">92.2 seconds</progress><span>92.20s</span>
+      <strong>pytest</strong><progress max="6" value="5.25" aria-label="pytest: 5.25 seconds">5.25 seconds</progress><span>5.25s</span>
     </div>
-    <small>Workload: approximately 250,000 tests · Machine: 14 cores · <a href="https://github.com/MatthewMckee4/karva-benchmark-1">Benchmark project</a></small>
+    <small>Mean of 100 runs of <a href="https://pypi.org/project/tinycss2/1.5.1/">tinycss2 1.5.1</a> (16,968 tests) on a 14-core M4 Pro. Karva and pytest-xdist used 14 workers.</small>
   </div>
 </section>
 
