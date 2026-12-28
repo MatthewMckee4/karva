@@ -6,7 +6,7 @@ use camino::Utf8PathBuf;
 use karva_cli::PartitionSelection;
 use karva_collector::{CollectedPackage, CollectionSettings, collect_file_for_scheduling};
 use karva_metadata::filter::FiltersetSet;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 use ruff_python_ast::PythonVersion;
 
 use super::super::collection::{TestIdentity, TestInfo};
@@ -21,7 +21,7 @@ use crate::orchestration::{FailurePriority, LastFailedSelection};
 pub(super) fn partition_collected_tests(
     package: &CollectedPackage,
     num_workers: usize,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
     last_failed_cache: &HashSet<TestCacheKey>,
     last_failed: LastFailedSelection,
     failed_first: FailurePriority,

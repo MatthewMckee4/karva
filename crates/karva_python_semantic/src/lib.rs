@@ -3,12 +3,14 @@
 use camino::Utf8Path;
 
 mod decorators;
+mod durations;
 mod function_kind;
 mod name;
 
 pub use decorators::{
     DecoratorBindings, KnownBinding, VisibleBindings, is_fixture_function_with_bindings,
 };
+pub use durations::{FunctionDurations, TestDurations};
 pub use function_kind::FunctionKind;
 pub use name::{ModulePath, ParameterCase, QualifiedFunctionName, QualifiedTestName, TestCacheKey};
 #[cfg(feature = "python-runtime")]

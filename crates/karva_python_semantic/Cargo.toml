@@ -23,7 +23,10 @@ serde = { workspace = true }
 
 [dev-dependencies]
 indoc = { workspace = true }
+insta = { workspace = true }
+rstest = { workspace = true }
 ruff_python_parser = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

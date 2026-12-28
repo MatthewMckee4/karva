@@ -8,9 +8,9 @@ mod output;
 mod stats;
 mod warnings;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 use serde::{Deserialize, Serialize};
 
 use kind::TestResultKind;
@@ -40,7 +40,7 @@ pub struct RunResults<D> {
     pub stats: TestResultStats,
 
     /// Duration of each schedulable test or parameter case.
-    pub durations: HashMap<TestCacheKey, std::time::Duration>,
+    pub durations: TestDurations,
 
     /// Scheduling keys for failed test variants.
     pub failed_tests: BTreeSet<TestCacheKey>,
@@ -58,7 +58,7 @@ impl<D> Default for RunResults<D> {
             warnings: Vec::new(),
             run_diagnostics: Vec::new(),
             stats: TestResultStats::default(),
-            durations: HashMap::new(),
+            durations: TestDurations::default(),
             failed_tests: BTreeSet::new(),
             flaky_tests: Vec::new(),
             test_cases: Vec::new(),
@@ -71,9 +71,8 @@ pub type AggregatedResults = RunResults<RenderedDiagnostic>;
 
 impl<D> RunResults<D> {
     /// Preallocates controller storage from measured scheduling units.
-    pub fn with_capacities(duration_capacity: usize, test_case_capacity: usize) -> Self {
+    pub fn with_test_case_capacity(test_case_capacity: usize) -> Self {
         Self {
-            durations: HashMap::with_capacity(duration_capacity),
             test_cases: Vec::with_capacity(test_case_capacity),
             ..Self::default()
         }
@@ -92,11 +91,14 @@ impl<D> RunResults<D> {
         let result = test_case.outcome().result_kind();
         self.stats.add(result.clone().into());
 
+        let duration = test_case.duration();
+        self.durations.add(&cache_key, duration);
+
         if matches!(
             result,
             IndividualTestResultKind::Failed | IndividualTestResultKind::Error
         ) {
-            self.failed_tests.insert(cache_key.clone());
+            self.failed_tests.insert(cache_key);
         } else if let Some(retry) = test_case.retry()
             && matches!(result, IndividualTestResultKind::Passed)
         {
@@ -106,15 +108,10 @@ impl<D> RunResults<D> {
                 test_case.name(),
                 retry.attempts(),
                 retry.max_attempts(),
-                test_case.duration(),
+                duration,
             ));
         }
 
-        let duration = test_case.duration();
-        self.durations
-            .entry(cache_key)
-            .and_modify(|existing_duration| *existing_duration += duration)
-            .or_insert(duration);
         if retain_case || !test_case.benchmarks().is_empty() {
             self.test_cases.push(test_case);
         }
@@ -300,7 +297,10 @@ mod tests {
 
         assert_eq!(aggregated.stats.failed(), 1);
         assert_eq!(aggregated.failed_tests, BTreeSet::from([cache_key.clone()]));
-        assert_eq!(aggregated.durations[&cache_key], Duration::from_millis(10));
+        assert_eq!(
+            aggregated.durations.get(&cache_key),
+            Some(Duration::from_millis(10))
+        );
     }
 
     #[test]

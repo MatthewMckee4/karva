@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use super::super::collection::TestInfo;
 use super::super::{Partition, TestOrdering, order_tests_for_partitioning};
@@ -123,7 +123,7 @@ fn failed_first_runs_short_failures_first_and_preserves_other_priorities() {
         TestCacheKey::function_name("test_module::test_fail_tie"),
         TestCacheKey::function_name("test_module::test_fail_unknown"),
     ]);
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_module::test_fail_slow"),
             Duration::from_millis(40),
