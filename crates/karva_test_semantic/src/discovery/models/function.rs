@@ -37,6 +37,19 @@ pub(in crate::discovery) struct Binding {
     pub(in crate::discovery) source_file: Option<SourceFile>,
 }
 
+/// Parametrize cases one worker runs.
+#[derive(Clone, Debug, Default)]
+pub struct SelectedCases {
+    /// Case indices to run, or `None` for every case.
+    pub(crate) indices: Option<Vec<usize>>,
+
+    /// Number of cases the controller divided among workers, if it did.
+    ///
+    /// The controller counts cases without running the module. If the module
+    /// produces another number, some cases would run nowhere.
+    pub(crate) counted: Option<usize>,
+}
+
 /// Represents a single executable test discovered from Python source code.
 ///
 /// Contains all the information needed to execute a test, including the
@@ -57,14 +70,12 @@ pub struct DiscoveredTestFunction {
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
+    /// Parametrize cases requested by the user or assigned by the controller.
+    pub(crate) cases: SelectedCases,
+
     /// Effective callable parameter names when a decorator replaced the
     /// source function. `None` keeps the source signature as the authority.
     runtime_parameters: Option<Vec<String>>,
-
-    /// Restrict execution to these parametrize case indices when `Some`,
-    /// or run every case when `None`. Derived from test selectors when the user
-    /// (or partitioner) requested a subset like `file::test[3]`.
-    pub(crate) case_filter: Option<Vec<usize>>,
 }
 
 impl DiscoveredTestFunction {
@@ -76,7 +87,7 @@ impl DiscoveredTestFunction {
         module_tags: &Tags,
         stmt_function_def: Rc<StmtFunctionDef>,
         binding: Binding,
-        case_filter: Option<Vec<usize>>,
+        cases: SelectedCases,
         class_fixtures: Rc<[DiscoveredFixture]>,
     ) -> PyResult<Self> {
         let Binding {
@@ -126,8 +137,8 @@ impl DiscoveredTestFunction {
             method,
             class_fixtures,
             tags,
+            cases,
             runtime_parameters,
-            case_filter,
         })
     }
 
@@ -155,8 +166,8 @@ impl DiscoveredTestFunction {
             method: None,
             class_fixtures: Rc::from([]),
             tags,
+            cases: SelectedCases::default(),
             runtime_parameters: None,
-            case_filter: None,
         })
     }
 

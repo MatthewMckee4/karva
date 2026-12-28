@@ -62,7 +62,7 @@ pub(super) fn spawn_worker(
             coverage_data_file: spawn
                 .coverage_enabled
                 .then(|| spawn.artifacts.coverage_data_file(worker_id)),
-            test_paths: partition.worker_test_paths(),
+            tests: partition.worker_test_selectors(),
             resume_skip: partition.resume_skip().to_vec(),
             resume_attempts: partition.resume_attempts().to_vec(),
         },

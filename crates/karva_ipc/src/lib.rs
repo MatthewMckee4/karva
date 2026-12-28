@@ -8,10 +8,12 @@
 mod controller;
 mod messages;
 mod protocol;
+mod selectors;
 mod transport;
 mod worker;
 
 pub use controller::{ControllerEvent, ControllerServer, WorkerCheckpoint, WorkerConnectionClose};
 pub use protocol::{MutationSource, WorkerConfiguration, WorkerEvent, WorkerSelection};
+pub use selectors::{FunctionSelector, TestSelectors};
 pub use transport::ControllerEndpoint;
 pub use worker::WorkerClient;

@@ -15,9 +15,10 @@ use karva_ipc::{ControllerEndpoint, WorkerClient, WorkerConfiguration, WorkerEve
 use karva_logging::{Printer, set_colored_override, setup_tracing};
 use karva_metadata::filter::FiltersetSet;
 use karva_metadata::{OutputFormat, ProjectSettings};
-use karva_project::path::{TestPath, TestPathError};
+use karva_project::path::TestPath;
 use karva_python_semantic::{current_python_version, enable_faulthandler};
 use karva_static::WorkerEnvVars;
+use karva_test_semantic::SelectedFunction;
 
 use crate::reporter::WorkerReporter;
 
@@ -121,11 +122,14 @@ fn run() -> anyhow::Result<ExitStatus> {
         .resume_attempts
         .into_iter()
         .collect::<BTreeMap<_, _>>();
-    // Controller selectors come from collected absolute module paths.
-    let test_paths: Vec<Result<TestPath, TestPathError>> = selection
-        .test_paths
-        .into_iter()
-        .map(|path| TestPath::new(path.as_ref()))
+    let functions = selection
+        .tests
+        .functions()
+        .iter()
+        .map(|function| SelectedFunction {
+            path: TestPath::new(&function.selector),
+            counted_cases: function.counted_cases,
+        })
         .collect();
     let reporter = WorkerReporter::new(
         TestCaseReporter::new(printer),
@@ -159,7 +163,8 @@ fn run() -> anyhow::Result<ExitStatus> {
         python_version,
         reporter: &reporter,
         inline_update_sink,
-        test_paths,
+        functions,
+        tests: selection.tests.tests(),
         resume_skip: &resume_skip,
         resume_attempts: &resume_attempts,
         coverage: coverage.as_ref(),

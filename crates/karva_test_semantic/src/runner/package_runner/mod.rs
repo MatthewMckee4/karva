@@ -233,7 +233,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     continue;
                 };
                 let mut fixture_parameters = None;
-                if let Err(error) = test.tags.validate_parametrize(|name| {
+                if let Err(error) = test.tags.validate_parametrize(test.cases.counted, |name| {
                     test.accepts_parameter(name)
                         || fixture_parameters
                             .get_or_insert_with(|| compiler.fixture_parameter_names(test))

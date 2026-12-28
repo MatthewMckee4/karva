@@ -729,8 +729,10 @@ impl Tags {
             .map(String::as_str)
     }
 
+    /// Checks parametrize names, values, and the case count used by the controller.
     pub(crate) fn validate_parametrize(
         &self,
+        counted_cases: Option<usize>,
         mut accepts_name: impl FnMut(&str) -> bool,
     ) -> Result<(), InvalidParametrizeError> {
         let mut seen_names = HashSet::new();
@@ -748,6 +750,20 @@ impl Tags {
                         return Err(InvalidParametrizeError::EmptyId);
                     }
                 }
+            }
+        }
+
+        if let Some(counted) = counted_cases {
+            let actual = self
+                .inner
+                .iter()
+                .filter_map(|tag| match tag {
+                    Tag::Parametrize(parametrize) => Some(parametrize.case_count()),
+                    _ => None,
+                })
+                .fold(1, usize::saturating_mul);
+            if actual != counted {
+                return Err(InvalidParametrizeError::CountChanged { counted, actual });
             }
         }
 

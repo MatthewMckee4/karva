@@ -7,7 +7,7 @@ mod pruning;
 mod recovery;
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use std::time::Duration;
 use balancing::partition_shuffled_tests;
 pub use balancing::{partition_tests, select_tests};
 use collection::{TestIdentity, TestInfo};
+use karva_ipc::{FunctionSelector, TestSelectors};
 use karva_python_semantic::{TestCacheKey, TestDurations};
 #[cfg(test)]
 use ordering::order_tests_for_partitioning;
@@ -64,14 +65,6 @@ struct ScheduledTest {
 }
 
 impl ScheduledTest {
-    /// Materializes the exact worker selector for the outbound IPC selection.
-    fn worker_path(&self) -> Arc<str> {
-        self.case_index.map_or_else(
-            || Arc::clone(&self.identity.selector),
-            |index| format!("{}[{index}]", self.identity.selector).into(),
-        )
-    }
-
     /// Materializes the recovery key only on an exceptional worker-crash path.
     fn cache_key(&self) -> TestCacheKey {
         self.case_index.map_or_else(
@@ -107,7 +100,12 @@ impl Partition {
     /// Returns worker IPC selectors in execution order.
     #[cfg(test)]
     fn test_paths(&self) -> impl ExactSizeIterator<Item = String> + '_ {
-        self.tests.iter().map(|test| test.worker_path().to_string())
+        self.tests.iter().map(|test| {
+            test.case_index.map_or_else(
+                || test.identity.selector.to_string(),
+                |index| format!("{}[{index}]", test.identity.selector),
+            )
+        })
     }
 
     /// Materializes scheduled keys for collector-to-recovery parity tests.
@@ -117,8 +115,23 @@ impl Partition {
     }
 
     /// Materializes worker selectors for the outbound IPC handshake.
-    pub(super) fn worker_test_paths(&self) -> Vec<Arc<str>> {
-        self.tests.iter().map(ScheduledTest::worker_path).collect()
+    pub(super) fn worker_test_selectors(&self) -> TestSelectors {
+        let mut selectors = TestSelectors::default();
+        let mut positions = HashMap::new();
+        for test in &self.tests {
+            // Cases of one function share its identity, which is cheaper to hash
+            // than the selector.
+            let position = *positions
+                .entry(Arc::as_ptr(&test.identity))
+                .or_insert_with(|| {
+                    selectors.add_function(FunctionSelector {
+                        selector: Arc::clone(&test.identity.selector),
+                        counted_cases: test.identity.counted_cases,
+                    })
+                });
+            selectors.push(position, test.case_index);
+        }
+        selectors
     }
 
     /// Number of selectors assigned to this worker generation.
