@@ -4,6 +4,7 @@ use camino::Utf8Path;
 use karva_static::WorkerEnvVars;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::ffi::PyObject;
+use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
@@ -331,13 +332,30 @@ pub fn patch_async_test_function(py: Python<'_>, function: &Py<PyAny>) -> PyResu
     Ok(true)
 }
 
+/// The `sys` module, imported once because every test uses it several times.
+pub fn sys_module(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static SYS: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    SYS.get_or_try_init(py, || py.import("sys").map(Bound::unbind))
+        .map(|module| module.bind(py))
+}
+
+/// The `os` module, imported once because every test sets environment variables.
+fn os_module(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
+    static OS: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+    OS.get_or_try_init(py, || py.import("os").map(Bound::unbind))
+        .map(|module| module.bind(py))
+}
+
 /// Sets `KARVA_ATTEMPT` and `KARVA_TOTAL_ATTEMPTS` on Python's `os.environ` so
 /// the currently running test can read them.
 pub fn set_attempt_env(py: Python<'_>, attempt: u32, total_attempts: u32) -> PyResult<()> {
-    let environ = py.import("os")?.getattr("environ")?;
-    environ.set_item(WorkerEnvVars::KARVA_ATTEMPT, attempt.to_string())?;
+    let environ = os_module(py)?.getattr(intern!(py, "environ"))?;
     environ.set_item(
-        WorkerEnvVars::KARVA_TOTAL_ATTEMPTS,
+        intern!(py, WorkerEnvVars::KARVA_ATTEMPT),
+        attempt.to_string(),
+    )?;
+    environ.set_item(
+        intern!(py, WorkerEnvVars::KARVA_TOTAL_ATTEMPTS),
         total_attempts.to_string(),
     )?;
     Ok(())
@@ -346,8 +364,8 @@ pub fn set_attempt_env(py: Python<'_>, attempt: u32, total_attempts: u32) -> PyR
 /// Sets `KARVA_TEST_NAME` on Python's `os.environ` to the qualified name of
 /// the currently running test variant.
 pub fn set_test_name_env(py: Python<'_>, qualified_name: &str) -> PyResult<()> {
-    let environ = py.import("os")?.getattr("environ")?;
-    environ.set_item(WorkerEnvVars::KARVA_TEST_NAME, qualified_name)?;
+    let environ = os_module(py)?.getattr(intern!(py, "environ"))?;
+    environ.set_item(intern!(py, WorkerEnvVars::KARVA_TEST_NAME), qualified_name)?;
     Ok(())
 }
 

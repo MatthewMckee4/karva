@@ -228,3 +228,65 @@ def test_after_retry(guarded):
     "
     );
 }
+
+#[test]
+fn replaced_streams_flush_into_captured_output() {
+    let context = TestContext::with_file(
+        "test_mod.py",
+        r#"
+import sys
+
+
+class Buffered:
+    def __init__(self, stream):
+        self.stream = stream
+        self.text = ""
+
+    def write(self, text):
+        self.text += text
+
+    def flush(self):
+        self.stream.write(self.text)
+        self.text = ""
+
+
+def test_replaced():
+    sys.stdout = Buffered(sys.stdout)
+    sys.stderr = Buffered(sys.stderr)
+    print("buffered stdout")
+    print("buffered stderr", file=sys.stderr)
+    assert False
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_mod::test_replaced:
+
+    error[test-failure]: Test `test_replaced` failed
+      --> test_mod.py:18:5
+       |
+    18 | def test_replaced():
+       |     ^^^^^^^^^^^^^
+    info: Test failed here
+      --> test_mod.py:23:5
+       |
+    23 |     assert False
+       |     ^^^^^^^^^^^^
+
+    captured stdout:
+    buffered stdout
+    captured stderr:
+    buffered stderr
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
