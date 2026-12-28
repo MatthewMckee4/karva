@@ -208,3 +208,37 @@ def test_timeout_reason(lines, phase):
         replay.timeout_reason(lines, 1.5)
         == f"Exceeded 1.5s suite timeout during {phase}"
     )
+
+
+def test_rank_case_differences():
+    """Only the differing suite gets a rank, without changing totals."""
+    result = MATCH | {
+        "verdict": "different",
+        "karva_exit": 1,
+        "counts": {"mismatch": 1, "missing": 2},
+    }
+    page = report.render([MATCH, result | {"project": "other"}], {}, "Example")
+    assert '<tr data-gap="3"><td>other</td>' in page
+    assert "<tr><td>example</td>" in page
+    assert "1 green match" in page
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"pytest_exit": 1},
+        {"pytest_outcomes": {"skipped": 1}},
+        {"verdict": "inconclusive"},
+        {"counts": {}},
+        {"counts": {"ambiguous": 1, "missing": 1}},
+        {"counts": {"unresolved_karva": 1}},
+        {"karva_module_errors": {"suite": "error"}},
+        {"module_skip_differences": {"suite": {"kind": "extra"}}},
+        {"run_diagnostics": ["error"]},
+        {"pytest_collection_errors": ["suite"]},
+    ],
+)
+def test_exclude_uncertain_case_gaps(change):
+    """Incomplete comparisons and unclear identities must not look close to parity."""
+    result = MATCH | {"verdict": "different", "counts": {"extra": 1}}
+    assert report.case_gap(result | change) is None

@@ -49,6 +49,23 @@ def label(result):
     return "green match"
 
 
+def case_gap(result):
+    """Count comparable case differences only for suites with a passing baseline."""
+    counts = result.get("counts", {})
+    if (
+        result["verdict"] != "different"
+        or result.get("pytest_exit") != 0
+        or not result.get("pytest_outcomes", {}).get("passed")
+        or result.get("pytest_collection_errors")
+        or result.get("module_skip_differences")
+        or result.get("karva_module_errors")
+        or result.get("run_diagnostics")
+        or counts.keys() - {"missing", "extra", "mismatch"}
+    ):
+        return None
+    return sum(counts.values()) or None
+
+
 def render(results, previous, title):
     """Build a portable report without embedding executable project data."""
     counts = Counter(map(label, results))
@@ -80,7 +97,9 @@ def render(results, previous, title):
             change,
         )
         cells = "".join(f"<td>{html.escape(str(field))}</td>" for field in fields)
-        rows.append(f"<tr>{cells}</tr>")
+        gap = case_gap(result)
+        attribute = f' data-gap="{gap}"' if gap is not None else ""
+        rows.append(f"<tr{attribute}>{cells}</tr>")
     summary = " · ".join(
         f"{total} {html.escape(state)}" for state, total in sorted(counts.items())
     )
@@ -100,18 +119,37 @@ input {{font:inherit; padding:.5em; margin-bottom:1em}}
 <p>A green match requires identical test identities and outcomes, successful exits
 and at least one passing test. A blocked pytest baseline cannot establish parity.</p>
 <label>Filter releases <input type="search" id="filter"></label>
+<label><input type="checkbox" id="rank"> Show passing pytest suites with case
+differences, fewest differences first</label>
+<p>Ranking excludes ambiguous identities and module or run errors. Totals cover
+all releases.</p>
 <table>
 <thead><tr><th>Release</th><th>Result</th><th>pytest</th><th>Karva</th>
 <th>Differences or blocker</th><th>Previous run</th></tr></thead>
 <tbody>{"".join(rows)}</tbody>
 </table>
 <script>
-document.getElementById('filter').addEventListener('input', event => {{
-  const query = event.target.value.toLowerCase();
-  for (const row of document.querySelectorAll('tbody tr')) {{
+const search = document.getElementById('filter');
+const rank = document.getElementById('rank');
+const body = document.querySelector('tbody');
+const rows = Array.from(body.rows);
+function filterRows() {{
+  const query = search.value.toLowerCase();
+  for (const row of body.rows) {{
     row.hidden = !row.textContent.toLowerCase().includes(query);
   }}
-}});
+}}
+function orderRows() {{
+  const ordered = rank.checked
+    ? rows.filter(row => row.hasAttribute('data-gap'))
+          .sort((a, b) => a.dataset.gap - b.dataset.gap)
+    : rows;
+  body.replaceChildren(...ordered);
+  filterRows();
+}}
+search.addEventListener('input', filterRows);
+rank.addEventListener('change', orderRows);
+orderRows();
 </script>
 """
 
