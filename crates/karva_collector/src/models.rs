@@ -36,12 +36,18 @@ pub struct CollectedDoctest {
 /// Ordinary modules need no selector metadata.
 #[derive(Debug, Clone, Default)]
 pub struct Selectors {
+    pub(super) factory_bases: BTreeMap<String, String>,
     methods: BTreeMap<usize, String>,
     sources: BTreeMap<usize, SourceFile>,
     cases: BTreeMap<usize, Vec<usize>>,
 }
 
 impl Selectors {
+    /// Expected parent for a class produced by a factory assignment.
+    pub fn factory_base(&self, class: &str) -> Option<&str> {
+        self.factory_bases.get(class).map(String::as_str)
+    }
+
     /// Defining source for a method inherited from another module.
     pub fn source(&self, index: usize) -> Option<&SourceFile> {
         self.sources.get(&index)
@@ -466,7 +472,13 @@ impl CollectedModule {
                     results
                 },
             );
-            let selectors = module.test_function_selectors;
+            let mut selectors = module.test_function_selectors;
+            if let Some(incoming) = selectors.as_mut() {
+                self.test_function_selectors
+                    .get_or_insert_with(Box::default)
+                    .factory_bases
+                    .append(&mut incoming.factory_bases);
+            }
             for (source_index, function) in module.test_function_defs.into_iter().enumerate() {
                 let selector = selectors.as_ref().and_then(|names| names.get(source_index));
                 let present = self.test_function_defs.iter().enumerate().position(

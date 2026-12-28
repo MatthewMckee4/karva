@@ -107,8 +107,11 @@ Karva keeps the module on one worker for module and class hooks and cleanups.
 Subtest failures appear together under the parent method. An unexpected
 success with `@unittest.expectedFailure` fails the test.
 
-Use explicit base classes and method definitions so Karva can discover them
-from source. Async cases, custom runners and generated tests are unsupported.
+Karva also collects inherited methods from module-level assignments such as
+`Backend = Case.make("backend")` when it can find the `@classmethod` in source
+and its last statement returns `type(name, bases, namespace)`. The result must
+be a subclass of `Case`. Dynamically added methods, async cases and custom
+runners are unsupported.
 
 ## Project and path discovery
 
