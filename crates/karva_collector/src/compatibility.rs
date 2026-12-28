@@ -76,16 +76,25 @@ fn inspect_statement(
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
                     inspect_statement(path, &local, lines, member, findings);
-                    if method.name.starts_with("test") {
+                    if matches!(
+                        method.name.as_str(),
+                        "__init__"
+                            | "__new__"
+                            | "setup_class"
+                            | "teardown_class"
+                            | "setup_method"
+                            | "teardown_method"
+                    ) || is_fixture_function_with_bindings(method, local.latest())
+                    {
                         findings.insert(finding(
                             path,
                             "pytest-test-class",
                             method.range(),
                             format!(
-                                "Karva does not yet collect `{}` inside test class `{}`.",
+                                "Karva does not support `{}` inside test class `{}`.",
                                 method.name, class.name
                             ),
-                            "Move this method to a module-level function or run it with pytest.",
+                            "Use a module-level fixture or run this class with pytest.",
                             lines,
                         ));
                     }
@@ -98,21 +107,12 @@ fn inspect_statement(
                 && (function.name.starts_with("test")
                     || is_fixture_function_with_bindings(function, bindings.latest())) =>
         {
-            let mut visitor = RequestVisitor::new(path, lines, findings);
-            visitor.visit_body(&function.body);
-            if !visitor.saw_attribute {
-                findings.insert(finding(
-                    path,
-                    "pytest-request-fixture",
-                    function.range(),
-                    format!(
-                        "`{}` requests pytest's unsupported `request` fixture.",
-                        function.name
-                    ),
-                    "Use explicit fixture dependencies or run this suite with pytest.",
-                    lines,
-                ));
+            RequestVisitor {
+                path,
+                lines,
+                findings,
             }
+            .visit_body(&function.body);
         }
         Stmt::Assign(assign) if assign.targets.iter().any(is_pytest_plugins) => {
             findings.insert(finding(
@@ -135,66 +135,6 @@ fn inspect_statement(
             ));
         }
         _ => {}
-    }
-
-    inspect_parametrize(path, bindings, lines, statement, findings);
-}
-
-fn inspect_parametrize(
-    path: &Utf8Path,
-    bindings: &DecoratorBindings,
-    lines: &LineIndex,
-    statement: &Stmt,
-    findings: &mut BTreeSet<CompatibilityFinding>,
-) {
-    let Stmt::FunctionDef(function) = statement else {
-        return;
-    };
-    for decorator in &function.decorator_list {
-        let Expr::Call(call) = &decorator.expression else {
-            continue;
-        };
-        if !bindings.latest().is_parametrize(&decorator.expression) {
-            continue;
-        }
-        let indirect = call
-            .arguments
-            .keywords
-            .iter()
-            .find_map(|keyword| {
-                (keyword.arg.as_ref().is_some_and(|name| name == "indirect"))
-                    .then_some(&keyword.value)
-            })
-            .or_else(|| call.arguments.args.get(2));
-        if let Some(value) = indirect
-            && indirect_value_is_nonempty(value)
-        {
-            let message = match value {
-                Expr::BooleanLiteral(_) | Expr::List(_) | Expr::Tuple(_) => {
-                    "Indirect pytest parametrization is not supported by Karva."
-                }
-                _ => {
-                    "Karva cannot determine whether this indirect argument enables fixture parameters."
-                }
-            };
-            findings.insert(finding(
-                path,
-                "pytest-indirect-parametrize",
-                call.range(),
-                message,
-                "Use direct parameters or run this suite with pytest.",
-                lines,
-            ));
-        }
-    }
-}
-
-fn indirect_value_is_nonempty(value: &Expr) -> bool {
-    match value {
-        Expr::BooleanLiteral(value) => value.value,
-        Expr::List(list) => !list.elts.is_empty(),
-        Expr::Tuple(tuple) => !tuple.elts.is_empty(),
-        _ => true,
     }
 }
 
@@ -243,38 +183,22 @@ struct RequestVisitor<'a> {
     path: &'a Utf8Path,
     lines: &'a LineIndex,
     findings: &'a mut BTreeSet<CompatibilityFinding>,
-    saw_attribute: bool,
-}
-
-impl<'a> RequestVisitor<'a> {
-    fn new(
-        path: &'a Utf8Path,
-        lines: &'a LineIndex,
-        findings: &'a mut BTreeSet<CompatibilityFinding>,
-    ) -> Self {
-        Self {
-            path,
-            lines,
-            findings,
-            saw_attribute: false,
-        }
-    }
 }
 
 impl<'a> Visitor<'a> for RequestVisitor<'a> {
     fn visit_expr(&mut self, expression: &'a Expr) {
         if let Expr::Attribute(attribute) = expression
             && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id == "request")
+            && !matches!(
+                attribute.attr.as_str(),
+                "param" | "scope" | "fixturename" | "fixturenames"
+            )
         {
-            self.saw_attribute = true;
             self.findings.insert(finding(
                 self.path,
                 "pytest-request-attribute",
                 expression.range(),
-                format!(
-                    "`request.{}` requires pytest's unsupported request API.",
-                    attribute.attr
-                ),
+                format!("Karva does not support `request.{}`.", attribute.attr),
                 "Use an explicit Karva fixture or run this suite with pytest.",
                 self.lines,
             ));
@@ -307,16 +231,12 @@ import pytest
 pytest_plugins = ["third_party_plugin"]
 
 class TestGroup:
-    def test_method(self):
+    def setup_class(cls):
         pass
 
 @pytest.fixture
 def configured(request):
-    return request.param
-
-@pytest.mark.parametrize("value", [1], indirect=True)
-def test_indirect(value):
-    pass
+    return request.config
 
 def pytest_generate_tests(metafunc):
     pass
@@ -326,7 +246,6 @@ def pytest_generate_tests(metafunc):
             codes,
             vec![
                 "pytest-hook",
-                "pytest-indirect-parametrize",
                 "pytest-plugin",
                 "pytest-request-attribute",
                 "pytest-test-class",
@@ -335,28 +254,44 @@ def pytest_generate_tests(metafunc):
     }
 
     #[test]
-    fn tracks_fixture_and_mark_aliases_until_shadowed() {
+    fn tracks_fixture_aliases_until_shadowed() {
         assert_eq!(
             codes(
-                r#"
-from pytest import fixture as provide, mark as m
+                r"
+from pytest import fixture as provide
 @provide(params=[1])
-def dep(request): return request.param
+def dep(request): return request.config
 
-class TestNested:
-    @m.parametrize("x", [2], indirect=True)
-    def test_one(self, x): pass
-
-m = custom.mark
-@m.parametrize("z", [3], indirect=True)
-def test_other(z): pass
-"#
+provide = custom.fixture
+@provide
+def other(request): return request.config
+"
             ),
-            vec![
-                "pytest-indirect-parametrize",
-                "pytest-request-attribute",
-                "pytest-test-class"
-            ]
+            vec!["pytest-request-attribute"]
+        );
+    }
+
+    #[test]
+    fn accepts_supported_classes_and_request_attributes() {
+        assert!(
+            codes(
+                r#"
+import pytest
+
+@pytest.fixture(params=[1])
+def dep(request):
+    assert request.fixturename in request.fixturenames
+    return request.param, request.scope
+
+class TestGroup:
+    @pytest.mark.parametrize("dep", [1], indirect=True)
+    def test_one(self, dep, request): pass
+
+    @pytest.mark.parametrize("dep, y", [(1, 2)], indirect=["dep"])
+    def test_two(self, dep, y): pass
+"#
+            )
+            .is_empty()
         );
     }
 
@@ -391,7 +326,7 @@ import pytest
 
 @pytest.fixture()
 def configured(request):
-    return request.param
+    return request.config
 ",
         );
         assert_eq!(codes, vec!["pytest-request-attribute"]);
@@ -415,7 +350,7 @@ def configured(request):
             r"
 class TestHelper:
     __test__ = False
-    def test_method(self):
+    def setup_class(cls):
         pass
 ",
             PythonVersion::PY312,
