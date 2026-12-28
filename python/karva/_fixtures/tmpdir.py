@@ -27,7 +27,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, final
+from typing import Any, Literal, final, overload
 
 if os.name == "nt":
     from pathlib import WindowsPath as PlatformPath
@@ -55,6 +55,40 @@ class LegacyPath(PlatformPath):
     def join(self, *parts: str | os.PathLike[str]) -> LegacyPath:
         """Return a path formed by appending path components."""
         return self.joinpath(*parts)
+
+    @overload
+    def mkdir(
+        self, first: str | os.PathLike[str], /, *parts: str | os.PathLike[str]
+    ) -> LegacyPath: ...
+
+    @overload
+    def mkdir(
+        self, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None: ...
+
+    def mkdir(
+        self,
+        *args: Any,
+        **kwargs: Any,
+    ) -> LegacyPath | None:
+        """Create this path or a child path using pytest's legacy API.
+
+        ``py.path.local.mkdir("child")`` creates and returns the child path,
+        while ``pathlib.Path.mkdir`` creates the receiver and returns ``None``.
+        Keep both forms available because existing pytest suites commonly use
+        the former while callers using normal ``pathlib`` options expect the
+        latter.
+        """
+        if (
+            args
+            and not kwargs
+            and all(isinstance(part, (str, os.PathLike)) for part in args)
+        ):
+            child = self.joinpath(*args)
+            Path.mkdir(child)
+            return child
+
+        return super().mkdir(*args, **kwargs)
 
     def write(self, data: str) -> None:
         """Write UTF-8 text to the path."""
