@@ -1,6 +1,6 @@
 //! Owned inputs for one concrete test variant.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -19,6 +19,9 @@ use crate::runner::test_iterator::TestVariant;
 pub(in super::super) struct VariantIdentity {
     /// Explicit parameter ID supplied by the user.
     pub(in super::super) id: Option<String>,
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    pub(in super::super) parameter_indices: BTreeMap<String, usize>,
+
     /// Position in the function's complete parametrization expansion.
     pub(in super::super) case: Option<ParameterCase>,
 }
@@ -65,6 +68,7 @@ impl<'test> VariantInput<'test> {
             params,
             indirect,
             id,
+            parameter_indices,
             case,
             fixture_plan,
             fixture_dependencies,
@@ -78,7 +82,11 @@ impl<'test> VariantInput<'test> {
             test,
             params,
             indirect,
-            identity: VariantIdentity { id, case },
+            identity: VariantIdentity {
+                id,
+                case,
+                parameter_indices,
+            },
             fixtures: VariantFixtures {
                 plan: fixture_plan,
                 dependencies: fixture_dependencies,

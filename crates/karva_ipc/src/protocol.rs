@@ -116,6 +116,10 @@ pub enum WireMessage {
         #[serde(rename = "m")]
         module_name: String,
 
+        /// Zero-based declaration index of each parametrized argument, independent of execution order.
+        #[serde(rename = "i", default, skip_serializing_if = "BTreeMap::is_empty")]
+        parameter_indices: BTreeMap<String, usize>,
+
         /// Module-relative display name, including resolved fixture parameters.
         #[serde(rename = "n")]
         name: String,
