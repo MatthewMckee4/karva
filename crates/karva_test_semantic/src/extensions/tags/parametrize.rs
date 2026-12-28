@@ -445,6 +445,12 @@ impl ParametrizationArgs {
     pub(crate) fn id(&self) -> Option<&str> {
         self.has_explicit_id.then_some(self.id.as_str())
     }
+
+    /// Returns the display ID pytest uses for a concrete node, including
+    /// IDs derived from parameter values when no explicit ID was supplied.
+    pub(crate) fn display_id(&self) -> Option<&str> {
+        (!self.id.is_empty()).then_some(self.id.as_str())
+    }
 }
 
 /// Lazily expanded Cartesian product of stacked parametrization decorators.
