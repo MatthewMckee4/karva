@@ -1,6 +1,6 @@
 import builtins
 import types
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import Generic, Literal, NoReturn, Self, TypeAlias, TypeVar, overload
 
 from typing_extensions import ParamSpec
@@ -62,7 +62,7 @@ def fixture(
     name: str | None = ...,
     auto_use: bool = ...,
     params: Sequence[object] | None = ...,
-    ids: Sequence[str | None] | Callable[[object], object | None] | None = ...,
+    ids: Iterable[str | int | None] | Callable[[object], object | None] | None = ...,
 ) -> FixtureFunctionMarker: ...
 
 class TestFunction(Generic[_P, _T]):
