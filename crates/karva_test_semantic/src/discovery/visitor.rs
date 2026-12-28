@@ -381,9 +381,9 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 selector,
                 function: py_function.unbind(),
                 method,
+                source_file,
             },
             case_filter,
-            source_file,
         ) {
             Ok(test_function) => {
                 if self.context.settings().test().strict_tags {

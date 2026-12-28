@@ -329,6 +329,51 @@ class TestChild(Base):
 }
 
 #[test]
+fn inherited_failure_with_long_base_uses_base_source() {
+    let padding = (0..200)
+        .map(|index| format!("padding_{index} = {index}\n"))
+        .collect::<String>();
+    let base =
+        format!("{padding}\nclass Base:\n    def test_inherited(self):\n        assert False\n");
+    let context = TestContext::with_files([
+        ("base.py", base.as_str()),
+        (
+            "test_classes.py",
+            "from base import Base\n\nclass TestChild(Base):\n    pass\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_classes::TestChild::test_inherited
+
+    failures:
+
+    test_classes::TestChild::test_inherited:
+
+    error[test-failure]: Test `TestChild::test_inherited` failed
+       --> base.py:203:9
+        |
+    203 |     def test_inherited(self):
+        |         ^^^^^^^^^^^^^^
+    info: Test failed here
+       --> base.py:204:9
+        |
+    204 |         assert False
+        |         ^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
 fn unsupported_lifecycle_is_reported() {
     let context = TestContext::with_file(
         "test_classes.py",

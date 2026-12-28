@@ -115,14 +115,14 @@ pub fn collect_file(
     let module_body = parsed.into_suite();
     let imported_classes = imported_class_definitions(path, cwd, &module_body, settings);
 
-    Ok(collect_source_from_body(
+    Ok(Some(collect_source_from_body(
         module_path,
         source_text,
         settings,
         function_names,
         module_body.into_boxed_slice(),
-        imported_classes,
-    ))
+        &imported_classes,
+    )))
 }
 
 /// Collects only metadata needed by controller-side test scheduling.
@@ -153,38 +153,36 @@ pub fn collect_file_for_scheduling(
     let body = parsed.into_suite();
     let imported_classes = imported_class_definitions(path, cwd, &body, settings);
 
-    Ok(collect_source_for_scheduling_with_imported_classes(
-        path,
-        cwd,
+    let module_path = ModulePath::new(path, cwd).expect("module path was checked above");
+    Ok(Some(collect_source_for_scheduling_with_imported_classes(
+        module_path,
         &source_text,
         settings,
         function_names,
         is_valid,
-        body.into_boxed_slice(),
-        imported_classes,
-    ))
+        &body,
+        &imported_classes,
+    )))
 }
 
 fn collect_source_for_scheduling_with_imported_classes(
-    path: &Utf8PathBuf,
-    cwd: &Utf8Path,
+    module_path: ModulePath,
     source_text: &str,
     settings: &CollectionSettings,
     function_names: &[String],
     is_valid: bool,
-    module_body: Box<[Stmt]>,
-    imported_classes: Vec<(String, StmtClassDef, SourceFile)>,
-) -> Option<CollectedModule> {
-    let module_path = ModulePath::new(path, cwd)?;
-    let module_type: ModuleType = path.into();
+    module_body: &[Stmt],
+    imported_classes: &[(String, StmtClassDef, SourceFile)],
+) -> CollectedModule {
+    let module_type: ModuleType = module_path.path().into();
     let function_names: HashSet<&str> = function_names.iter().map(String::as_str).collect();
     let doctests = if settings.collect_doctests && module_type == ModuleType::Test {
-        collect_doctests(&module_body, source_text)
+        collect_doctests(module_body, source_text)
     } else {
         Vec::new()
     };
     let mut collected_module =
-        CollectedModule::new(module_path, module_type, &module_body, String::new());
+        CollectedModule::new(module_path, module_type, module_body, String::new());
 
     for doctest in doctests {
         if function_names.is_empty() || function_names.contains(doctest.name.as_str()) {
@@ -197,19 +195,21 @@ fn collect_source_for_scheduling_with_imported_classes(
     if !is_valid {
         static_results.mark(NameEvidence::Unknown);
     }
-    let classes = module_classes_with_imports(&module_body, &imported_classes);
-    let imported_sources = imported_class_sources(&imported_classes);
-    for statement in &module_body {
+    let classes = module_classes_with_imports(module_body, imported_classes);
+    let imported_sources = imported_class_sources(imported_classes);
+    for statement in module_body {
         if let Stmt::ClassDef(class) = statement {
             collect_class_methods(
                 &mut collected_module,
                 class,
                 &classes,
-                settings,
-                &function_names,
-                &bindings,
-                &imported_sources,
-                true,
+                &ClassMethodOptions {
+                    settings,
+                    function_names: &function_names,
+                    bindings: &bindings,
+                    imported_sources: &imported_sources,
+                    scheduling_only: true,
+                },
             );
         }
         static_results.observe(statement, bindings.latest(), settings);
@@ -234,7 +234,7 @@ fn collect_source_for_scheduling_with_imported_classes(
         collected_module.set_static_results(static_results);
     }
 
-    Some(collected_module)
+    collected_module
 }
 
 /// Collects tests and fixtures from supplied Python source.
@@ -278,13 +278,7 @@ fn collect_source_with_module_path(
     settings: &CollectionSettings,
     function_names: &[String],
 ) -> Option<CollectedModule> {
-    collect_source_with_imported_classes(
-        module_path,
-        source_text,
-        settings,
-        function_names,
-        Vec::new(),
-    )
+    collect_source_with_imported_classes(module_path, source_text, settings, function_names, &[])
 }
 
 fn collect_source_with_imported_classes(
@@ -292,19 +286,19 @@ fn collect_source_with_imported_classes(
     source_text: String,
     settings: &CollectionSettings,
     function_names: &[String],
-    imported_classes: Vec<(String, StmtClassDef, SourceFile)>,
+    imported_classes: &[(String, StmtClassDef, SourceFile)],
 ) -> Option<CollectedModule> {
     let parse_options =
         ParseOptions::from(Mode::Module).with_target_version(settings.python_version);
     let parsed = parse_unchecked(&source_text, parse_options).try_into_module()?;
-    collect_source_from_body(
+    Some(collect_source_from_body(
         module_path,
         source_text,
         settings,
         function_names,
         parsed.into_suite().into_boxed_slice(),
         imported_classes,
-    )
+    ))
 }
 
 fn collect_source_from_body(
@@ -313,8 +307,8 @@ fn collect_source_from_body(
     settings: &CollectionSettings,
     function_names: &[String],
     module_body: Box<[Stmt]>,
-    imported_classes: Vec<(String, StmtClassDef, SourceFile)>,
-) -> Option<CollectedModule> {
+    imported_classes: &[(String, StmtClassDef, SourceFile)],
+) -> CollectedModule {
     let module_type: ModuleType = module_path.path().into();
 
     let function_names: HashSet<&str> = function_names.iter().map(String::as_str).collect();
@@ -330,19 +324,21 @@ fn collect_source_from_body(
     }
 
     let mut bindings = DecoratorBindings::default();
-    let classes = module_classes_with_imports(&module_body, &imported_classes);
-    let imported_sources = imported_class_sources(&imported_classes);
+    let classes = module_classes_with_imports(&module_body, imported_classes);
+    let imported_sources = imported_class_sources(imported_classes);
     for statement in &module_body {
         if let Stmt::ClassDef(class) = statement {
             collect_class_methods(
                 &mut collected_module,
                 class,
                 &classes,
-                settings,
-                &function_names,
-                &bindings,
-                &imported_sources,
-                false,
+                &ClassMethodOptions {
+                    settings,
+                    function_names: &function_names,
+                    bindings: &bindings,
+                    imported_sources: &imported_sources,
+                    scheduling_only: false,
+                },
             );
         }
         if let (Some(selection), Stmt::FunctionDef(function)) = (
@@ -353,12 +349,12 @@ fn collect_source_from_body(
         }
     }
     collected_module.module_body = module_body;
-    Some(collected_module)
+    collected_module
 }
 
-fn imported_class_sources<'a>(
-    imported_classes: &'a [(String, StmtClassDef, SourceFile)],
-) -> HashMap<&'a str, &'a SourceFile> {
+fn imported_class_sources(
+    imported_classes: &[(String, StmtClassDef, SourceFile)],
+) -> HashMap<&str, &SourceFile> {
     imported_classes
         .iter()
         .map(|(name, _, source)| (name.as_str(), source))
@@ -418,21 +414,35 @@ fn imported_class_definitions(
         let Stmt::ImportFrom(import) = statement else {
             continue;
         };
+        let aliases = import
+            .names
+            .iter()
+            .filter(|alias| {
+                alias.name.as_str() != "*"
+                    && base_names.contains(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+            })
+            .collect::<Vec<_>>();
+        if aliases.is_empty() {
+            continue;
+        }
         let mut imported_body = None;
         let mut candidates = Vec::new();
+        let mut seen_candidates = HashSet::new();
         let mut root = path.parent();
         while let Some(current) = root {
             if !current.starts_with(cwd) {
                 break;
             }
-            candidates.extend(project_import_paths(current, path, import));
+            for candidate in project_import_paths(current, path, import) {
+                if seen_candidates.insert(candidate.clone()) {
+                    candidates.push(candidate);
+                }
+            }
             if current == cwd {
                 break;
             }
             root = current.parent();
         }
-        candidates.sort();
-        candidates.dedup();
         for candidate in candidates {
             let Ok(imported_source) = fs::read_to_string(&candidate) else {
                 continue;
@@ -443,6 +453,9 @@ fn imported_class_definitions(
             else {
                 continue;
             };
+            if !imported.has_valid_syntax() {
+                continue;
+            }
             imported_body = Some((imported.into_suite(), candidate, imported_source));
             break;
         }
@@ -451,14 +464,8 @@ fn imported_class_definitions(
         };
         let imported_source_file =
             SourceFileBuilder::new(candidate_path.as_str(), imported_source).finish();
-        for alias in &import.names {
-            if alias.name.as_str() == "*" {
-                continue;
-            }
+        for alias in aliases {
             let local_name = alias.asname.as_ref().unwrap_or(&alias.name);
-            if !base_names.contains(local_name.as_str()) {
-                continue;
-            }
             let Some(class) = imported_body.iter().find_map(|statement| match statement {
                 Stmt::ClassDef(class) if class.name.as_str() == alias.name.as_str() => {
                     Some(class.clone())
@@ -475,15 +482,19 @@ fn imported_class_definitions(
 
 /// Collect test methods from a pytest-style `Test*` class, including methods inherited from
 /// classes declared in the same module. The child declaration wins when it overrides a method.
+struct ClassMethodOptions<'a> {
+    settings: &'a CollectionSettings<'a>,
+    function_names: &'a HashSet<&'a str>,
+    bindings: &'a DecoratorBindings,
+    imported_sources: &'a HashMap<&'a str, &'a SourceFile>,
+    scheduling_only: bool,
+}
+
 fn collect_class_methods(
     module: &mut CollectedModule,
     class: &StmtClassDef,
     classes: &HashMap<&str, &StmtClassDef>,
-    settings: &CollectionSettings,
-    function_names: &HashSet<&str>,
-    bindings: &DecoratorBindings,
-    imported_sources: &HashMap<&str, &SourceFile>,
-    scheduling_only: bool,
+    options: &ClassMethodOptions<'_>,
 ) {
     if !class.name.starts_with("Test")
         || class.body.iter().any(|statement| {
@@ -506,28 +517,30 @@ fn collect_class_methods(
     collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
     for (owner, function) in methods {
         let selector = format!("{}::{}", class.name, function.name);
-        if !function.name.starts_with(settings.test_function_prefix)
-            || (!function_names.is_empty()
-                && !function_names.contains(class.name.as_str())
-                && !function_names.contains(selector.as_str()))
+        if !function
+            .name
+            .starts_with(options.settings.test_function_prefix)
+            || (!options.function_names.is_empty()
+                && !options.function_names.contains(class.name.as_str())
+                && !options.function_names.contains(selector.as_str()))
         {
             continue;
         }
-        if is_fixture_function_with_bindings(function, bindings.latest()) {
+        if is_fixture_function_with_bindings(function, options.bindings.latest()) {
             continue;
         }
         let selection = CollectedFunction::Test(if dynamic {
             None
         } else {
-            count_parametrize_cases_with_bindings(function, bindings.latest())
+            count_parametrize_cases_with_bindings(function, options.bindings.latest())
         });
         let mut function = function.clone();
-        if scheduling_only {
+        if options.scheduling_only {
             function.body = Vec::new();
         }
         if let Some(index) = selection.add_to(module, function) {
             module.set_test_function_selector(index, selector);
-            if let Some(source) = imported_sources.get(owner) {
+            if let Some(source) = options.imported_sources.get(owner) {
                 module.set_test_function_source(index, (*source).clone());
             }
         }
