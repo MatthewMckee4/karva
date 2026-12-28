@@ -26,7 +26,8 @@ def main() -> None:
     )
 
     labels = ["pytest", "pytest-xdist", "karva"]
-    means = [92.2, 60.5, 2.6]
+    # Karva mean across 100 warm runs at 1d0472cd9 on a 14-core M4 Pro.
+    means = [92.2, 60.5, 1.8349264985]
     foreground = "#ebf4dd"
     muted = "#b9c9b5"
 

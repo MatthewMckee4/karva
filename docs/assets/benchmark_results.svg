@@ -6,7 +6,7 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-08-01T22:46:11.745354</dc:date>
+    <dc:date>2026-12-28T13:32:56.474929</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -57,8 +57,8 @@ z
    </g>
    <g id="patch_5">
     <path d="M 95.665 37.045463
-L 105.41077 37.045463
-L 105.41077 13.496727
+L 102.542989 37.045463
+L 102.542989 13.496727
 L 95.665 13.496727
 z
 " clip-path="url(#pee93903b64)" style="fill: #ebf4dd"/>
@@ -169,7 +169,7 @@ L 458.545 145.728
     <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="325.897573" y="78.801891" transform="rotate(-0 325.897573 78.801891)">60.50s</text>
    </g>
    <g id="text_11">
-    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="108.86677" y="27.608986" transform="rotate(-0 108.86677 27.608986)">2.60s</text>
+    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="105.998989" y="27.608986" transform="rotate(-0 105.998989 27.608986)">1.83s</text>
    </g>
   </g>
   <g id="text_12">

@@ -27,7 +27,7 @@ description: A Python test framework, written in Rust.
   </div>
   <div class="benchmark-chart" role="group" aria-label="Benchmark runtime comparison">
     <div class="benchmark-row benchmark-row--karva">
-      <strong>karva</strong><progress max="93" value="2.6" aria-label="Karva: 2.6 seconds">2.6 seconds</progress><span>2.60s</span>
+      <strong>karva</strong><progress max="93" value="1.83" aria-label="Karva: 1.83 seconds">1.83 seconds</progress><span>1.83s</span>
     </div>
     <div class="benchmark-row benchmark-row--xdist">
       <strong>pytest-xdist</strong><progress max="93" value="60.5" aria-label="pytest-xdist: 60.5 seconds">60.5 seconds</progress><span>60.50s</span>
