@@ -10,6 +10,7 @@ use karva_python_semantic::ModulePath;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFunction, PyModule};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
+use ruff_python_ast::visitor::{Visitor, walk_stmt};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_source_file::{SourceFile, SourceFileBuilder};
@@ -155,10 +156,32 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
 
         self.tried_to_import_module = true;
 
-        if let Some((import_name, import_root)) = package_relative_import(self.module.path())
+        let package_import = package_relative_import(self.module.path());
+        if let Some((import_name, import_root)) = package_import.as_ref()
             && import_name != self.module.name()
         {
             match import_package_relative(
+                self.py,
+                self.module.name(),
+                self.module.path(),
+                import_name,
+                import_root,
+            ) {
+                Ok(py_module) => self.process_imported_module(py_module),
+                Err(error) => self.process_import_error(&error),
+            }
+            return;
+        }
+
+        // Pytest's default import mode exposes a test file below a directory
+        // without `__init__.py` under its basename. Import that name from the
+        // file's directory while retaining Karva's project-relative selector.
+        if package_import.is_none()
+            && self.module.path().file_stem() != Some("conftest")
+            && !has_explicit_relative_imports(&self.module_body)
+            && let Some((import_name, import_root)) = standalone_import(self.module.path())
+        {
+            match import_standalone(
                 self.py,
                 self.module.name(),
                 self.module.path(),
@@ -217,6 +240,30 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     }
 }
 
+/// Reports whether a module contains a relative import at any syntax depth.
+/// Relative imports require the project-relative module name to provide the
+/// package context that Python uses to resolve the import.
+fn has_explicit_relative_imports(body: &[Stmt]) -> bool {
+    struct RelativeImportVisitor(bool);
+
+    impl<'a> Visitor<'a> for RelativeImportVisitor {
+        // Import statements cannot occur inside expressions.
+        fn visit_expr(&mut self, _expression: &'a Expr) {}
+
+        fn visit_stmt(&mut self, statement: &'a Stmt) {
+            if matches!(statement, Stmt::ImportFrom(import) if import.level > 0) {
+                self.0 = true;
+            } else if !self.0 {
+                walk_stmt(self, statement);
+            }
+        }
+    }
+
+    let mut visitor = RelativeImportVisitor(false);
+    visitor.visit_body(body);
+    visitor.0
+}
+
 /// Returns the normal import name and its temporary `sys.path` parent for a
 /// module below the nearest directory chain containing `__init__.py` files.
 fn package_relative_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBuf)> {
@@ -243,6 +290,64 @@ fn package_relative_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBu
         format!("{}.{}", package_names.join("."), leaf_name)
     };
     Some((import_name, import_root))
+}
+
+/// Returns the basename import used by pytest for a module outside a package.
+fn standalone_import(module_path: &Utf8Path) -> Option<(String, Utf8PathBuf)> {
+    Some((
+        module_path.file_stem()?.to_owned(),
+        module_path.parent()?.to_path_buf(),
+    ))
+}
+
+/// Imports a standalone module while rejecting a basename already bound to a
+/// different file. Keep the selector separate from Python’s module registry.
+/// Warning capture scans each entry twice per test, including aliases.
+fn import_standalone<'py>(
+    py: Python<'py>,
+    original_name: &str,
+    module_path: &Utf8Path,
+    import_name: &str,
+    import_root: &Utf8Path,
+) -> PyResult<Bound<'py, PyModule>> {
+    let sys = py.import("sys")?;
+    let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+    if original_name != import_name
+        && let Some(existing) =
+            existing_module_at_path(&modules, original_name, module_path, "Module")?
+    {
+        return Ok(existing);
+    }
+    if let Some(existing) = existing_module_at_path(&modules, import_name, module_path, "Module")? {
+        return Ok(existing);
+    }
+
+    let sys_path = sys.getattr("path")?;
+    let path_already_present = sys_path
+        .call_method1("__contains__", (import_root.as_str(),))?
+        .extract::<bool>()?;
+    if !path_already_present {
+        sys_path.call_method1("insert", (0, import_root.as_str()))?;
+    }
+    let imported = match py.import(import_name) {
+        Ok(imported) => imported,
+        Err(error) => {
+            if !path_already_present {
+                sys_path.call_method1("remove", (import_root.as_str(),))?;
+            }
+            return Err(error);
+        }
+    };
+    let imported_file = imported.getattr("__file__")?.extract::<String>()?;
+    if Path::new(&imported_file) != module_path.as_std_path() {
+        if !path_already_present {
+            sys_path.call_method1("remove", (import_root.as_str(),))?;
+        }
+        return Err(pyo3::exceptions::PyImportError::new_err(format!(
+            "Module `{import_name}` resolved to another path"
+        )));
+    }
+    Ok(imported)
 }
 
 /// Imports a package module with its real package name while retaining the
@@ -377,6 +482,15 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         }
     }
 
+    /// Python records the actual import name on functions and classes, while
+    /// selectors always use the project-relative path. Confusing these names
+    /// sends local fixtures through the external provider parser a second time.
+    fn is_local_module(&self, name: &str) -> bool {
+        self.py_module
+            .as_ref()
+            .is_some_and(|module| module.name().is_ok_and(|actual| actual == name))
+    }
+
     /// Detects a replacement callable while leaving duplicate fixture declarations to validation.
     fn is_other_fixture_definition(
         &self,
@@ -396,7 +510,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             || function
                 .getattr("__module__")
                 .and_then(|value| value.extract::<String>())
-                .is_ok_and(|module| module != self.module.name())
+                .is_ok_and(|module| !self.is_local_module(&module))
         {
             return true;
         }
@@ -601,7 +715,8 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     .ok()
                     .and_then(|value| value.extract::<String>().ok())
                     .unwrap_or_default();
-                let (provider_path, source_file, statement) = if module_name == self.module.name() {
+                let (provider_path, source_file, statement) = if self.is_local_module(&module_name)
+                {
                     let Some(statement) =
                         find_class_method_statement(&self.module_body, &class_name, &name)
                     else {
