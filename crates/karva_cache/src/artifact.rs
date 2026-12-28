@@ -2,11 +2,11 @@
 //!
 //! The cache hierarchy has three levels — cache root, per-run directory, and
 //! per-worker directory — and a small fixed set of files at each level. Each
-//! file has a known on-disk format (pretty-printed JSON or plain text), so
+//! file has a known on-disk format (JSON or plain text), so
 //! pairing the filename with its serializer in one place means adding a new
 //! artifact is a single-place change and read/write helpers can't drift.
 
-use std::io::{BufReader, BufWriter, ErrorKind, Write};
+use std::io::{BufWriter, ErrorKind, Write};
 
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -45,7 +45,7 @@ impl CacheFile {
     }
 }
 
-/// Pretty-prints `value` as JSON and writes it to `dir/<file>`.
+/// Writes `value` as JSON to `dir/<file>`.
 pub fn write_json<T: Serialize>(dir: &Utf8Path, file: CacheFile, value: &T) -> Result<()> {
     let path = file.path_in(dir);
     let parent = path
@@ -56,8 +56,12 @@ pub fn write_json<T: Serialize>(dir: &Utf8Path, file: CacheFile, value: &T) -> R
         NamedTempFile::new_in(parent).with_context(|| format!("failed to create `{path}`"))?;
     {
         let mut writer = BufWriter::new(temp.as_file_mut());
-        serde_json::to_writer_pretty(&mut writer, value)
-            .with_context(|| format!("failed to write `{path}`"))?;
+        // Duration history can contain one record per parameter case.
+        match file {
+            CacheFile::Durations => serde_json::to_writer(&mut writer, value),
+            _ => serde_json::to_writer_pretty(&mut writer, value),
+        }
+        .with_context(|| format!("failed to write `{path}`"))?;
         writer
             .flush()
             .with_context(|| format!("failed to flush `{path}`"))?;
@@ -71,12 +75,13 @@ pub fn write_json<T: Serialize>(dir: &Utf8Path, file: CacheFile, value: &T) -> R
 /// Reads `dir/<file>` as JSON, or returns `Ok(None)` when the file does not exist.
 pub fn read_json<T: DeserializeOwned>(dir: &Utf8Path, file: CacheFile) -> Result<Option<T>> {
     let path = file.path_in(dir);
-    let file = match fs::File::open(&path) {
-        Ok(file) => file,
+    // Parsing a slice is several times faster than parsing a reader.
+    let contents = match fs::read(&path) {
+        Ok(contents) => contents,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    serde_json::from_reader(BufReader::new(file))
+    serde_json::from_slice(&contents)
         .with_context(|| format!("failed to parse cache artifact `{path}`"))
         .map(Some)
 }

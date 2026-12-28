@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use insta_cmd::assert_cmd_snapshot;
 use karva_cache::{read_recent_durations, write_durations};
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 use rstest::rstest;
 
 use crate::common::TestContext;
@@ -17,7 +16,7 @@ fn focused_run_preserves_other_test_durations(#[values(false, true)] no_cache: b
     let cache_dir = context.root().join(".karva_cache");
     let selected = TestCacheKey::function_name("test_a::test_selected");
     let other = TestCacheKey::function_name("test_a::test_other");
-    let history = HashMap::from([
+    let history = TestDurations::from([
         (selected.clone(), Duration::from_secs(100)),
         (other.clone(), Duration::from_secs(200)),
     ]);
@@ -40,11 +39,11 @@ fn focused_run_preserves_other_test_durations(#[values(false, true)] no_cache: b
 
     let updated = read_recent_durations(&cache_dir).expect("read duration history");
     assert_eq!(updated.len(), history.len());
-    assert_eq!(updated[&other], history[&other]);
+    assert_eq!(updated.get(&other), history.get(&other));
     if no_cache {
         assert_eq!(updated, history);
     } else {
-        assert_ne!(updated[&selected], history[&selected]);
+        assert_ne!(updated.get(&selected), history.get(&selected));
     }
 }
 
@@ -52,7 +51,7 @@ fn focused_run_preserves_other_test_durations(#[values(false, true)] no_cache: b
 fn filtered_out_tests_preserve_duration_history() {
     let context = TestContext::with_file("test_a.py", "def test_a(): pass\n");
     let cache_dir = context.root().join(".karva_cache");
-    let history = HashMap::from([(
+    let history = TestDurations::from([(
         TestCacheKey::function_name("test_a::test_a"),
         Duration::from_secs(100),
     )]);

@@ -144,7 +144,7 @@ pub fn prune_excluded_modules(tests: &mut Vec<TestInfo>) -> Vec<QualifiedTestNam
     let mut pruned: Vec<TestInfo> = tests
         .extract_if(.., |test| !loaded.contains(&test.identity.module_name))
         .collect();
-    pruned.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    pruned.sort_by(TestInfo::name_order);
     pruned.iter().map(TestInfo::test_name).collect()
 }
 

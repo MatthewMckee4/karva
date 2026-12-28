@@ -10,12 +10,12 @@ use super::TestOrdering;
 use super::collection::TestInfo;
 
 pub(super) fn order_tests_for_partitioning(test_infos: &mut Vec<TestInfo>, ordering: TestOrdering) {
-    test_infos.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+    test_infos.sort_by(TestInfo::name_order);
 
     match ordering {
         TestOrdering::RandomizeUnmeasured => shuffle_tests_without_durations(test_infos),
         TestOrdering::SeededShuffle(seed) => {
-            test_infos.sort_by_cached_key(|test| seeded_order_key(seed, &test.qualified_name));
+            test_infos.sort_by_cached_key(|test| seeded_order_key(seed, &test.qualified_name()));
         }
         TestOrdering::Stable => {}
     }
@@ -30,6 +30,10 @@ pub(super) fn seeded_order_key(seed: u64, qualified_name: &str) -> u64 {
 
 /// Shuffle unmeasured tests while keeping parametrized function cases together.
 fn shuffle_tests_without_durations(test_infos: &mut Vec<TestInfo>) {
+    if test_infos.iter().all(|test| test.duration.is_some()) {
+        return;
+    }
+
     let mut groups: Vec<Vec<TestInfo>> = Vec::new();
     let mut group_index: HashMap<Arc<str>, usize> = HashMap::new();
 

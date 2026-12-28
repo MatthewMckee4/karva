@@ -1,9 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
+use rstest::rstest;
 
-use super::super::collection::TestInfo;
+use super::super::collection::{TestInfo, name_ordered_cases};
 use super::super::{Partition, TestOrdering, order_tests_for_partitioning};
 use super::helpers::{test_info, test_info_with_duration};
 
@@ -17,10 +18,7 @@ fn deterministic_partitioning_sorts_by_qualified_name() {
 
     order_tests_for_partitioning(&mut tests, TestOrdering::Stable);
 
-    let ordered_names: Vec<_> = tests
-        .iter()
-        .map(|test| test.qualified_name.as_str())
-        .collect();
+    let ordered_names: Vec<_> = tests.iter().map(TestInfo::qualified_name).collect();
     assert_eq!(
         ordered_names,
         [
@@ -42,10 +40,7 @@ fn duration_backed_partitioning_starts_from_qualified_name_order() {
 
     order_tests_for_partitioning(&mut tests, TestOrdering::RandomizeUnmeasured);
 
-    let ordered_names: Vec<_> = tests
-        .iter()
-        .map(|test| test.qualified_name.as_str())
-        .collect();
+    let ordered_names: Vec<_> = tests.iter().map(TestInfo::qualified_name).collect();
     assert_eq!(
         ordered_names,
         [
@@ -75,7 +70,7 @@ fn seeded_ordering_is_reproducible() {
     let names = |tests: &[TestInfo]| {
         tests
             .iter()
-            .map(|test| test.qualified_name.clone())
+            .map(TestInfo::qualified_name)
             .collect::<Vec<_>>()
     };
     assert_eq!(names(&first), names(&repeated));
@@ -123,7 +118,7 @@ fn failed_first_runs_short_failures_first_and_preserves_other_priorities() {
         TestCacheKey::function_name("test_module::test_fail_tie"),
         TestCacheKey::function_name("test_module::test_fail_unknown"),
     ]);
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_module::test_fail_slow"),
             Duration::from_millis(40),
@@ -165,4 +160,40 @@ fn failed_first_runs_short_failures_first_and_preserves_other_priorities() {
             "test_module::test_pass_tie_a",
         ]
     );
+}
+
+#[rstest]
+fn cases_are_listed_in_name_order(#[values(0, 1, 2, 9, 10, 11, 100, 101, 1_234)] count: usize) {
+    let mut expected = (0..count).collect::<Vec<_>>();
+    expected.sort_by_key(|index| format!("[{index}]"));
+
+    assert_eq!(name_ordered_cases(count), expected);
+}
+
+/// Case order decides scheduling ties, so it must match the qualified names.
+#[test]
+fn name_order_matches_qualified_names() {
+    let names = [
+        "test_module::test_a",
+        "test_module::test_a[0]",
+        "test_module::test_a[1]",
+        "test_module::test_a[2]",
+        "test_module::test_a[10]",
+        "test_module::test_a[12]",
+        "test_module::test_a[100]",
+        "test_module::test_a[119]",
+        "test_module::test_ab",
+        "test_module::test_ab[1]",
+        "test_module::test_b[3]",
+    ];
+
+    for a in names {
+        for b in names {
+            assert_eq!(
+                test_info(a).name_order(&test_info(b)),
+                a.cmp(b),
+                "`{a}` compared with `{b}`"
+            );
+        }
+    }
 }
