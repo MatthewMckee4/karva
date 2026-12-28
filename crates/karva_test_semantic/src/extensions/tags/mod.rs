@@ -419,7 +419,7 @@ impl RuntimeTags {
         runtime
     }
 
-    pub(crate) fn extend(&mut self, tags: &Tags) {
+    fn extend(&mut self, tags: &Tags) {
         for tag in &tags.inner {
             self.names.push(tag.name().to_string());
             match tag {
