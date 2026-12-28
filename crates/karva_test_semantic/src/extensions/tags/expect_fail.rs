@@ -8,7 +8,7 @@ use super::parse_pytest_mark_args;
 
 /// Represents a test marked as expected to fail (xfail).
 ///
-/// Only a matching test-body exception counts as an expected failure.
+/// Fixture parameter marks also cover matching exceptions in that fixture’s setup.
 /// If the test passes unexpectedly, it counts as failed.
 /// Supports conditional xfail via boolean conditions.
 #[derive(Debug, Clone)]
