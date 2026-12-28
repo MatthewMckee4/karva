@@ -1,5 +1,7 @@
 //! Imports supported pytest project settings as fallbacks for Karva configuration.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::options::{Config, DEFAULT_PROFILE, TestOptions};
@@ -50,7 +52,12 @@ impl PytestOptions {
                 .map(str::trim)
                 .filter(|path| !path.is_empty())
                 .peekable();
-            paths.peek().is_some() && paths.all(|path| !path.ends_with(".py"))
+            paths.peek().is_some()
+                && paths.all(|path| {
+                    !Path::new(path)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                })
         }
 
         match self
