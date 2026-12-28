@@ -469,11 +469,11 @@ fn missing_indirect_fixture_is_a_collection_error() {
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-           ERROR [TIME] test::test_missing
+           ERROR [TIME] test::test_missing(1)
 
     failures:
 
-    test::test_missing:
+    test::test_missing(1):
 
     error[missing-fixtures]: Test `test_missing` has missing fixtures
      --> test.py:4:5
@@ -617,11 +617,11 @@ fn module_dependent_fixture_rejects_function_scoped_indirect_parameter() {
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-           ERROR [TIME] test::test_resource
+           ERROR [TIME] test::test_resource(1)
 
     failures:
 
-    test::test_resource:
+    test::test_resource(1):
 
     error[fixture-scope-mismatch]: Fixture `dependent` with `module` scope cannot depend on fixture `resource` with `function` scope
      --> test.py:8:5

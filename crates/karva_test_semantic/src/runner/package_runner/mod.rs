@@ -123,8 +123,6 @@ pub struct PackageRunner<'context, 'settings> {
     exception_capture: &'context UnhandledExceptionCapture,
     /// Failed variants observed so far, used to enforce `max-fail`.
     failed_count: u32,
-    /// Test functions whose shared fixture-plan diagnostic was already reported.
-    reported_fixture_errors: HashSet<TestPlanKey>,
 
     /// Module whose scoped fixtures are currently being prepared or executed.
     active_module: Option<Utf8PathBuf>,
@@ -150,7 +148,6 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             coverage,
             exception_capture,
             failed_count: 0,
-            reported_fixture_errors: HashSet::new(),
             active_module: None,
             indirect_fixtures: HashSet::new(),
             stdin_capture: None,
