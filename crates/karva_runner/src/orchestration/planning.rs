@@ -38,6 +38,7 @@ pub(super) fn collection_settings(project: &Project) -> CollectionSettings<'_> {
         test_function_prefix: &project.settings().test().test_function_prefix,
         respect_ignore_files: project.settings().src().respect_ignore_files,
         collect_fixtures: false,
+        collect_imported_tests: project.settings().test().collect_imported_tests,
         collect_doctests: project.settings().test().doctest_modules,
     }
 }

@@ -794,6 +794,64 @@ fn inherited_failure_with_long_base_uses_base_source() {
 }
 
 #[test]
+fn explicitly_enabled_imported_test_classes_run_under_the_importing_module() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\ncollect_imported_tests = true\n",
+        ),
+        (
+            "test_base.py",
+            "class TestImported:\n    def test_case(self):\n        assert True\n",
+        ),
+        (
+            "test_importer.py",
+            "from test_base import TestImported as TestAlias\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_base::TestImported::test_case
+            PASS [TIME] test_importer::TestAlias::test_case
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn imported_test_classes_remain_opt_in() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\ncollect_imported_tests = false\n",
+        ),
+        (
+            "test_base.py",
+            "class TestImported:\n    def test_case(self):\n        assert True\n",
+        ),
+        ("test_importer.py", "from test_base import TestImported\n"),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_base::TestImported::test_case
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn setup_teardown_hooks_with_method_argument_work() {
     let context = TestContext::with_file(
         "test_classes.py",

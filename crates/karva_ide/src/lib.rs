@@ -170,6 +170,7 @@ pub fn analyze_source(
         test_function_prefix: &settings.test_function_prefix,
         respect_ignore_files: true,
         collect_fixtures: true,
+        collect_imported_tests: false,
         collect_doctests: false,
     };
     let module = collect_source(path, project_root, source_text, &collection_settings, &[])?;
@@ -202,6 +203,7 @@ pub(crate) fn analyze_source_with_parents(
         test_function_prefix: &settings.test_function_prefix,
         respect_ignore_files: true,
         collect_fixtures: true,
+        collect_imported_tests: false,
         collect_doctests: false,
     };
     let (current_path, current_source) = current.into_parts();
