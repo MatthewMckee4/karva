@@ -125,8 +125,7 @@ fn run_tests(
 
     let last_failed_set = last_failed_set(
         &cache_dir,
-        config.last_failed.is_last_failed()
-            || (config.failed_first.is_failed_first() && !config.no_cache),
+        config.last_failed.is_last_failed() || !config.no_cache,
     );
 
     let mut selected = select_tests(

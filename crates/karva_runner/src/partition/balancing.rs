@@ -95,7 +95,9 @@ pub fn select_tests(
 ///
 /// Measured tests weigh their duration in microseconds plus the overhead of each
 /// test, and unmeasured tests the mean of the selected measured tests.
-/// Tests the filter excludes weigh nothing because workers only skip them.
+/// Tests that failed last time without a recorded duration, such as those missing
+/// a fixture, weigh only that overhead. Tests the filter excludes weigh nothing
+/// because workers only skip them.
 ///
 /// When a filter excludes tests, unseeded runs use no more workers than there
 /// are tests that may run or modules that must load.
@@ -149,6 +151,16 @@ pub fn partition_tests(
     }
 
     let unmeasured_weight = estimate_unmeasured_weight(&test_infos);
+    if !last_failed_cache.is_empty() {
+        for test in &mut test_infos {
+            if test.duration.is_none()
+                && is_cached_failure(test, last_failed_cache, &failed_function_roots)
+            {
+                // Only zero durations go unrecorded, so this failed before it ran.
+                test.duration = Some(Duration::ZERO);
+            }
+        }
+    }
     let test_weight = |test: &TestInfo| {
         if test.identity.excluded {
             return 0;
