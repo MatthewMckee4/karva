@@ -1,0 +1,11 @@
+# Curated, trusted runtime pilot. Pin metadata comes from the benchmark CLI's
+# authoritative inventory; this file only selects suites from that inventory.
+
+[[project]]
+name = "h11"
+
+[[project]]
+name = "markupsafe"
+
+[[project]]
+name = "blinker"
