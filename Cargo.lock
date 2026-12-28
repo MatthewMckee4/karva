@@ -1255,6 +1255,7 @@ dependencies = [
  "karva_python_semantic",
  "karva_snapshot",
  "rstest",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

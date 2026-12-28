@@ -49,6 +49,7 @@ impl ControllerReader {
         worker_selections: Arc<Mutex<HashMap<usize, RegisteredWorkerSelection>>>,
     ) -> Result<Self> {
         stream.set_nonblocking(false)?;
+        let batched = stream.reserve_burst();
         stream.set_read_timeout(Some(READER_INTERRUPT_POLL_INTERVAL))?;
         let control_stream = stream.try_clone()?;
         let shutdown_stream = stream.try_clone()?;
@@ -63,7 +64,7 @@ impl ControllerReader {
         let handle = thread::spawn(move || {
             let mut checkpoint = CheckpointState::default();
             let result = read_worker(
-                InterruptibleReader::new(stream, &reader_interrupted),
+                InterruptibleReader::new(stream, &reader_interrupted, batched),
                 &run_id,
                 &worker_selections,
                 &mut checkpoint,

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::io::{BufWriter, ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::Sender;
@@ -156,6 +158,15 @@ pub(super) fn read_worker(
     Ok(())
 }
 
+/// How long the reader lets frames gather after emptying a stream.
+///
+/// Workers flush a checkpoint before every test. Waking for each one costs both
+/// processes more than decoding it. A read that fills the buffer is followed by
+/// another at once, so a backlog never waits.
+// Receipt: on the 253,352-test README benchmark with 14 workers, 1 ms cut wall
+// time by about 0.5 s, and 2.5 ms and 5 ms were no faster.
+const BATCH_INTERVAL: Duration = Duration::from_millis(1);
+
 /// Blocking stream read that turns an ignored socket shutdown into EOF.
 ///
 /// The operating-system timeout is hidden from framing so partial JSON frames
@@ -167,14 +178,24 @@ pub(super) struct InterruptibleReader<'a, R> {
 
     /// Controller-owned cancellation flag checked around every system read.
     interrupted: &'a AtomicBool,
+
+    /// Whether the stream can hold what arrives during one [`BATCH_INTERVAL`].
+    batched: bool,
+
+    /// Whether the last read emptied the stream.
+    drained: bool,
 }
 
 impl<'a, R> InterruptibleReader<'a, R> {
     /// Wraps one blocking stream with a controller-owned cancellation flag.
-    pub(super) fn new(stream: R, interrupted: &'a AtomicBool) -> Self {
+    ///
+    /// Only batch streams with room for the frames sent between reads.
+    pub(super) fn new(stream: R, interrupted: &'a AtomicBool, batched: bool) -> Self {
         Self {
             stream,
             interrupted,
+            drained: false,
+            batched,
         }
     }
 }
@@ -185,7 +206,12 @@ impl<R: Read> Read for InterruptibleReader<'_, R> {
             if self.interrupted.load(Ordering::Acquire) {
                 return Ok(0);
             }
-            match self.stream.read(buffer) {
+            if self.batched && self.drained {
+                thread::sleep(BATCH_INTERVAL);
+            }
+            let result = self.stream.read(buffer);
+            self.drained = result.as_ref().is_ok_and(|read| *read < buffer.len());
+            match result {
                 Err(error)
                     if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
                 {
@@ -211,8 +237,11 @@ pub(super) fn is_clean_disconnect(error: &serde_json::Error) -> bool {
 mod tests {
     use std::io::{self, Read};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
 
-    use super::InterruptibleReader;
+    use rstest::rstest;
+
+    use super::{BATCH_INTERVAL, InterruptibleReader};
 
     struct TimeoutInFrame {
         bytes: &'static [u8],
@@ -251,7 +280,7 @@ mod tests {
             timeout_at: 8,
             timed_out: false,
         };
-        let reader = InterruptibleReader::new(stream, &interrupted);
+        let reader = InterruptibleReader::new(stream, &interrupted, false);
 
         let value: serde_json::Value =
             serde_json::from_reader(reader).expect("decode frame across timeout");
@@ -271,9 +300,50 @@ mod tests {
     #[test]
     fn interruption_converts_a_blocked_read_to_eof() {
         let interrupted = AtomicBool::new(false);
-        let mut reader = InterruptibleReader::new(InterruptOnRead(&interrupted), &interrupted);
+        let mut reader =
+            InterruptibleReader::new(InterruptOnRead(&interrupted), &interrupted, false);
         let mut byte = [0_u8];
 
         assert_eq!(reader.read(&mut byte).expect("interrupt read"), 0);
+    }
+
+    /// Serves bytes in chunks, recording when each read started.
+    struct TimedReads {
+        chunks: Vec<usize>,
+        started: Vec<Instant>,
+    }
+
+    impl Read for TimedReads {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.started.push(Instant::now());
+            Ok(self.chunks.pop().unwrap_or_default().min(buffer.len()))
+        }
+    }
+
+    #[rstest]
+    #[case::emptied_stream_gathers_a_batch(4, true, true)]
+    #[case::backlog_is_read_at_once(8, true, false)]
+    #[case::unbatched_stream_is_read_at_once(4, false, false)]
+    fn pauses_only_after_emptying_a_batched_stream(
+        #[case] first_read: usize,
+        #[case] batched: bool,
+        #[case] pauses: bool,
+    ) {
+        let interrupted = AtomicBool::new(false);
+        let stream = TimedReads {
+            chunks: vec![1, first_read],
+            started: Vec::new(),
+        };
+        let mut reader = InterruptibleReader::new(stream, &interrupted, batched);
+        let mut buffer = [0_u8; 8];
+
+        assert_eq!(reader.read(&mut buffer).expect("first read"), first_read);
+        assert_eq!(reader.drained, first_read < buffer.len());
+        assert_eq!(reader.read(&mut buffer).expect("second read"), 1);
+
+        let started = &reader.stream.started;
+        if pauses {
+            assert!(started[1] - started[0] >= BATCH_INTERVAL);
+        }
     }
 }
