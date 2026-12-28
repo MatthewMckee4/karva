@@ -6,7 +6,6 @@
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:date>2026-12-28T13:32:56.474929</dc:date>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -41,38 +40,38 @@ z
    </g>
    <g id="patch_3">
     <path d="M 95.665 139.431273
-L 441.265 139.431273
-L 441.265 115.882537
+L 412.886561 139.431273
+L 412.886561 115.882537
 L 95.665 115.882537
 z
-" clip-path="url(#pee93903b64)" style="fill: #5a7863"/>
+" clip-path="url(#p1965492b74)" style="fill: #5a7863"/>
    </g>
    <g id="patch_4">
     <path d="M 95.665 88.238368
-L 322.441573 88.238368
-L 322.441573 64.689632
+L 383.572954 88.238368
+L 383.572954 64.689632
 L 95.665 64.689632
 z
-" clip-path="url(#pee93903b64)" style="fill: #90ab8b"/>
+" clip-path="url(#p1965492b74)" style="fill: #90ab8b"/>
    </g>
    <g id="patch_5">
     <path d="M 95.665 37.045463
-L 102.542989 37.045463
-L 102.542989 13.496727
+L 127.571839 37.045463
+L 127.571839 13.496727
 L 95.665 13.496727
 z
-" clip-path="url(#pee93903b64)" style="fill: #ebf4dd"/>
+" clip-path="url(#p1965492b74)" style="fill: #ebf4dd"/>
    </g>
    <g id="matplotlib.axis_1">
     <g id="xtick_1">
      <g id="line2d_1">
       <defs>
-       <path id="m3d14f7c74e" d="M 0 0
+       <path id="m70838229b2" d="M 0 0
 L 0 3.5
 " style="stroke: #b9c9b5; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m3d14f7c74e" x="95.665" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#m70838229b2" x="95.665" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_1">
@@ -82,41 +81,41 @@ L 0 3.5
     <g id="xtick_2">
      <g id="line2d_2">
       <g>
-       <use xlink:href="#m3d14f7c74e" x="182.814675" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#m70838229b2" x="186.385" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_2">
-      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="182.814675" y="159.565891" transform="rotate(-0 182.814675 159.565891)">23.25s</text>
+      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="186.385" y="159.565891" transform="rotate(-0 186.385 159.565891)">1.50s</text>
      </g>
     </g>
     <g id="xtick_3">
      <g id="line2d_3">
       <g>
-       <use xlink:href="#m3d14f7c74e" x="269.964349" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#m70838229b2" x="277.105" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_3">
-      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="269.964349" y="159.565891" transform="rotate(-0 269.964349 159.565891)">46.50s</text>
+      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="277.105" y="159.565891" transform="rotate(-0 277.105 159.565891)">3.00s</text>
      </g>
     </g>
     <g id="xtick_4">
      <g id="line2d_4">
       <g>
-       <use xlink:href="#m3d14f7c74e" x="357.114024" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#m70838229b2" x="367.825" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_4">
-      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="357.114024" y="159.565891" transform="rotate(-0 357.114024 159.565891)">69.75s</text>
+      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="367.825" y="159.565891" transform="rotate(-0 367.825 159.565891)">4.50s</text>
      </g>
     </g>
     <g id="xtick_5">
      <g id="line2d_5">
       <g>
-       <use xlink:href="#m3d14f7c74e" x="444.263698" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#m70838229b2" x="458.545" y="145.728" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
-      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="444.263698" y="159.565891" transform="rotate(-0 444.263698 159.565891)">93.00s</text>
+      <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: middle; fill: #b9c9b5" x="458.545" y="159.565891" transform="rotate(-0 458.545 159.565891)">6.00s</text>
      </g>
     </g>
    </g>
@@ -124,12 +123,12 @@ L 0 3.5
     <g id="ytick_1">
      <g id="line2d_6">
       <defs>
-       <path id="m4d3afe15ef" d="M 0 0
+       <path id="mbff16353f0" d="M 0 0
 L -3.5 0
 " style="stroke: #b9c9b5; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m4d3afe15ef" x="95.665" y="127.656905" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#mbff16353f0" x="95.665" y="127.656905" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_6">
@@ -139,7 +138,7 @@ L -3.5 0
     <g id="ytick_2">
      <g id="line2d_7">
       <g>
-       <use xlink:href="#m4d3afe15ef" x="95.665" y="76.464" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#mbff16353f0" x="95.665" y="76.464" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_7">
@@ -149,7 +148,7 @@ L -3.5 0
     <g id="ytick_3">
      <g id="line2d_8">
       <g>
-       <use xlink:href="#m4d3afe15ef" x="95.665" y="25.271095" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
+       <use xlink:href="#mbff16353f0" x="95.665" y="25.271095" style="fill: #b9c9b5; stroke: #b9c9b5; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_8">
@@ -163,21 +162,21 @@ L 458.545 145.728
 " style="fill: none; stroke: #b9c9b5; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="text_9">
-    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="444.721" y="129.994795" transform="rotate(-0 444.721 129.994795)">92.20s</text>
+    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="416.058777" y="129.994795" transform="rotate(-0 416.058777 129.994795)">5.25s</text>
    </g>
    <g id="text_10">
-    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="325.897573" y="78.801891" transform="rotate(-0 325.897573 78.801891)">60.50s</text>
+    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="386.74517" y="78.801891" transform="rotate(-0 386.74517 78.801891)">4.76s</text>
    </g>
    <g id="text_11">
-    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="105.998989" y="27.608986" transform="rotate(-0 105.998989 27.608986)">1.83s</text>
+    <text style="font-size: 9px; font-family: Manrope, system-ui, sans-serif; text-anchor: start; fill: #ebf4dd" x="130.744054" y="27.608986" transform="rotate(-0 130.744054 27.608986)">0.53s</text>
    </g>
   </g>
   <g id="text_12">
-   <text style="font-size: 8px; font-family: Manrope, system-ui, sans-serif; text-anchor: end; fill: #b9c9b5" x="505.201" y="184.104" transform="rotate(-0 505.201 184.104)">Workload: ~250,000 tests · Machine: 14 cores</text>
+   <text style="font-size: 8px; font-family: Manrope, system-ui, sans-serif; text-anchor: end; fill: #b9c9b5" x="505.201" y="184.104" transform="rotate(-0 505.201 184.104)">tinycss2 1.5.1 · 16,968 tests · Mean of 100 runs · 14-core M4 Pro</text>
   </g>
  </g>
  <defs>
-  <clipPath id="pee93903b64">
+  <clipPath id="p1965492b74">
    <rect x="95.665" y="7.2" width="362.88" height="138.528"/>
   </clipPath>
  </defs>

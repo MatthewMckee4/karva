@@ -6,9 +6,16 @@
 # ]
 # ///
 #
-"""Plot benchmark results measured by running the commands manually."""
+"""Plot mean wall time in seconds for the tinycss2 1.5.1 test suite.
 
+Each CSV row contains one warm run per tool in rotating order on a 14-core
+M4 Pro with Python 3.13.14. Karva (1d0472cd9) and pytest-xdist 3.9.0 used
+14 workers. Both pytest runs used pytest 9.0.2.
+"""
+
+import csv
 from pathlib import Path
+from statistics import mean
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,12 +29,14 @@ def main() -> None:
         {
             "font.family": "DejaVu Sans",
             "svg.fonttype": "none",
+            "svg.hashsalt": "karva",
         }
     )
 
     labels = ["pytest", "pytest-xdist", "karva"]
-    # Karva mean across 100 warm runs at 1d0472cd9 on a 14-core M4 Pro.
-    means = [92.2, 60.5, 1.8349264985]
+    with Path(__file__).with_name("benchmark_results.csv").open() as file:
+        runs = list(csv.DictReader(file))
+    means = [mean(float(run[label]) for run in runs) for label in labels]
     foreground = "#ebf4dd"
     muted = "#b9c9b5"
 
@@ -54,6 +63,7 @@ def main() -> None:
     ax.spines["bottom"].set_color(muted)
 
     max_time = np.ceil(max(means))
+    ax.set_xlim(0, max_time)
     linspace = np.linspace(0, max_time, 5)
     ax.set_xticks(linspace)
     ax.set_xticklabels(
@@ -88,7 +98,7 @@ def main() -> None:
     fig.text(
         0.99,
         0.015,
-        "Workload: ~250,000 tests · Machine: 14 cores",
+        "tinycss2 1.5.1 · 16,968 tests · Mean of 100 runs · 14-core M4 Pro",
         ha="right",
         color=muted,
         fontsize=8,
@@ -104,6 +114,7 @@ def main() -> None:
             dpi=600,
             bbox_inches="tight",
             transparent=True,
+            metadata={"Date": None},
         )
         svg = path.read_text().replace(
             "font-family: 'DejaVu Sans'",

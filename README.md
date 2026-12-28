@@ -6,7 +6,7 @@
 A Python test framework, written in Rust.
 
 <div align="center">
-  <img src="https://raw.githubusercontent.com/MatthewMckee4/karva/main/docs/assets/benchmark_results.svg" alt="Mean runtime for about 250,000 tests on 14 cores: Karva 1.83s, pytest-xdist 60.50s, pytest 92.20s" width="70%">
+  <img src="https://raw.githubusercontent.com/MatthewMckee4/karva/main/docs/assets/benchmark_results.svg" alt="Mean time over 100 runs of 16,968 tinycss2 1.5.1 tests on a 14-core M4 Pro: Karva 0.53s, pytest-xdist 4.76s, pytest 5.25s" width="70%">
 </div>
 
 **We'd love for you to try Karva!** It's currently in alpha, and your feedback helps shape the project. [Get started](#getting-started) or join us on [Discord](https://discord.gg/XG95vNz4Zu).
