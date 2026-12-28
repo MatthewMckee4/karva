@@ -907,8 +907,76 @@ mod tests {
             def last(): pass
         "};
         let statements = module(source);
+        let end = TextSize::of(source).to_u32() + 1;
+
+        assert_matches_replay(source, &statements, (0..=end).map(TextSize::from));
+    }
+
+    /// Editors analyze half-typed code, so cut generated modules at arbitrary characters.
+    #[test]
+    fn single_pass_matches_replaying_generated_half_typed_modules() {
+        const FRAGMENTS: &[&str] = &[
+            "import karva, pytest as pt",
+            "from karva import fixture, tags",
+            "from pytest import mark, fixture as café",
+            "from pytest.mark import parametrize, usefixtures",
+            "from karva.tags import parametrize, use_fixtures",
+            "from custom import *",
+            "from pytest import (fixture,",
+            "fixture = café = custom",
+            "import karva.tags as kt; kt.parametrize = custom",
+            "import pytest as pt; pt.mark.custom = 'é😀'",
+            "mark = (tags, [pt",
+            "del fixture, tags",
+            "if flag:\n    import pytest as pt\nelse:\n    kt = 1",
+            "try:\n    from karva import tags\nexcept Error as mark:\n  café = 1",
+            "while flag: pass\nelse:\n    pt = custom",
+            "with manager() as (karva, *kt):\n    from custom import *",
+            "match value:\n    case fixture: pass",
+            "@pt.fixture(name='é\ndef fixture(",
+            "@\n@mark.parametrize('a', [\ndef tags(a): pass",
+            "    def café(): pass",
+            "'''é",
+            "class mark:\n    @",
+            ";",
+        ];
+
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).expect("31 bits fit in usize") % bound
+        };
+
+        for _ in 0..100 {
+            let newline = ["\n", "\r\n"][next(2)];
+            let mut source = (0..16)
+                .map(|_| FRAGMENTS[next(FRAGMENTS.len())].replace('\n', newline) + newline)
+                .collect::<String>();
+            let cut = source.floor_char_boundary(next(source.len()));
+            let line_end = source[cut..]
+                .find(newline)
+                .map_or(source.len(), |length| cut + length);
+            source.replace_range(cut..line_end, "");
+            let statements = module(&source);
+            let offsets = statements
+                .iter()
+                .flat_map(|statement| [statement.start(), statement.end()]);
+
+            assert_matches_replay(&source, &statements, offsets);
+        }
+    }
+
+    /// Compares one pass with replaying only the statements that start before each offset.
+    fn assert_matches_replay(
+        source: &str,
+        statements: &[Stmt],
+        offsets: impl IntoIterator<Item = TextSize>,
+    ) {
         let expressions = [
             "fixture",
+            "café",
             "resource()",
             "pt.fixture",
             "karva.fixture",
@@ -931,20 +999,23 @@ mod tests {
             };
             *statement.value
         });
-        let single_pass = DecoratorBindings::from_statements(&statements);
-        let end = TextSize::of(source).to_u32() + 1;
+        let single_pass = DecoratorBindings::from_statements(statements);
 
-        for offset in (0..=end).map(TextSize::from) {
+        for offset in offsets {
             let visible = statements
                 .iter()
-                .filter(|statement| statement.range().start() < offset)
+                .filter(|statement| statement.start() < offset)
                 .cloned()
                 .collect::<Vec<_>>();
             let replayed = DecoratorBindings::from_statements(&visible);
             let (actual, expected) = (single_pass.before(offset), replayed.latest());
 
             for name in single_pass.names.keys() {
-                assert_eq!(actual.get(name), expected.get(name), "{name} at {offset:?}");
+                assert_eq!(
+                    actual.get(name),
+                    expected.get(name),
+                    "{name} at {offset:?} in:\n{source}"
+                );
             }
             for expression in &expressions {
                 let answers = |bindings: VisibleBindings<'_>| {
@@ -959,7 +1030,7 @@ mod tests {
                 assert_eq!(
                     answers(actual),
                     answers(expected),
-                    "{expression:?} at {offset:?}"
+                    "{expression:?} at {offset:?} in:\n{source}"
                 );
             }
         }
