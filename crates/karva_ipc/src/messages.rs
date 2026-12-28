@@ -4,6 +4,11 @@ use std::io::{self, BufRead, BufReader, Read};
 
 use crate::protocol::WireMessage;
 
+/// Bytes taken from the stream by one read.
+// Receipt: about 80 tests of 200 bytes, more than one worker finishes in the
+// controller's 1 ms batch interval even when every test body is empty.
+const READ_BYTES: usize = 16 * 1024;
+
 /// Owns incomplete frames across reads, including the final frame before EOF.
 /// All protocol writers terminate compact JSON messages with a newline.
 pub struct Messages<R> {
@@ -18,7 +23,7 @@ pub struct Messages<R> {
 impl<R: Read> Messages<R> {
     pub(super) fn new(reader: R) -> Self {
         Self {
-            reader: BufReader::new(reader),
+            reader: BufReader::with_capacity(READ_BYTES, reader),
             frame: Vec::new(),
             pending_error: None,
         }
