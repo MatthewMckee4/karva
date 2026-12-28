@@ -584,12 +584,6 @@ impl<'a> FixturePlanCompiler<'a> {
 
             let lookup =
                 lookup_fixture(Some(current_fixture), dep_name, self.parents, self.current);
-            if current_fixture.name().function_name() == dep_name && !lookup.is_found() {
-                let normalized = self.normalize_fixture(py, current_fixture, path)?;
-                normalized_fixtures.push(FixtureDependency::Fixture(normalized));
-                continue;
-            }
-
             match lookup {
                 FixtureLookup::Found(fixture) => {
                     if !current_fixture.scope().can_use(fixture.scope())

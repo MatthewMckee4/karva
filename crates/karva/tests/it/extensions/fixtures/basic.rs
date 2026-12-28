@@ -521,6 +521,45 @@ def test_username(username):
 }
 
 #[test]
+fn test_same_name_fixture_without_parent_reports_missing_dependency() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import karva
+
+@karva.fixture
+def value(value):
+    return value
+
+def test_value(value):
+    assert value
+"#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--status-level=none"), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test::test_value:
+
+    error[missing-fixtures]: Fixture `value` has missing fixtures
+     --> test.py:5:5
+      |
+    5 | def value(value):
+      |     ^^^^^
+    info: Missing fixtures: `value`
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn test_nearest_conftest_fixture_shadows_outer_fixture() {
     let context = TestContext::with_files([
         (
