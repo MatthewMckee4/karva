@@ -738,10 +738,12 @@ fn lookup_fixture_with_class<'a>(
     current: &'a (dyn HasFixtures<'a> + 'a),
     class_fixtures: &'a [DiscoveredFixture],
 ) -> FixtureLookup<'a> {
-    if let Some(fixture) = class_fixtures.iter().find(|fixture| {
-        fixture.name().function_name() == name
-            && current_fixture.is_none_or(|current| !std::ptr::eq(current, *fixture))
-    }) {
+    // A same-name wrapper is already at or beyond the class provider.
+    if current_fixture.is_none_or(|active| active.name().function_name() != name)
+        && let Some(fixture) = class_fixtures
+            .iter()
+            .find(|fixture| fixture.name().function_name() == name)
+    {
         return FixtureLookup::Found(fixture);
     }
     lookup_fixture(current_fixture, name, parents, current)

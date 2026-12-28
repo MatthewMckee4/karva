@@ -8,6 +8,7 @@ use pyo3::types::{PyDict, PyTuple};
 /// This allows users to create their own markers with custom names, args, and kwargs.
 #[derive(Debug, Clone)]
 pub struct CustomTag {
+    pub(super) from_pytest: bool,
     name: String,
     args: Vec<Arc<Py<PyAny>>>,
     kwargs: Vec<(String, Arc<Py<PyAny>>)>,
@@ -37,7 +38,12 @@ impl CustomTag {
         args: Vec<Arc<Py<PyAny>>>,
         kwargs: Vec<(String, Arc<Py<PyAny>>)>,
     ) -> Self {
-        Self { name, args, kwargs }
+        Self {
+            from_pytest: false,
+            name,
+            args,
+            kwargs,
+        }
     }
 
     /// Builds the read-only marker value exposed through ``request.node``.
@@ -79,6 +85,11 @@ impl CustomTag {
             Vec::new()
         };
 
-        Some(Self::new(name, args, kwargs))
+        Some(Self {
+            from_pytest: true,
+            name,
+            args,
+            kwargs,
+        })
     }
 }

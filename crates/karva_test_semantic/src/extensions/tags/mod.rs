@@ -416,6 +416,9 @@ impl RuntimeTags {
     fn from_tags(tags: &Tags) -> Self {
         let mut runtime = Self::default();
         runtime.extend(tags);
+        // Request nodes already read pytest decorators from the function, class and
+        // module. Parameter marks are added separately by extend_case.
+        runtime.markers.retain(|marker| !marker.from_pytest);
         runtime
     }
 

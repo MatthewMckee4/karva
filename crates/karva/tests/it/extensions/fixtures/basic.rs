@@ -2124,6 +2124,51 @@ def test_before_cut(value):
 }
 
 #[test]
+fn class_wrapper_continues_through_module_to_conftest() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def value():
+                return "base"
+        "#},
+        ),
+        (
+            "test_wrapper.py",
+            indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def value(value):
+                return value + "-module"
+
+            class TestWrapper:
+                @pytest.fixture
+                def value(self, value):
+                    return value + "-class"
+
+                def test_value(self, value):
+                    assert value == "base-module-class"
+        "#},
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_wrapper::TestWrapper::test_value(value='base-module-class')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn explicit_fixture_provider_supports_nested_pytest_wrappers() {
     let installed = TestContext::with_files([
         (
