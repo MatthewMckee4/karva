@@ -945,6 +945,10 @@ fn normalize_diagnostic_text(text: &str) -> String {
     });
     static ADDRESS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"0x[0-9a-fA-F]+").expect("address regex should be valid"));
+    static MOCK_ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?P<prefix><[A-Za-z_]*Mock\b[^>\n]*\bid=')\d+(?P<suffix>'>)")
+            .expect("mock identity regex should be valid")
+    });
 
     static SOCKET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"<socket\.socket [^>\n]*>").expect("socket regex should be valid")
@@ -958,6 +962,7 @@ fn normalize_diagnostic_text(text: &str) -> String {
     let text = DURATION.replace_all(text, "[TIME]");
     let text = BENCH_DURATION.replace_all(&text, "${1}[TIME]");
     let text = ADDRESS.replace_all(&text, "0xADDR");
+    let text = MOCK_ID.replace_all(&text, "${prefix}ID${suffix}");
     SOCKET
         .replace_all(&text, |captures: &Captures<'_>| {
             let socket = SOCKET_FD.replace_all(&captures[0], "fd=FD");
@@ -2265,6 +2270,45 @@ mod tests {
         )
         .expect("diagnostics should be available");
         assert!(comparison.diff.is_some());
+    }
+
+    #[test]
+    fn diagnostic_comparison_normalizes_mock_identities() {
+        let baseline = normalize_diagnostic_text(
+            "PASS [TIME] test_install(destination=<Mock id='139987316753808'>)\n\
+             PASS [TIME] test_named(destination=<MagicMock name='destination' id='139987319222160'>)\n",
+        );
+        let candidate = normalize_diagnostic_text(
+            "PASS [TIME] test_install(destination=<Mock id='140059134648272'>)\n\
+             PASS [TIME] test_named(destination=<MagicMock name='destination' id='140059134642896'>)\n",
+        );
+        assert_eq!(baseline, candidate);
+        assert!(baseline.contains("<Mock id='ID'>"));
+        assert!(baseline.contains("<MagicMock name='destination' id='ID'>"));
+
+        let lookalikes = normalize_diagnostic_text(
+            "<Record name='Mock' id='123'>\n<Mock user_id='123'>\n<Mock id='123' suffix='kept'>\n",
+        );
+        assert_eq!(
+            lookalikes,
+            "<Record name='Mock' id='123'>\n<Mock user_id='123'>\n<Mock id='123' suffix='kept'>\n"
+        );
+
+        let changed = candidate.replace("name='destination'", "name='other'");
+        assert_ne!(baseline, changed);
+
+        let baseline = format!("{baseline}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n");
+        let candidate = format!("{candidate}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n");
+        let comparison = diagnostic_comparison(
+            Some(&baseline),
+            Some(&candidate),
+            "main",
+            "PR",
+            OutputFormat::Concise,
+        )
+        .expect("diagnostics should be available");
+        assert!(!comparison.workload_changed);
+        assert!(comparison.diff.is_none());
     }
 
     #[test]
