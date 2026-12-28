@@ -2297,14 +2297,8 @@ mod tests {
         let changed = candidate.replace("name='destination'", "name='other'");
         assert_ne!(baseline, changed);
 
-        let baseline = format!(
-            "{}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n",
-            baseline
-        );
-        let candidate = format!(
-            "{}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n",
-            candidate
-        );
+        let baseline = format!("{baseline}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n");
+        let candidate = format!("{candidate}Summary [TIME] 2 tests run: 2 passed, 0 skipped\n");
         let comparison = diagnostic_comparison(
             Some(&baseline),
             Some(&candidate),
