@@ -753,3 +753,36 @@ fn transfers_worker_configuration_after_authentication() {
     worker.join().expect("join worker");
     server.finish().expect("finish readers");
 }
+
+#[test]
+fn waiting_ends_when_a_worker_disconnects_but_not_for_its_events() {
+    let mut server = ControllerServer::bind("run-id").expect("bind controller");
+    server
+        .register_worker_selection(7, selection(vec!["mod::test".to_string()]))
+        .expect("register worker selection");
+    let address = server.endpoint();
+    let worker = thread::spawn(move || {
+        let (client, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
+        client
+            .send_event(WorkerEvent::TestSlow)
+            .expect("send event");
+        client.flush().expect("flush event");
+        client
+    });
+
+    accept_connections(&mut server, 1);
+    let client = worker.join().expect("join worker");
+    while server.worker_event_count(7) == 0 {
+        thread::yield_now();
+    }
+
+    let quiet = Duration::from_millis(50);
+    let started = Instant::now();
+    server.wait_for_disconnect(quiet);
+    assert!(started.elapsed() >= quiet);
+
+    client.complete().expect("complete worker");
+    let started = Instant::now();
+    server.wait_for_disconnect(BUFFERED_EVENT_TIMEOUT);
+    assert!(started.elapsed() < BUFFERED_EVENT_TIMEOUT);
+}

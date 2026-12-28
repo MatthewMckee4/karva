@@ -46,6 +46,7 @@ impl ControllerReader {
         stream: ControllerStream,
         run_id: String,
         sender: Sender<Incoming>,
+        wake: Sender<()>,
         worker_selections: Arc<Mutex<HashMap<usize, RegisteredWorkerSelection>>>,
     ) -> Result<Self> {
         stream.set_nonblocking(false)?;
@@ -81,6 +82,8 @@ impl ControllerReader {
             } else if let Some(worker_id) = reader_worker_id.get().copied() {
                 sender.send(Incoming::Disconnected { worker_id }).ok();
             }
+            // A full channel already holds an unconsumed wake-up.
+            wake.try_send(()).ok();
             shutdown_stream.shutdown().ok();
         });
         Ok(Self {

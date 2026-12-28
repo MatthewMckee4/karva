@@ -1,7 +1,7 @@
 //! Process reaping and completion polling for [`super::WorkerSupervisor`].
 
 use std::process::ExitStatus;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -15,6 +15,7 @@ use super::super::process_control;
 use super::super::worker::Worker;
 use super::super::{
     CANCELLATION_EVENT_SETTLE, FINISHED_WORKER_EXIT_ALLOWANCE, WORKER_POLL_INTERVAL,
+    WORKER_TRANSITION_POLL_INTERVAL,
 };
 use super::WorkerSupervisor;
 
@@ -212,6 +213,16 @@ impl WorkerSupervisor {
         None
     }
 
+    /// Polls quickly while any worker is connecting or exiting.
+    fn poll_interval(&self, server: &ControllerServer) -> Result<Duration> {
+        for worker in &self.workers {
+            if server.worker_disconnected(worker.id()) || !server.worker_started(worker.id())? {
+                return Ok(WORKER_TRANSITION_POLL_INTERVAL);
+            }
+        }
+        Ok(WORKER_POLL_INTERVAL)
+    }
+
     /// Whether `condition` holds for every live worker generation.
     fn all_workers(&self, condition: impl Fn(&EventDispatcher, usize) -> bool) -> bool {
         self.workers
@@ -281,7 +292,7 @@ impl WorkerSupervisor {
                 return Ok(outcome);
             }
 
-            std::thread::sleep(WORKER_POLL_INTERVAL);
+            server.wait_for_disconnect(self.poll_interval(server)?);
         }
     }
 }
