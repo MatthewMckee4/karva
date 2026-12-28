@@ -25,6 +25,9 @@ pub struct DiscoveredPackage {
     /// Optional conftest.py module containing shared fixtures.
     configuration_module: Option<DiscoveredModule>,
 
+    /// Fixtures supplied by explicitly declared pytest plugins for this package.
+    plugin_modules: Vec<DiscoveredModule>,
+
     /// Optional synthetic module holding framework-provided fixtures (from
     /// `karva._builtins`). Only populated on the session root.
     framework_module: Option<DiscoveredModule>,
@@ -38,6 +41,7 @@ impl DiscoveredPackage {
             test_order: Vec::new(),
             packages: BTreeMap::new(),
             configuration_module: None,
+            plugin_modules: Vec::new(),
             framework_module: None,
         }
     }
@@ -78,6 +82,14 @@ impl DiscoveredPackage {
 
     pub(crate) fn configuration_module_impl(&self) -> Option<&DiscoveredModule> {
         self.configuration_module.as_ref()
+    }
+
+    pub(crate) fn add_plugin_module(&mut self, module: DiscoveredModule) {
+        self.plugin_modules.push(module);
+    }
+
+    pub(crate) fn plugin_modules(&self) -> &[DiscoveredModule] {
+        &self.plugin_modules
     }
 
     pub(crate) fn set_framework_module(&mut self, module: Option<DiscoveredModule>) {

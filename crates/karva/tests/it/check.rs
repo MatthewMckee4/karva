@@ -62,8 +62,8 @@ fn pytest_check_continues_after_non_utf8_source() {
     ----- stdout -----
     test_other.py:1: warning[pytest-compatibility-encoding]: Karva could not inspect this non-UTF-8 file.
       help: Review the file manually or convert it to UTF-8.
-    test_more.py:1: warning[pytest-plugin]: This file declares pytest plugins, which Karva does not load.
-      help: Check whether the plugin feature has a Karva equivalent.
+    test_more.py:1: warning[pytest-plugin]: Karva only loads fixtures from explicitly declared pytest plugins; plugin hooks are not run.
+      help: Keep plugin fixtures explicit and replace unsupported plugin hooks or run this suite with pytest.
     2 pytest compatibility finding(s)
 
     ----- stderr -----

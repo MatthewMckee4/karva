@@ -29,6 +29,19 @@ pub trait HasFixtures<'a>: Debug {
     /// Resolves one public name while preserving rejected definitions as shadowing results.
     fn lookup_fixture(&'a self, fixture_name: &str) -> FixtureLookup<'a>;
 
+    /// Resolves a name after the provider containing `current`.
+    ///
+    /// This lets a local fixture wrapper reach an explicitly declared plugin
+    /// fixture with the same public name without changing normal precedence.
+    fn lookup_fixture_after(
+        &'a self,
+        current: &DiscoveredFixture,
+        fixture_name: &str,
+    ) -> FixtureLookup<'a> {
+        let _ = current;
+        self.lookup_fixture(fixture_name)
+    }
+
     /// Get all autouse fixtures
     ///
     /// If this returns a non-empty list, it means that the module or package has a configuration module.
@@ -36,6 +49,16 @@ pub trait HasFixtures<'a>: Debug {
 
     /// Returns public fixture names exposed by this provider.
     fn fixture_names(&'a self) -> Vec<&'a str>;
+}
+
+fn fixture_provider_modules(
+    package: &DiscoveredPackage,
+) -> impl Iterator<Item = &DiscoveredModule> {
+    package
+        .configuration_module_impl()
+        .into_iter()
+        .chain(package.plugin_modules().iter())
+        .chain(package.framework_module_impl())
 }
 
 impl<'a> HasFixtures<'a> for DiscoveredModule {
@@ -69,17 +92,36 @@ impl<'a> HasFixtures<'a> for DiscoveredModule {
 
 impl<'a> HasFixtures<'a> for DiscoveredPackage {
     fn lookup_fixture(&'a self, fixture_name: &str) -> FixtureLookup<'a> {
-        if let Some(module) = self.configuration_module_impl() {
-            match module.lookup_fixture(fixture_name) {
-                FixtureLookup::Missing => {}
-                lookup => return lookup,
-            }
+        fixture_provider_modules(self)
+            .map(|module| module.lookup_fixture(fixture_name))
+            .find(|lookup| !matches!(lookup, FixtureLookup::Missing))
+            .unwrap_or(FixtureLookup::Missing)
+    }
+
+    fn lookup_fixture_after(
+        &'a self,
+        current: &DiscoveredFixture,
+        fixture_name: &str,
+    ) -> FixtureLookup<'a> {
+        let mut providers = fixture_provider_modules(self);
+        if providers
+            .find(|module| {
+                module
+                    .fixtures()
+                    .iter()
+                    .any(|fixture| std::ptr::eq(fixture, current))
+            })
+            .is_none()
+        {
+            return self.lookup_fixture(fixture_name);
         }
 
-        self.framework_module_impl()
-            .map_or(FixtureLookup::Missing, |module| {
-                module.lookup_fixture(fixture_name)
+        providers
+            .find_map(|module| match module.lookup_fixture(fixture_name) {
+                FixtureLookup::Missing => None,
+                lookup => Some(lookup),
             })
+            .unwrap_or(FixtureLookup::Missing)
     }
 
     fn auto_use_fixtures(&'a self, scopes: &[FixtureScope]) -> Vec<&'a DiscoveredFixture> {
@@ -90,6 +132,14 @@ impl<'a> HasFixtures<'a> for DiscoveredPackage {
         // collected first and framework fixtures with the same unqualified
         // name are dropped.
         if let Some(module) = self.configuration_module_impl() {
+            for fixture in module.auto_use_fixtures(scopes) {
+                if seen.insert(fixture.name().function_name()) {
+                    fixtures.push(fixture);
+                }
+            }
+        }
+
+        for module in self.plugin_modules() {
             for fixture in module.auto_use_fixtures(scopes) {
                 if seen.insert(fixture.name().function_name()) {
                     fixtures.push(fixture);
@@ -113,6 +163,9 @@ impl<'a> HasFixtures<'a> for DiscoveredPackage {
         if let Some(module) = self.configuration_module_impl() {
             names.extend(module.fixture_names());
         }
+        for module in self.plugin_modules() {
+            names.extend(module.fixture_names());
+        }
         if let Some(module) = self.framework_module_impl() {
             names.extend(module.fixture_names());
         }
@@ -123,6 +176,14 @@ impl<'a> HasFixtures<'a> for DiscoveredPackage {
 impl<'a> HasFixtures<'a> for &'a DiscoveredPackage {
     fn lookup_fixture(&'a self, fixture_name: &str) -> FixtureLookup<'a> {
         (*self).lookup_fixture(fixture_name)
+    }
+
+    fn lookup_fixture_after(
+        &'a self,
+        current: &DiscoveredFixture,
+        fixture_name: &str,
+    ) -> FixtureLookup<'a> {
+        (*self).lookup_fixture_after(current, fixture_name)
     }
 
     fn auto_use_fixtures(&'a self, scopes: &[FixtureScope]) -> Vec<&'a DiscoveredFixture> {

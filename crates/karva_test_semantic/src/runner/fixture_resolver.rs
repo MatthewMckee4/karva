@@ -744,14 +744,17 @@ fn lookup_fixture<'a>(
         .and_then(|active| {
             parents.iter().position(|parent| {
                 matches!(
-                    parent.lookup_fixture(active.name().function_name()),
+                    parent.lookup_fixture_after(active, active.name().function_name()),
                     FixtureLookup::Found(candidate) if std::ptr::eq(candidate, active)
                 )
             })
         });
 
     if parent_start.is_none() {
-        match current.lookup_fixture(name) {
+        match current_fixture.map_or_else(
+            || current.lookup_fixture(name),
+            |active| current.lookup_fixture_after(active, name),
+        ) {
             FixtureLookup::Found(fixture)
                 if current_fixture.is_some_and(|current| std::ptr::eq(current, fixture)) => {}
             FixtureLookup::Missing => {}
@@ -761,7 +764,10 @@ fn lookup_fixture<'a>(
 
     let parents = parent_start.map_or(parents, |index| &parents[..index]);
     for parent in parents.iter().rev() {
-        match parent.lookup_fixture(name) {
+        match current_fixture.map_or_else(
+            || parent.lookup_fixture(name),
+            |active| parent.lookup_fixture_after(active, name),
+        ) {
             FixtureLookup::Found(fixture)
                 if current_fixture.is_some_and(|current| std::ptr::eq(current, fixture)) => {}
             FixtureLookup::Missing => {}

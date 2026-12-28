@@ -13,7 +13,9 @@ use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 
 use crate::collection::TestFunctionCollector;
 use crate::discovery::models::function::SelectedCases;
-use crate::discovery::visitor::{FixtureProviders, ModuleDefinitions, discover, is_generator};
+use crate::discovery::visitor::{
+    FixtureProviders, ModuleDefinitions, discover, discover_explicit_plugin, is_generator,
+};
 use crate::discovery::{
     DiscoveredModule, DiscoveredPackage, DiscoveryError, DiscoveryIssue, DiscoveryOutput,
 };
@@ -145,11 +147,14 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         let mut discovered_package = DiscoveredPackage::new(path);
 
         if let Some(collected_module) = configuration_module {
-            discovered_package.set_configuration_module(Some(self.convert_module(
-                py,
-                collected_module,
-                case_filter,
-            )));
+            let configuration_module = self.convert_module(py, collected_module, case_filter);
+            let plugin_names = configuration_module.pytest_plugins().to_vec();
+            discovered_package.set_configuration_module(Some(configuration_module));
+            for plugin_name in plugin_names {
+                if let Some(plugin_module) = self.convert_explicit_plugin(py, &plugin_name) {
+                    discovered_package.add_plugin_module(plugin_module);
+                }
+            }
         }
 
         for collected_module in modules.into_values() {
@@ -169,6 +174,38 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         }
 
         discovered_package
+    }
+
+    fn convert_explicit_plugin(
+        &mut self,
+        py: Python,
+        plugin_name: &str,
+    ) -> Option<DiscoveredModule> {
+        let py_module = match py.import(plugin_name) {
+            Ok(module) => module,
+            Err(error) => {
+                tracing::debug!(plugin = plugin_name, %error, "Skipping unavailable pytest plugin");
+                return None;
+            }
+        };
+        let file_name = py_module
+            .getattr("__file__")
+            .ok()?
+            .extract::<String>()
+            .ok()?;
+        let file_path = Utf8Path::from_path(Path::new(&file_name))?;
+        let source_text = fs::read_to_string(file_path).ok()?;
+        let module_path =
+            ModulePath::new_with_name(file_path.to_path_buf(), plugin_name.to_owned());
+        let mut module = DiscoveredModule::new_with_source(module_path, source_text);
+        self.issues.extend(discover_explicit_plugin(
+            self.context,
+            py,
+            &mut module,
+            &mut self.fixture_providers,
+            py_module,
+        ));
+        Some(module)
     }
 
     fn convert_module(
