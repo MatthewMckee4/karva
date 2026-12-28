@@ -1,7 +1,8 @@
 //! Package-tree orchestration and run-wide execution state.
 
+use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use camino::Utf8PathBuf;
-use karva_diagnostic::{Diagnostic, Severity};
+use karva_diagnostic::{Diagnostic, Severity, TestExecutionOutcome};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -61,6 +62,8 @@ struct ScopeLifetimeState {
     started_packages: HashSet<Utf8PathBuf>,
     module_start_order: Vec<Utf8PathBuf>,
     class_start_order: Vec<Utf8PathBuf>,
+    unittest: HashMap<Utf8PathBuf, Py<PyAny>>,
+    blocked: HashMap<Utf8PathBuf, TestExecutionOutcome>,
     class_objects: HashMap<Utf8PathBuf, Py<PyAny>>,
     package_start_order: Vec<Utf8PathBuf>,
 }
@@ -76,6 +79,8 @@ impl ScopeLifetimeState {
             started_packages: HashSet::new(),
             module_start_order: Vec::new(),
             class_start_order: Vec::new(),
+            unittest: HashMap::new(),
+            blocked: HashMap::new(),
             class_objects: HashMap::new(),
             package_start_order: Vec::new(),
         };
@@ -573,6 +578,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             *remaining = remaining.saturating_sub(1);
             if *remaining == 0 && scopes.started_modules.remove(context.module.path()) {
                 self.report_scope_cleanup(py, ScopeKey::Module(context.module.path()));
+                self.finish_unittest(py, context.module.path(), scopes);
                 self.active_module = None;
                 scopes
                     .module_start_order
@@ -600,7 +606,11 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             self.finish_class(py, &class, scopes);
         }
         scopes.started_classes.clear();
-        for module in scopes.module_start_order.drain(..).rev() {
+        for module in std::mem::take(&mut scopes.module_start_order)
+            .into_iter()
+            .rev()
+        {
+            self.finish_unittest(py, &module, scopes);
             self.report_scope_cleanup(py, ScopeKey::Module(&module));
         }
         scopes.started_modules.clear();
@@ -654,6 +664,10 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
         scopes.class_start_order.push(class.clone());
         let class_object = context.test.class_object(py)?;
+        if context.test.is_unittest() {
+            Self::start_unittest(py, class, &class_object, scopes);
+            return None;
+        }
         match DiscoveredTestFunction::run_class_hook(py, class_object.bind(py), "setup_class") {
             Ok(_) => {
                 scopes
@@ -669,6 +683,56 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
     }
 
+    /// Cache setup failures and skips so no later method runs in a broken scope.
+    fn start_unittest(
+        py: Python<'_>,
+        path: &Utf8PathBuf,
+        owner: &Py<PyAny>,
+        scopes: &mut ScopeLifetimeState,
+    ) {
+        let result = py.import("karva._unittest").and_then(|adapter| {
+            let scope = adapter.getattr("Scope")?.call1((owner,))?;
+            scope.call_method0("start")?;
+            Ok(scope.unbind())
+        });
+        match result {
+            Ok(scope) => {
+                scopes.unittest.insert(path.clone(), scope);
+            }
+            Err(error) => {
+                let outcome = if is_skip_exception(py, &error) {
+                    TestExecutionOutcome::Skipped {
+                        reason: extract_skip_reason(py, &error),
+                    }
+                } else {
+                    TestExecutionOutcome::error(Diagnostic::new(
+                        "unittest-lifecycle",
+                        Severity::Error,
+                        format!("unittest setup failed for `{path}`: {error}"),
+                    ))
+                };
+                scopes.blocked.insert(path.clone(), outcome);
+            }
+        }
+    }
+
+    fn finish_unittest(
+        &mut self,
+        py: Python<'_>,
+        path: &Utf8PathBuf,
+        scopes: &mut ScopeLifetimeState,
+    ) {
+        if let Some(scope) = scopes.unittest.remove(path)
+            && let Err(error) = scope.call_method0(py, "finish")
+        {
+            self.state.add_run_diagnostic(Diagnostic::new(
+                "unittest-lifecycle",
+                Severity::Error,
+                format!("unittest teardown failed for `{path}`: {error}"),
+            ));
+        }
+    }
+
     fn finish_class(
         &mut self,
         py: Python<'_>,
@@ -676,6 +740,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         scopes: &mut ScopeLifetimeState,
     ) {
         self.report_scope_cleanup(py, ScopeKey::Class(class));
+        self.finish_unittest(py, class, scopes);
         let Some(class_object) = scopes.class_objects.remove(class) else {
             return;
         };
@@ -752,68 +817,63 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                 }
             }
 
-            let test_passed = if let Some(error) = package_error {
-                self.register_error_test(context.test, error);
-                false
-            } else if let Some(error) = failed_modules.get(context.module.path()) {
-                self.register_error_test(context.test, error.clone());
-                false
-            } else {
-                self.active_module = Some(context.module.path().clone());
-                if scopes.started_modules.insert(context.module.path().clone()) {
-                    scopes
-                        .module_start_order
-                        .push(context.module.path().clone());
-                    let mut module_parents = context.parents.clone();
-                    module_parents.push(context.package);
-                    if let Err(error) = self.run_auto_use_fixtures(
-                        py,
-                        &module_parents,
-                        context.module,
-                        context.package.path(),
-                        FixtureScope::Module,
-                    ) {
-                        failed_modules.insert(context.module.path().clone(), error.clone());
-                        self.register_error_test(context.test, error);
-                        false
-                    } else {
-                        let key = (
-                            context.module.path().clone(),
-                            context.test.name().to_string(),
-                        );
-                        if test_plans
-                            .get(&key)
-                            .is_some_and(CompiledTestPlan::is_skipped)
-                        {
-                            self.execute_one_test(py, context, test_plans, &mut variant_iterators)
-                        } else if let Some(error) =
-                            Self::start_class(py, context, &mut scopes, &mut failed_classes)
-                        {
-                            self.register_error_test(context.test, error);
-                            false
-                        } else {
-                            self.execute_one_test(py, context, test_plans, &mut variant_iterators)
-                        }
+            let module = context.module.path();
+            if package_error.is_none() {
+                self.active_module = Some(module.clone());
+                if scopes.started_modules.insert(module.clone()) {
+                    scopes.module_start_order.push(module.clone());
+                    if let Some(owner) = &context.module.unittest_module {
+                        Self::start_unittest(py, module, owner.as_any(), &mut scopes);
                     }
-                } else {
-                    let key = (
-                        context.module.path().clone(),
-                        context.test.name().to_string(),
-                    );
-                    if test_plans
-                        .get(&key)
-                        .is_some_and(CompiledTestPlan::is_skipped)
+                    let mut parents = context.parents.clone();
+                    parents.push(context.package);
+                    if !scopes.blocked.contains_key(module)
+                        && let Err(error) = self.run_auto_use_fixtures(
+                            py,
+                            &parents,
+                            context.module,
+                            context.package.path(),
+                            FixtureScope::Module,
+                        )
                     {
-                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
-                    } else if let Some(error) =
-                        Self::start_class(py, context, &mut scopes, &mut failed_classes)
-                    {
-                        self.register_error_test(context.test, error);
-                        false
-                    } else {
-                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
+                        failed_modules.insert(module.clone(), error);
                     }
                 }
+            }
+
+            let mut error = package_error.or_else(|| failed_modules.get(module).cloned());
+            if error.is_none()
+                && !scopes.blocked.contains_key(module)
+                && context.class_owner.is_some()
+            {
+                let key = (module.clone(), context.test.name().to_string());
+                if !test_plans
+                    .get(&key)
+                    .is_some_and(CompiledTestPlan::is_skipped)
+                {
+                    error = Self::start_class(py, context, &mut scopes, &mut failed_classes);
+                }
+            }
+            let test_passed = if let Some(error) = error {
+                self.register_error_test(context.test, error);
+                false
+            } else if let Some(outcome) = scopes.blocked.get(module).or_else(|| {
+                context
+                    .class_owner
+                    .as_ref()
+                    .and_then(|class| scopes.blocked.get(class))
+            }) {
+                let skipped = matches!(outcome, TestExecutionOutcome::Skipped { .. });
+                self.context.register_test_case_result(
+                    &QualifiedTestName::new(context.test.name().clone()),
+                    outcome.clone(),
+                    std::time::Duration::ZERO,
+                    None,
+                );
+                self.record_outcome(skipped);
+                skipped
+            } else {
+                self.execute_one_test(py, context, test_plans, &mut variant_iterators)
             };
             passed &= test_passed;
             if last_round {

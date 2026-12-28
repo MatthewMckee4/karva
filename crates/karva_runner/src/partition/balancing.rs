@@ -203,9 +203,15 @@ pub fn partition_tests(
     let total_weight: u128 = module_groups.iter().map(ModuleGroup::weight).sum();
     let target_partition_weight = total_weight / num_workers.max(1) as u128;
     let split_threshold = target_partition_weight / 2;
-    let (mut small_modules, mut large_modules): (Vec<_>, Vec<_>) = module_groups
-        .into_iter()
-        .partition(|module| !module.may_run || module.weight() < split_threshold);
+    let (mut small_modules, mut large_modules): (Vec<_>, Vec<_>) =
+        module_groups.into_iter().partition(|module| {
+            !module.may_run
+                || module
+                    .tests
+                    .first()
+                    .is_some_and(|test| test.identity.keep_module)
+                || module.weight() < split_threshold
+        });
 
     small_modules.sort_by_key(|module| Reverse(module.weight()));
     let mut partitions: Vec<Partition> = (0..num_workers).map(|_| Partition::new()).collect();
@@ -258,7 +264,11 @@ pub(super) fn partition_shuffled_tests(
     }
 
     for test_info in test_infos {
-        let key = seeded_order_key(seed, &test_info.qualified_name());
+        let key = if test_info.identity.keep_module {
+            seeded_order_key(seed, &test_info.identity.module_name)
+        } else {
+            seeded_order_key(seed, &test_info.qualified_name())
+        };
         let partition_index = seeded_partition_index(key, partitions.len());
         partitions[partition_index].add_test(test_info, 1);
     }

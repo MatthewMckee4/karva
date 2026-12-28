@@ -98,6 +98,9 @@ pub(super) struct TestIdentity {
     /// Whether this module must run in the isolated benchmark phase.
     pub(super) benchmark: bool,
 
+    /// Shared unittest lifecycle prevents splitting the module.
+    pub(super) keep_module: bool,
+
     /// Importable module name shared by all tests in a module for load balancing.
     pub(super) module_name: Arc<str>,
 
@@ -155,6 +158,7 @@ fn collect_with_benchmark_policy(
             };
             let identity = Arc::new(TestIdentity {
                 benchmark,
+                keep_module: module.has_unittest,
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
                 counted_cases,
@@ -206,6 +210,7 @@ fn collect_with_benchmark_policy(
             let qualified_function: Arc<str> = format!("{module_name}::{function_name}").into();
             let identity = Arc::new(TestIdentity {
                 benchmark,
+                keep_module: module.has_unittest,
                 module_name: Arc::clone(&module_name),
                 selector: format!("{module_path}::{function_name}").into(),
                 function_root: qualified_function,

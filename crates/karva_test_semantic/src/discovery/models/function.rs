@@ -18,6 +18,7 @@ pub(in crate::discovery) struct Method {
     pub(in crate::discovery) class: Py<PyAny>,
     pub(in crate::discovery) name: String,
     pub(in crate::discovery) has_receiver: bool,
+    pub(in crate::discovery) unittest: bool,
 }
 
 /// Runtime objects used for one class test invocation and its xUnit hooks.
@@ -245,7 +246,14 @@ impl DiscoveredTestFunction {
         self.definition.is_async()
     }
 
+    pub(crate) fn is_unittest(&self) -> bool {
+        self.method.as_ref().is_some_and(|method| method.unittest)
+    }
+
     pub(crate) fn required_fixtures(&self) -> Vec<&str> {
+        if self.is_unittest() {
+            return Vec::new();
+        }
         if let Some(names) = &self.runtime_parameters {
             return names.iter().map(String::as_str).collect();
         }
@@ -272,6 +280,18 @@ impl DiscoveredTestFunction {
                 instance: None,
             });
         };
+        if method.unittest {
+            let instance = method.class.call1(py, (&method.name,))?;
+            let callable = py
+                .import("karva._unittest")?
+                .call_method1("prepare", (&instance,))?;
+            return Ok(MethodAttempt {
+                callable: callable.unbind(),
+                setup: None,
+                teardown: None,
+                instance: Some(instance),
+            });
+        }
         let instance = method.class.call0(py)?;
         let callable = instance.getattr(py, method.name.as_str())?;
         // Native Karva decorators can wrap a method in a non-descriptor callable.

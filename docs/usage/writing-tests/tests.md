@@ -96,6 +96,20 @@ twice. Only explicit project-local `from ... import ...` bindings are included;
 aliases keep their importing-module class-qualified selectors, while local
 shadowing and `__test__ = False` remain respected.
 
+## unittest classes
+
+You can mix synchronous `unittest.TestCase` subclasses with pytest tests.
+The class can have any name. Karva collects methods starting with `test`
+and runs each on a fresh instance through `TestCase.run`. Use `setUp`,
+`tearDown` and `addCleanup` as usual. Test methods take no fixture arguments.
+
+Karva keeps the module on one worker for module and class hooks and cleanups.
+Subtest failures appear together under the parent method. An unexpected
+success with `@unittest.expectedFailure` fails the test.
+
+Use explicit base classes and method definitions so Karva can discover them
+from source. Async cases, custom runners and generated tests are unsupported.
+
 ## Project and path discovery
 
 With no path arguments, Karva searches upward from the current directory for

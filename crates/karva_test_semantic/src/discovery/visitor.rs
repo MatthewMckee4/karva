@@ -7,8 +7,9 @@ use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use karva_collector::{CollectedDoctest, DoctestTarget};
 use karva_python_semantic::ModulePath;
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyFunction, PyModule};
+use pyo3::types::{PyDict, PyFunction, PyModule, PyType};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
 use ruff_python_ast::visitor::{Visitor, walk_stmt};
 use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
@@ -113,7 +114,7 @@ struct FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     module_tags: Tags,
 
     /// Cache class validation so inherited setup is inspected and reported once.
-    valid_classes: HashMap<String, bool>,
+    valid_classes: HashMap<String, Option<bool>>,
 
     /// Cache class fixture discovery so each class MRO is inspected once.
     class_fixtures: HashMap<String, Rc<[DiscoveredFixture]>>,
@@ -216,6 +217,13 @@ impl<'ctx, 'py, 'a, 'b> FunctionDefinitionVisitor<'ctx, 'py, 'a, 'b> {
     }
 
     fn process_imported_module(&mut self, py_module: Bound<'py, PyModule>) {
+        // An explicit selector can omit every case in a mixed module.
+        if ["setUpModule", "tearDownModule"]
+            .iter()
+            .any(|name| py_module.dict().contains(*name).unwrap_or(false))
+        {
+            self.module.unittest_module = Some(py_module.clone().unbind());
+        }
         match py_module.dict().get_item("karva_tag") {
             Ok(Some(module_tags)) => match Tags::from_karva_module_value(self.py, &module_tags) {
                 Ok(module_tags) => {
@@ -569,21 +577,36 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     }));
                     return;
                 };
-                if !*self
+                let Some(unittest) = *self
                     .valid_classes
                     .entry(class_name.to_owned())
-                    .or_insert_with(|| {
-                        if let Err(error) = validate_test_class(&class, class_name) {
+                    .or_insert_with(|| match validate_test_class(&class, class_name) {
+                        Ok(unittest) => unittest,
+                        Err(error) => {
                             self.issues
                                 .push(DiscoveryIssue::Error(DiscoveryError::Import {
                                     module_name: self.module.name().to_string(),
                                     reason: error,
                                 }));
-                            return false;
+                            None
                         }
-                        true
                     })
-                {
+                else {
+                    return;
+                };
+                if unittest {
+                    if let Err(error) = self
+                        .py
+                        .import("karva._unittest")
+                        .and_then(|adapter| adapter.call_method1("validate", (&class, method_name)))
+                    {
+                        self.process_import_error(&error);
+                        return;
+                    }
+                    self.module
+                        .unittest_module
+                        .get_or_insert_with(|| py_module.clone().unbind());
+                } else if !class_name.starts_with("Test") {
                     return;
                 }
                 let class_fixtures = if let Some(fixtures) = self.class_fixtures.get(class_name) {
@@ -616,6 +639,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                         class: class.unbind(),
                         name: method_name.to_owned(),
                         has_receiver,
+                        unittest,
                     }),
                     class_fixtures,
                 )
@@ -1351,8 +1375,15 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
         .ok()
 }
 
-/// Reject class features that would silently change test behavior if skipped.
-fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), String> {
+/// Return whether the class uses unittest, or exclude it when an inherited
+/// or computed pytest collection flag disables it at import time.
+fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<Option<bool>, String> {
+    match class.getattr("__test__").and_then(|flag| flag.is_truthy()) {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(error) if error.is_instance_of::<PyAttributeError>(class.py()) => {}
+        Err(error) => return Err(format!("cannot read `{name}.__test__`: {error}")),
+    }
     let object = class.py().get_type::<PyAny>();
     for key in ["__init__", "__new__"] {
         if class
@@ -1360,12 +1391,25 @@ fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<(), Strin
             .and_then(|value| Ok(!value.is(&object.getattr(key)?)))
             .unwrap_or(true)
         {
+            if let Ok(modules) = class
+                .py()
+                .import("sys")
+                .and_then(|sys| sys.getattr("modules"))
+                && let Ok(case) = modules
+                    .get_item("unittest")
+                    .and_then(|module| module.getattr("TestCase"))
+                && class
+                    .cast::<PyType>()
+                    .is_ok_and(|ty| ty.is_subclass(&case).unwrap_or(false))
+            {
+                return Ok(Some(true));
+            }
             return Err(format!(
                 "test class `{name}` defines a custom constructor. Move setup into fixtures."
             ));
         }
     }
-    Ok(())
+    Ok(Some(false))
 }
 
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.

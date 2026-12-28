@@ -21,6 +21,8 @@ use crate::utils::truncate_string;
 pub(super) enum TestCallOutcome {
     /// Test followed Python convention and returned `None`.
     ReturnedNone,
+    /// unittest confirmed the failure after teardown and cleanup.
+    ExpectedFailure,
     /// Test returned a value that must be reported as a failure.
     ReturnedValue(String),
 }
@@ -96,6 +98,14 @@ pub(super) fn classify_test_result(
         .is_some_and(ExpectFailTag::should_expect_fail);
 
     let error = match test_result {
+        Ok(TestCallOutcome::ExpectedFailure) => {
+            return ClassifiedTestResult::new(
+                TestExecutionOutcome::ExpectedFailure {
+                    reason: Some("unittest.expectedFailure".to_owned()),
+                },
+                false,
+            );
+        }
         Ok(TestCallOutcome::ReturnedValue(value)) => {
             let diagnostic = test_returned_value_diagnostic(context.definition, &value);
             return ClassifiedTestResult::new(TestExecutionOutcome::failed(diagnostic), true);
