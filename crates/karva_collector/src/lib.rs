@@ -72,6 +72,10 @@ pub enum CollectionError {
 }
 
 /// Settings that control how test files are collected and parsed.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "collection switches describe independent opt-in behaviors"
+)]
 pub struct CollectionSettings<'a> {
     /// The Python version to use when parsing source files.
     pub python_version: PythonVersion,
@@ -84,6 +88,9 @@ pub struct CollectionSettings<'a> {
 
     /// Whether to collect fixture function definitions in addition to test functions.
     pub collect_fixtures: bool,
+
+    /// Whether to collect project-local test classes explicitly imported by a test module.
+    pub collect_imported_tests: bool,
 
     /// Whether to collect docstrings containing doctest examples.
     pub collect_doctests: bool,
@@ -199,12 +206,27 @@ fn collect_source_for_scheduling_with_imported_classes(
     }
     let classes = module_classes_with_imports(module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    let imported_options = ClassMethodOptions {
+        settings,
+        function_names: &function_names,
+        bindings: &bindings,
+        imported_sources: &imported_sources,
+        scheduling_only: true,
+    };
+    collect_imported_test_classes(
+        &mut collected_module,
+        module_body,
+        &classes,
+        &imported_options,
+        imported_classes,
+    );
     for statement in module_body {
         if let Stmt::ClassDef(class) = statement {
             collect_class_methods(
                 &mut collected_module,
                 class,
                 &classes,
+                class.name.as_str(),
                 &ClassMethodOptions {
                     settings,
                     function_names: &function_names,
@@ -328,12 +350,27 @@ fn collect_source_from_body(
     let mut bindings = DecoratorBindings::default();
     let classes = module_classes_with_imports(&module_body, imported_classes);
     let imported_sources = imported_class_sources(imported_classes);
+    let imported_options = ClassMethodOptions {
+        settings,
+        function_names: &function_names,
+        bindings: &bindings,
+        imported_sources: &imported_sources,
+        scheduling_only: false,
+    };
+    collect_imported_test_classes(
+        &mut collected_module,
+        &module_body,
+        &classes,
+        &imported_options,
+        imported_classes,
+    );
     for statement in &module_body {
         if let Stmt::ClassDef(class) = statement {
             collect_class_methods(
                 &mut collected_module,
                 class,
                 &classes,
+                class.name.as_str(),
                 &ClassMethodOptions {
                     settings,
                     function_names: &function_names,
@@ -359,8 +396,31 @@ fn imported_class_sources(
 ) -> HashMap<&str, &SourceFile> {
     imported_classes
         .iter()
-        .map(|(name, _, source)| (name.as_str(), source))
+        .flat_map(|(name, class, source)| [(name.as_str(), source), (class.name.as_str(), source)])
         .collect()
+}
+
+fn collect_imported_test_classes(
+    module: &mut CollectedModule,
+    module_body: &[Stmt],
+    classes: &HashMap<&str, &StmtClassDef>,
+    options: &ClassMethodOptions<'_>,
+    imported_classes: &[(String, StmtClassDef, SourceFile)],
+) {
+    if !options.settings.collect_imported_tests {
+        return;
+    }
+    let local_classes = module_classes(module_body);
+    let mut seen = HashSet::new();
+    for (name, class, _) in imported_classes.iter().rev() {
+        if !name.starts_with("Test")
+            || local_classes.contains_key(name.as_str())
+            || !seen.insert(name.as_str())
+        {
+            continue;
+        }
+        collect_class_methods(module, class, classes, name, options);
+    }
 }
 
 fn module_classes(module_body: &[Stmt]) -> HashMap<&str, &StmtClassDef> {
@@ -409,7 +469,9 @@ fn imported_class_definitions(
         }
     }
     if base_names.is_empty() {
-        return Vec::new();
+        if !settings.collect_imported_tests {
+            return Vec::new();
+        }
     }
     let mut classes = Vec::new();
     for statement in body {
@@ -421,7 +483,14 @@ fn imported_class_definitions(
             .iter()
             .filter(|alias| {
                 alias.name.as_str() != "*"
-                    && base_names.contains(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                    && (base_names.contains(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                        || (settings.collect_imported_tests
+                            && alias
+                                .asname
+                                .as_ref()
+                                .unwrap_or(&alias.name)
+                                .as_str()
+                                .starts_with("Test")))
             })
             .collect::<Vec<_>>();
         if aliases.is_empty() {
@@ -496,9 +565,10 @@ fn collect_class_methods(
     module: &mut CollectedModule,
     class: &StmtClassDef,
     classes: &HashMap<&str, &StmtClassDef>,
+    class_name: &str,
     options: &ClassMethodOptions<'_>,
 ) {
-    if !class.name.starts_with("Test")
+    if !class_name.starts_with("Test")
         || class.body.iter().any(|statement| {
             matches!(statement, Stmt::Assign(assign)
                 if assign.targets.iter().any(|target| matches!(target, Expr::Name(name) if name.id == "__test__"))
@@ -518,12 +588,12 @@ fn collect_class_methods(
     let mut methods = Vec::new();
     collect_class_methods_in_mro(class, classes, &mut Vec::new(), &mut methods);
     for (owner, function) in methods {
-        let selector = format!("{}::{}", class.name, function.name);
+        let selector = format!("{class_name}::{}", function.name);
         if !function
             .name
             .starts_with(options.settings.test_function_prefix)
             || (!options.function_names.is_empty()
-                && !options.function_names.contains(class.name.as_str())
+                && !options.function_names.contains(class_name)
                 && !options.function_names.contains(selector.as_str()))
         {
             continue;
@@ -774,6 +844,7 @@ mod tests {
             test_function_prefix: "test_",
             respect_ignore_files: true,
             collect_fixtures: false,
+            collect_imported_tests: false,
             collect_doctests: false,
         }
     }
@@ -1530,6 +1601,80 @@ class Thing:
             function_names(&scheduled.test_function_defs),
             ["test_inherited", "test_overridden", "test_local"]
         );
+    }
+
+    #[test]
+    fn collect_file_collects_explicitly_imported_test_classes_only_when_enabled() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let root = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf())
+            .expect("temp path should be UTF-8");
+        let imported = root.join("test_base.py");
+        let test_file = root.join("test_importer.py");
+        std::fs::write(
+            &imported,
+            "class TestImported:\n    def test_case(self): pass\n",
+        )
+        .expect("write imported test module");
+        std::fs::write(
+            &test_file,
+            "from test_base import TestImported as TestAlias\n",
+        )
+        .expect("write importing test module");
+
+        let disabled = collect_file(&test_file, &root, &settings(), &[])
+            .expect("collect disabled file")
+            .expect("module should collect");
+        assert_eq!(disabled.test_function_defs.len(), 0);
+
+        let enabled_settings = CollectionSettings {
+            collect_imported_tests: true,
+            ..settings()
+        };
+        let enabled = collect_file(&test_file, &root, &enabled_settings, &[])
+            .expect("collect enabled file")
+            .expect("module should collect");
+        assert_eq!(function_names(&enabled.test_function_defs), ["test_case"]);
+        assert_eq!(
+            enabled.test_selector(0, &enabled.test_function_defs[0]),
+            "TestAlias::test_case"
+        );
+        assert_eq!(
+            enabled
+                .test_function_selectors
+                .as_ref()
+                .and_then(|s| s.source(0))
+                .expect("imported source")
+                .name(),
+            imported.as_str()
+        );
+    }
+
+    #[test]
+    fn imported_test_classes_respect_local_shadowing_and_test_exclusion() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let root = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf())
+            .expect("temp path should be UTF-8");
+        let imported = root.join("test_base.py");
+        let test_file = root.join("test_importer.py");
+        std::fs::write(
+            &imported,
+            "class TestImported:\n    __test__ = False\n    def test_imported(self): pass\n",
+        )
+        .expect("write imported test module");
+        std::fs::write(
+            &test_file,
+            "from test_base import TestImported\n\nclass TestImported:\n    def test_local(self): pass\n",
+        )
+        .expect("write importing test module");
+
+        let settings = CollectionSettings {
+            collect_imported_tests: true,
+            ..settings()
+        };
+        let module = collect_file(&test_file, &root, &settings, &[])
+            .expect("collect file")
+            .expect("module should collect");
+        assert_eq!(function_names(&module.test_function_defs), ["test_local"]);
     }
 
     #[test]

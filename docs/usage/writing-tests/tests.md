@@ -42,6 +42,14 @@ are not supported. Compare the collected cases before switching suites that
 use these patterns. Class-level autouse fixtures, custom constructors and
 xUnit lifecycle methods produce diagnostics.
 
+Pytest suites that import a test class directly can opt into pytest-compatible
+collection with `collect_imported_tests = true` under
+`[tool.pytest.ini_options]`, or `collect-imported-tests = true` in Karva's test
+settings. The default is `false` so existing suites do not run imported classes
+twice. Only explicit project-local `from ... import ...` bindings are included;
+aliases keep their importing-module class-qualified selectors, while local
+shadowing and `__test__ = False` remain respected.
+
 ## Project and path discovery
 
 With no path arguments, Karva searches upward from the current directory for
