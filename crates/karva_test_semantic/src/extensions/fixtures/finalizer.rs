@@ -1,6 +1,7 @@
 use karva_diagnostic::Diagnostic;
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
+use std::cell::RefCell;
 use std::rc::Rc;
 use thiserror::Error;
 
@@ -42,6 +43,9 @@ pub struct Finalizer {
 
     /// Immutable fixture identity, syntax, and source.
     pub(crate) definition: Rc<FunctionDefinition>,
+
+    /// Callbacks registered through `request.addfinalizer`, in registration order.
+    pub(crate) callbacks: Option<Rc<RefCell<Vec<Py<PyAny>>>>>,
 }
 
 impl Finalizer {
@@ -62,6 +66,17 @@ impl Finalizer {
                     }
                 };
                 diagnostics.push(self.diagnostic(py, &reason, error));
+            }
+        }
+        if let Some(callbacks) = &self.callbacks {
+            while let Some(callback) = { callbacks.borrow_mut().pop() } {
+                if let Err(error) = callback.bind(py).call0() {
+                    diagnostics.push(self.diagnostic(
+                        py,
+                        "Fixture finalizer callback failed",
+                        Some(&error),
+                    ));
+                }
             }
         }
         diagnostics
