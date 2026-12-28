@@ -228,6 +228,53 @@ def test_source(source):
 }
 
 #[test]
+fn test_same_name_parent_wrapper_keeps_different_name_dependency() {
+    let context = TestContext::with_files([
+        (
+            "conftest.py",
+            r#"
+import karva
+
+@karva.fixture
+def tmp_path(tmp_path_factory):
+    return tmp_path_factory.mktemp("parent")
+"#,
+        ),
+        (
+            "child/conftest.py",
+            r#"
+import karva
+
+@karva.fixture
+def tmp_path(tmp_path):
+    return tmp_path / "child"
+"#,
+        ),
+        (
+            "child/test.py",
+            r#"
+def test_tmp_path(tmp_path):
+    assert tmp_path.name == "child"
+    assert tmp_path.parent.is_dir()
+"#,
+        ),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] child.test::test_tmp_path(tmp_path=/private/var/folders/bn/_cj...)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
 fn test_fixture_with_name_parameter() {
     let context = TestContext::with_file(
         "test.py",
