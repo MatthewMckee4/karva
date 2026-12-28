@@ -287,9 +287,8 @@ impl PackageRunner<'_, '_> {
             });
         }
 
-        let parameters = input.test.parameters();
         for (name, value) in &input.params {
-            if parameters.is_none_or(|parameters| parameters.index(name).is_some()) {
+            if input.test.accepts_parameter(name) {
                 function_arguments.insert(name.clone(), value.clone_ref(py));
             }
         }

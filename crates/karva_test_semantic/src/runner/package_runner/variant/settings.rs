@@ -75,8 +75,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value));
             let fixture_only_arguments = self.input.params.iter().filter_map(|(name, value)| {
-                signature
-                    .is_some_and(|signature| signature.index(name).is_none())
+                (!self.input.test.accepts_parameter(name))
                     .then_some((name.as_str(), value.as_ref()))
             });
             render_test_parameters(

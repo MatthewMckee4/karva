@@ -57,6 +57,10 @@ pub struct DiscoveredTestFunction {
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
+    /// Effective callable parameter names when a decorator replaced the
+    /// source function. `None` keeps the source signature as the authority.
+    runtime_parameters: Option<Vec<String>>,
+
     /// Restrict execution to these parametrize case indices when `Some`,
     /// or run every case when `None`. Derived from test selectors when the user
     /// (or partitioner) requested a subset like `file::test[3]`.
@@ -99,17 +103,30 @@ impl DiscoveredTestFunction {
                     .unwrap_or_default(),
             );
         }
+        let source_file = source_file.unwrap_or_else(|| module.source_file());
+        let runtime_parameters =
+            if tags.has_parametrize() && !stmt_function_def.decorator_list.is_empty() {
+                wrapper_parameters(
+                    py_function.bind(py),
+                    &stmt_function_def,
+                    &source_file,
+                    method.as_ref().is_some_and(|owner| owner.has_receiver),
+                )
+            } else {
+                None
+            };
 
         Ok(Self {
             definition: Rc::new(TestDefinition::function(
                 name,
                 stmt_function_def,
-                source_file.unwrap_or_else(|| module.source_file()),
+                source_file,
             )),
             py_function,
             method,
             class_fixtures,
             tags,
+            runtime_parameters,
             case_filter,
         })
     }
@@ -138,6 +155,7 @@ impl DiscoveredTestFunction {
             method: None,
             class_fixtures: Rc::from([]),
             tags,
+            runtime_parameters: None,
             case_filter: None,
         })
     }
@@ -166,11 +184,25 @@ impl DiscoveredTestFunction {
         self.definition.parameters()
     }
 
+    /// Validation and fixture injection must use the same callable signature.
+    pub(crate) fn accepts_parameter(&self, name: &str) -> bool {
+        self.runtime_parameters.as_ref().map_or_else(
+            || {
+                self.parameters()
+                    .is_none_or(|params| params.index(name).is_some())
+            },
+            |names| names.iter().any(|param| param == name),
+        )
+    }
+
     pub(crate) fn is_async(&self) -> bool {
         self.definition.is_async()
     }
 
     pub(crate) fn required_fixtures(&self) -> Vec<&str> {
+        if let Some(names) = &self.runtime_parameters {
+            return names.iter().map(String::as_str).collect();
+        }
         let mut fixtures = self.definition.required_fixtures();
         if self
             .method
@@ -284,6 +316,63 @@ impl DiscoveredTestFunction {
         }
         Ok(true)
     }
+}
+
+/// Only inspect replacements. Ordinary pytest marks leave the original code in place.
+/// If Python cannot describe the callable, retain the source-based behavior.
+fn wrapper_parameters(
+    callable: &Bound<'_, PyAny>,
+    statement: &StmtFunctionDef,
+    source: &SourceFile,
+    has_receiver: bool,
+) -> Option<Vec<String>> {
+    let code = callable.getattr("__code__").ok()?;
+    let first_line = code
+        .getattr("co_firstlineno")
+        .ok()?
+        .extract::<usize>()
+        .ok()?;
+    if first_line
+        == source
+            .to_source_code()
+            .line_index(statement.range.start())
+            .get()
+        && code.getattr("co_name").ok()?.extract::<String>().ok()? == statement.name.as_str()
+    {
+        return None;
+    }
+    let inspect = callable.py().import("inspect").ok()?;
+    let signature = inspect.call_method1("signature", (callable,)).ok()?;
+    let empty = inspect.getattr("Parameter").ok()?.getattr("empty").ok()?;
+    let parameters = signature
+        .getattr("parameters")
+        .ok()?
+        .call_method0("values")
+        .ok()?;
+    let mut names = Vec::new();
+    let mut forwards_keywords = false;
+    for parameter in parameters.try_iter().ok()?.skip(usize::from(has_receiver)) {
+        let parameter = parameter.ok()?;
+        let kind = parameter
+            .getattr("kind")
+            .ok()?
+            .getattr("name")
+            .ok()?
+            .extract::<String>()
+            .ok()?;
+        forwards_keywords |= kind == "VAR_KEYWORD";
+        if matches!(kind.as_str(), "POSITIONAL_OR_KEYWORD" | "KEYWORD_ONLY")
+            && parameter.getattr("default").ok()?.is(&empty)
+        {
+            names.push(parameter.getattr("name").ok()?.extract().ok()?);
+        }
+    }
+    // A forwarding wrapper such as functools.wraps around a native Karva tag
+    // can expose only (*args, **kwargs). It gives us no replacement names.
+    if forwards_keywords && names.is_empty() {
+        return None;
+    }
+    Some(names)
 }
 
 fn collect_pytest_marks(value: &Bound<'_, PyAny>, markers: &mut Vec<Py<PyAny>>) {
