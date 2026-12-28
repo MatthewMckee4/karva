@@ -534,6 +534,18 @@ pub struct TestOptions {
     )]
     pub retry: Option<u32>,
 
+    /// Python modules that provide fixtures across the suite. Local fixtures
+    /// take precedence. CLI providers replace this list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = "[]",
+        value_type = "list[string]",
+        example = r#"
+            fixture-providers = ["pytest_httpbin.plugin"]
+        "#
+    )]
+    pub fixture_providers: Option<Vec<String>>,
+
     /// Run tests that failed in the previous run before other selected tests.
     ///
     /// Defaults to `false`. Tests are still selected and partitioned normally;
@@ -710,6 +722,9 @@ pub struct TestOptions {
 impl Combine for TestOptions {
     fn combine_with(&mut self, other: Self) {
         self.benchmark_disable.combine_with(other.benchmark_disable);
+        if self.fixture_providers.is_none() {
+            self.fixture_providers = other.fixture_providers;
+        }
         if self.warning_filters.is_none() {
             self.warning_filters = other.warning_filters;
         }
@@ -764,6 +779,7 @@ impl TestOptions {
             try_import_fixtures: self.try_import_fixtures.unwrap_or_default(),
             doctest_modules: self.doctest_modules.unwrap_or_default(),
             retry: self.retry.unwrap_or_default(),
+            fixture_providers: self.fixture_providers.clone().unwrap_or_default(),
             failed_first: self.failed_first.unwrap_or_default(),
             shuffle: self.shuffle.unwrap_or_default(),
             random_seed: self.random_seed,

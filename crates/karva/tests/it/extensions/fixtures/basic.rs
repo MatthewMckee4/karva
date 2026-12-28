@@ -2122,3 +2122,151 @@ def test_before_cut(value):
         ["test__test_parameter(value=[0, 1, 2, 3, 4, 5, 6, 7, 8,...).snap"]
     );
 }
+
+#[test]
+fn explicit_fixture_provider_supports_nested_pytest_wrappers() {
+    let installed = TestContext::with_files([
+        (
+            "unrelated-1.dist-info/entry_points.txt",
+            "[pytest11]\nunrelated = unrelated\n",
+        ),
+        (
+            "unrelated.py",
+            "from pathlib import Path\nPath('unrelated-loaded').touch()",
+        ),
+        ("servers/__init__.py", ""),
+        (
+            "servers/plugin.py",
+            r#"
+import pytest
+
+@pytest.fixture(scope="session")
+def httpbin(request):
+    yield "server"
+
+@pytest.fixture
+def local():
+    return "provider"
+"#,
+        ),
+    ]);
+    let context = TestContext::with_files([
+        (
+            "karva.toml",
+            "[profile.default.test]\nfixture-providers = ['absent_provider']\n",
+        ),
+        (
+            "tests/conftest.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def httpbin(httpbin):
+    return httpbin + "/"
+
+@pytest.fixture
+def local():
+    return "local"
+"#,
+        ),
+        (
+            "tests/test_urls.py",
+            r#"
+def test_url(httpbin, local):
+    assert httpbin == "server/"
+    assert local == "local"
+"#,
+        ),
+    ]);
+
+    let mut command = context.command();
+    command
+        .env("PYTHONPATH", installed.root())
+        .args(["--fixture-provider", "servers.plugin"]);
+    assert_cmd_snapshot!(command, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] tests.test_urls::test_url(httpbin='server/', local='local')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert!(!context.root().join("unrelated-loaded").exists());
+}
+
+#[test]
+fn configured_fixture_provider_preserves_dependency_cycles() {
+    let context = TestContext::with_files([
+        (
+            "karva.toml",
+            "[profile.default.test]\nfixture-providers = ['provider']\n",
+        ),
+        (
+            "provider.py",
+            r#"
+import pytest
+
+@pytest.fixture
+def first(second):
+    return second
+
+@pytest.fixture
+def second(first):
+    return first
+"#,
+        ),
+        ("test.py", "def test_cycle(first): pass"),
+    ]);
+    assert_cmd_snapshot!(context.command(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_cycle
+
+    failures:
+
+    test::test_cycle:
+
+    error[fixture-cycle]: Fixture dependency cycle detected
+     --> provider.py:5:5
+      |
+    5 | def first(second):
+      |     ^^^^^
+    info: Fixture `second` requires `first`
+     --> provider.py:9:5
+      |
+    9 | def second(first):
+      |     ^^^^^^
+    info: first -> second -> first
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn missing_fixture_provider_reports_import_error() {
+    let context = TestContext::with_file("test.py", "def test_ok(): pass");
+    assert_cmd_snapshot!(context.command().args(["--fixture-provider", "absent_provider"]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_ok
+
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `absent_provider`: ModuleNotFoundError: No module named 'absent_provider'
+
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

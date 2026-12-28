@@ -807,6 +807,10 @@ pub struct TestSettings {
     /// Additional attempts permitted after first failure.
     pub retry: u32,
 
+    /// Suite-wide fixture modules in lookup order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fixture_providers: Vec<String>,
+
     /// Whether tests that failed in the previous run are scheduled first.
     pub failed_first: bool,
 

@@ -21,6 +21,10 @@ pub struct SubTestCommand {
     #[arg(long, default_missing_value = "true", require_equals = true, num_args = 0..=1)]
     pub benchmark_disable: Option<bool>,
 
+    /// Import fixtures from a Python module. Repeat to enable multiple providers.
+    #[arg(long = "fixture-provider", value_name = "MODULE")]
+    pub fixture_providers: Option<Vec<String>>,
+
     /// Python warning filter; repeat to add ordered rules. Later rules win.
     /// CLI rules replace configured warning-filters. Test-local tags win over CLI.
     #[arg(short = 'W', long = "warning-filter", action = clap::ArgAction::Append)]
@@ -522,6 +526,7 @@ impl SubTestCommand {
                 try_import_fixtures: self.try_import_fixtures,
                 doctest_modules: self.doctest_modules,
                 retry: self.retry,
+                fixture_providers: self.fixture_providers,
                 failed_first: None,
                 shuffle: None,
                 random_seed: None,
