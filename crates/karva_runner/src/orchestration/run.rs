@@ -135,7 +135,9 @@ fn run_tests(
         &filter,
     );
     // Coverage totals and strict tag validation depend on loading every module.
-    let pruned = if project.settings().coverage().sources.is_empty()
+    // A mutant's tests may too, and failing without one would wrongly kill it.
+    let pruned = if mutation.is_none()
+        && project.settings().coverage().sources.is_empty()
         && !project.settings().test().strict_tags
     {
         prune_excluded_modules(&mut selected)
