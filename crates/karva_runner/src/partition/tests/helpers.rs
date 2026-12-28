@@ -1,12 +1,52 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use camino::Utf8PathBuf;
+use karva_cli::PartitionSelection;
 use karva_collector::{CollectedPackage, CollectionSettings, collect_file};
+use karva_metadata::filter::FiltersetSet;
+use karva_python_semantic::TestCacheKey;
 use ruff_python_ast::PythonVersion;
 
 use super::super::collection::{TestIdentity, TestInfo};
+use super::super::{Partition, TestOrdering, partition_tests, select_tests};
+use crate::orchestration::{FailurePriority, LastFailedSelection};
+
+/// Selects and partitions tests as an unfiltered run does.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "partitioning combines independent scheduling inputs"
+)]
+pub(super) fn partition_collected_tests(
+    package: &CollectedPackage,
+    num_workers: usize,
+    previous_durations: &HashMap<TestCacheKey, Duration>,
+    last_failed_cache: &HashSet<TestCacheKey>,
+    last_failed: LastFailedSelection,
+    failed_first: FailurePriority,
+    partition_selection: Option<PartitionSelection>,
+    test_ordering: TestOrdering,
+    defer_benchmarks: bool,
+) -> (Vec<Partition>, Option<Partition>) {
+    let selected = select_tests(
+        package,
+        previous_durations,
+        last_failed_cache,
+        last_failed,
+        partition_selection,
+        &FiltersetSet::default(),
+    );
+    partition_tests(
+        selected,
+        num_workers,
+        previous_durations,
+        last_failed_cache,
+        failed_first,
+        test_ordering,
+        defer_benchmarks,
+    )
+}
 
 pub(super) fn test_info(qualified_name: &str) -> TestInfo {
     test_info_with_duration(qualified_name, None)
@@ -31,6 +71,8 @@ pub(super) fn test_info_with_duration(
             module_name: Arc::from("test_module"),
             selector: function_root.into(),
             function_root: Arc::from(function_root),
+            excluded: false,
+            predictable: true,
         }),
         qualified_name: qualified_name.to_string(),
         duration,

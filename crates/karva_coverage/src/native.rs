@@ -5,9 +5,11 @@
 //! and reporting. It is deliberately unrelated to coverage.py's `SQLite` schema
 //! and to exported `coverage.json` reports.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hasher;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -17,7 +19,7 @@ use siphasher::sip128::{Hasher128, SipHasher13};
 use tempfile::NamedTempFile;
 
 use crate::context::{compose_context, prefix_context};
-use crate::data::{BranchArc, WorkerFile};
+use crate::data::{BranchArc, FileEntry, WorkerFile};
 
 /// Current native coverage schema version.
 const FORMAT_VERSION: u32 = 4;
@@ -124,53 +126,6 @@ impl NativeCoverage {
         Ok(())
     }
 
-    /// Builds one durable artifact by unioning transient worker payloads.
-    pub fn from_worker_files(
-        project_root: &Utf8Path,
-        mode: CoverageMode,
-        files: &[impl AsRef<Utf8Path>],
-    ) -> Result<Self> {
-        let canonical_root = dunce::canonicalize(project_root)
-            .with_context(|| format!("failed to resolve coverage project root `{project_root}`"))?;
-        let canonical_root = Utf8PathBuf::from_path_buf(canonical_root).map_err(|path| {
-            anyhow::anyhow!(
-                "coverage project root contains non-Unicode characters: `{}`",
-                path.display()
-            )
-        })?;
-        let mut native_files = BTreeMap::new();
-        let mut source_roots = BTreeSet::new();
-
-        for worker_path in files {
-            let worker_path = worker_path.as_ref();
-            let bytes = fs::read(worker_path)
-                .with_context(|| format!("failed to read coverage file `{worker_path}`"))?;
-            let worker: WorkerFile = serde_json::from_slice(&bytes)
-                .with_context(|| format!("failed to parse coverage file `{worker_path}`"))?;
-            source_roots.extend(worker.source_roots);
-            for (source, file) in worker.files {
-                merge_worker_file(
-                    &canonical_root,
-                    worker_path,
-                    &source,
-                    file,
-                    mode,
-                    &mut native_files,
-                )?;
-            }
-        }
-
-        Ok(Self::new(
-            mode,
-            normalize_source_roots(
-                &canonical_root,
-                &source_roots.into_iter().collect::<Vec<_>>(),
-            )?,
-            None,
-            native_files,
-        ))
-    }
-
     /// Unions compatible observations into this artifact.
     pub fn merge(&mut self, mut other: Self) -> Result<()> {
         if self.mode != other.mode {
@@ -261,34 +216,160 @@ fn prefix_observation_contexts(contexts: &mut BTreeSet<String>, run_context: &st
     }
 }
 
-fn merge_worker_file(
-    project_root: &Utf8Path,
-    worker_path: &Utf8Path,
-    source: &str,
-    file: crate::data::FileEntry,
+/// Union of one run's worker payloads, before unexecuted sources are added.
+///
+/// Workers report only the sources they executed, so [`Self::finish`] requires
+/// the caller to supply the rest of the source tree.
+pub struct WorkerCoverage {
+    /// Canonical root that durable source paths are relative to.
+    project_root: Utf8PathBuf,
+
+    mode: CoverageMode,
+
+    /// Canonical source roots resolved by the workers.
+    source_roots: BTreeSet<String>,
+
+    deferred_annotations: bool,
+
+    files: BTreeMap<Utf8PathBuf, NativeFileCoverage>,
+}
+
+impl WorkerCoverage {
+    /// Reads and unions `files`, fingerprinting each executed source once.
+    pub fn read(
+        project_root: &Utf8Path,
+        mode: CoverageMode,
+        files: &[impl AsRef<Utf8Path>],
+    ) -> Result<Self> {
+        let canonical_root = dunce::canonicalize(project_root)
+            .with_context(|| format!("failed to resolve coverage project root `{project_root}`"))?;
+        let canonical_root = Utf8PathBuf::from_path_buf(canonical_root).map_err(|path| {
+            anyhow::anyhow!(
+                "coverage project root contains non-Unicode characters: `{}`",
+                path.display()
+            )
+        })?;
+        let mut coverage = Self {
+            project_root: canonical_root,
+            mode,
+            source_roots: BTreeSet::new(),
+            deferred_annotations: true,
+            files: BTreeMap::new(),
+        };
+        let mut sources = HashMap::new();
+
+        for worker_path in files {
+            let worker_path = worker_path.as_ref();
+            let bytes = fs::read(worker_path)
+                .with_context(|| format!("failed to read coverage file `{worker_path}`"))?;
+            let worker: WorkerFile = serde_json::from_slice(&bytes)
+                .with_context(|| format!("failed to parse coverage file `{worker_path}`"))?;
+            coverage.source_roots.extend(worker.source_roots);
+            coverage.deferred_annotations &= worker.deferred_annotations;
+            for (source, file) in worker.files {
+                let identity = match sources.entry(source) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let identity = SourceIdentity::resolve(&coverage.project_root, entry.key())
+                            .with_context(|| {
+                                format!(
+                                    "coverage worker artifact `{worker_path}` references unreadable source `{}`",
+                                    entry.key()
+                                )
+                            })?;
+                        entry.insert(identity)
+                    }
+                };
+                merge_source(identity, file, mode, &mut coverage.files).with_context(|| {
+                    format!("failed to merge coverage worker artifact `{worker_path}`")
+                })?;
+            }
+        }
+        Ok(coverage)
+    }
+
+    /// Canonical source roots whose unexecuted files [`Self::finish`] expects.
+    ///
+    /// Windows verbatim prefixes are dropped so errors show ordinary paths.
+    pub fn source_roots(&self) -> Vec<PathBuf> {
+        self.source_roots
+            .iter()
+            .map(|root| dunce::simplified(Path::new(root)).to_path_buf())
+            .collect()
+    }
+
+    /// Whether every measuring interpreter defers annotations without line events.
+    pub fn deferred_annotations(&self) -> bool {
+        self.deferred_annotations
+    }
+
+    /// Returns whether a worker reported coverage for the canonical path `source`.
+    pub fn contains(&self, source: &Path) -> bool {
+        Utf8Path::from_path(dunce::simplified(source)).is_some_and(|source| {
+            self.files
+                .contains_key(&stored_path(&self.project_root, source))
+        })
+    }
+
+    /// Adds `unexecuted` sources and builds the durable artifact for this run.
+    pub fn finish(mut self, unexecuted: BTreeMap<String, FileEntry>) -> Result<NativeCoverage> {
+        for (source, file) in unexecuted {
+            let identity = SourceIdentity::resolve(&self.project_root, &source)
+                .with_context(|| format!("failed to read unexecuted coverage source `{source}`"))?;
+            merge_source(&identity, file, self.mode, &mut self.files)?;
+        }
+
+        Ok(NativeCoverage::new(
+            self.mode,
+            normalize_source_roots(
+                &self.project_root,
+                &self.source_roots.into_iter().collect::<Vec<_>>(),
+            )?,
+            None,
+            self.files,
+        ))
+    }
+}
+
+/// Durable identity of one source, resolved once however many workers report it.
+struct SourceIdentity {
+    /// Portable project-relative path, or an absolute path outside the project.
+    stored_path: Utf8PathBuf,
+
+    fingerprint: SourceFingerprint,
+}
+
+impl SourceIdentity {
+    fn resolve(project_root: &Utf8Path, source: &str) -> Result<Self> {
+        let source_path = dunce::canonicalize(source)?;
+        let source_path = Utf8PathBuf::from_path_buf(source_path).map_err(|path| {
+            anyhow::anyhow!(
+                "coverage source contains non-Unicode characters: `{}`",
+                path.display()
+            )
+        })?;
+        let source_bytes = fs::read(&source_path)?;
+
+        Ok(Self {
+            stored_path: stored_path(project_root, &source_path),
+            fingerprint: SourceFingerprint::from_bytes(&source_bytes),
+        })
+    }
+}
+
+fn stored_path(project_root: &Utf8Path, source: &Utf8Path) -> Utf8PathBuf {
+    portable_path(source.strip_prefix(project_root).unwrap_or(source))
+}
+
+fn merge_source(
+    identity: &SourceIdentity,
+    file: FileEntry,
     mode: CoverageMode,
     files: &mut BTreeMap<Utf8PathBuf, NativeFileCoverage>,
 ) -> Result<()> {
-    let source_path = dunce::canonicalize(source).with_context(|| {
-        format!("coverage worker artifact `{worker_path}` references unreadable source `{source}`")
-    })?;
-    let source_path = Utf8PathBuf::from_path_buf(source_path).map_err(|path| {
-        anyhow::anyhow!(
-            "coverage source contains non-Unicode characters: `{}`",
-            path.display()
-        )
-    })?;
-    let stored_path = portable_path(
-        source_path
-            .strip_prefix(project_root)
-            .unwrap_or(&source_path),
-    );
-    let source_bytes = fs::read(&source_path).with_context(|| {
-        format!("coverage worker artifact `{worker_path}` references unreadable source `{source}`")
-    })?;
-    let fingerprint = SourceFingerprint::from_bytes(&source_bytes);
+    let stored_path = &identity.stored_path;
     let incoming = NativeFileCoverage {
-        source_fingerprint: fingerprint,
+        source_fingerprint: identity.fingerprint.clone(),
         executable: file.executable.into_iter().collect(),
         excluded: file.excluded.into_iter().collect(),
         executed: file.executed.into_iter().collect(),
@@ -296,12 +377,10 @@ fn merge_worker_file(
         branches: match (mode, file.branches) {
             (CoverageMode::Line, None) => None,
             (CoverageMode::Line, Some(_)) => {
-                bail!(
-                    "coverage worker artifact `{worker_path}` contains branch data for line-only collection"
-                )
+                bail!("coverage for `{stored_path}` contains branch data for line-only collection")
             }
             (CoverageMode::Branch, None) => {
-                bail!("coverage worker artifact `{worker_path}` lacks branch data for `{source}`")
+                bail!("coverage for `{stored_path}` lacks branch data")
             }
             (CoverageMode::Branch, Some(branches)) => Some(NativeBranchCoverage {
                 possible: branches.possible.into_iter().collect(),
@@ -319,10 +398,10 @@ fn merge_worker_file(
         },
     };
 
-    if let Some(current) = files.get_mut(&stored_path) {
-        merge_native_file(&stored_path, current, incoming)
+    if let Some(current) = files.get_mut(stored_path) {
+        merge_native_file(stored_path, current, incoming)
     } else {
-        files.insert(stored_path, incoming);
+        files.insert(stored_path.clone(), incoming);
         Ok(())
     }
 }
@@ -738,6 +817,7 @@ second = 2
         let second_worker = project_root.join("second-worker.json");
         let worker = |executed, context: &str| WorkerFile {
             source_roots: BTreeSet::from([source.to_string()]),
+            deferred_annotations: false,
             files: BTreeMap::from([(
                 source.to_string(),
                 crate::data::FileEntry {
@@ -760,12 +840,12 @@ second = 2
         )
         .expect("write second worker");
 
-        let mut first =
-            NativeCoverage::from_worker_files(&project_root, CoverageMode::Line, &[first_worker])
-                .expect("build first artifact");
-        let second =
-            NativeCoverage::from_worker_files(&project_root, CoverageMode::Line, &[second_worker])
-                .expect("build second artifact");
+        let mut first = WorkerCoverage::read(&project_root, CoverageMode::Line, &[first_worker])
+            .and_then(|coverage| coverage.finish(BTreeMap::new()))
+            .expect("build first artifact");
+        let second = WorkerCoverage::read(&project_root, CoverageMode::Line, &[second_worker])
+            .and_then(|coverage| coverage.finish(BTreeMap::new()))
+            .expect("build second artifact");
 
         first.merge(second).expect("append compatible artifact");
 

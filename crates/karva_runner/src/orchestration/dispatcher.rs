@@ -10,11 +10,13 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use anyhow::Result;
-use karva_diagnostic::{AggregatedResults, TestCaseAttempt, TestCaseResult};
+use camino::Utf8Path;
+use karva_diagnostic::{AggregatedResults, TestCaseAttempt, TestCaseOutcome, TestCaseResult};
 use karva_ipc::{ControllerServer, WorkerCheckpoint, WorkerEvent};
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{QualifiedTestName, TestCacheKey};
 
 use super::config::TestResultRetention;
+use super::inline_updates::InlineUpdates;
 use crate::partition::Partition;
 
 /// Linearizes worker events into controller-owned run state.
@@ -41,6 +43,9 @@ pub(super) struct EventDispatcher {
 
     /// Earlier attempts awaiting a final result from a replacement interpreter.
     timeout_history: HashMap<TestCacheKey, TimeoutHistory>,
+
+    /// Inline snapshot values written after every worker has stopped.
+    inline_updates: InlineUpdates,
 }
 
 /// Flushed timeout event, retained until process exit establishes safe retry isolation.
@@ -131,6 +136,7 @@ impl EventDispatcher {
             result_retention,
             timed_out_workers: HashMap::new(),
             timeout_history: HashMap::new(),
+            inline_updates: InlineUpdates::default(),
         }
     }
 
@@ -198,6 +204,13 @@ impl EventDispatcher {
                     matches!(self.result_retention, TestResultRetention::All),
                 );
             }
+            WorkerEvent::InlineSnapshotUpdate {
+                cache_key,
+                attempt,
+                update,
+            } => self
+                .inline_updates
+                .push(cache_key, worker_id, attempt, *update),
             WorkerEvent::RunDiagnostic(diagnostic) => {
                 self.results.add_rendered_run_diagnostic(diagnostic);
             }
@@ -317,6 +330,20 @@ impl EventDispatcher {
         });
     }
 
+    /// Commits the skipped result of a test whose module no worker loads.
+    pub(super) fn register_pruned_test(&mut self, name: &QualifiedTestName) {
+        self.results.register_rendered_test_case(
+            name.cache_key(),
+            TestCaseResult::new(
+                name,
+                TestCaseOutcome::Skipped { reason: None },
+                Duration::ZERO,
+                None,
+            ),
+            matches!(self.result_retention, TestResultRetention::All),
+        );
+    }
+
     /// Counts received failures plus crash results not yet materialized.
     pub(super) fn failure_count(&self) -> u32 {
         let failures = self
@@ -326,6 +353,13 @@ impl EventDispatcher {
             .saturating_add(self.results.stats().errors())
             .saturating_add(self.crashed_tests.len());
         u32::try_from(failures).unwrap_or(u32::MAX)
+    }
+
+    /// Writes received inline snapshots, reporting each one that could not be written.
+    pub(super) fn apply_inline_updates(&mut self, cwd: &Utf8Path) {
+        for message in std::mem::take(&mut self.inline_updates).apply(cwd) {
+            self.results.register_inline_update_failure(&message);
+        }
     }
 
     /// Materializes deferred crash results after recovery has finished.

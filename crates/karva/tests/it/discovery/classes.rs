@@ -508,3 +508,35 @@ class TestSelected:
     ----- stderr -----
     ");
 }
+
+#[test]
+fn filter_uses_qualified_methods_and_runtime_class_cases() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.mark.parametrize("value", [1, 2])
+class TestIncluded:
+    def test_value(self, value):
+        assert value > 0
+
+@pytest.mark.parametrize("value", [1, 2])
+class TestExcluded:
+    def test_value(self, value):
+        assert False
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args(["-E", "test(~TestIncluded::test_value)"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::TestIncluded::test_value(value=1)
+            PASS [TIME] test_classes::TestIncluded::test_value(value=2)
+    ────────────
+         Summary [TIME] 4 tests run: 2 passed, 2 skipped
+
+    ----- stderr -----
+    ");
+}

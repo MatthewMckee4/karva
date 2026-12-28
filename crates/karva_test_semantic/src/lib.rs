@@ -1,6 +1,8 @@
 //! Python test semantics, fixture resolution, extensions, and in-process execution.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
 
 mod assertions;
 pub(crate) mod collection;
@@ -27,6 +29,7 @@ use karva_diagnostic::{Diagnostic, Reporter};
 use karva_metadata::ProjectSettings;
 use karva_project::path::{TestPath, TestPathError};
 use karva_python_semantic::TestCacheKey;
+use karva_snapshot::inline::InlineUpdate;
 use pyo3::types::PyAnyMethods;
 use ruff_python_ast::PythonVersion;
 
@@ -37,6 +40,12 @@ use crate::discovery::{DiscoveryIssue, StandardDiscoverer};
 use crate::py_attach::attach_with_output;
 use crate::runner::PackageRunner;
 use crate::unhandled_exceptions::UnhandledExceptionCapture;
+
+/// Delivers one inline snapshot update from the given case and one-based attempt.
+///
+/// Assertions fail when delivery fails, so an update is never dropped silently.
+pub type InlineUpdateSink =
+    Arc<dyn Fn(TestCacheKey, u32, InlineUpdate) -> io::Result<()> + Send + Sync>;
 
 /// Inputs needed to discover and execute one worker's test selection.
 ///
@@ -55,6 +64,9 @@ pub struct RunRequest<'a> {
 
     /// Reporter receiving test lifecycle events and results.
     pub reporter: &'a dyn Reporter,
+
+    /// Receives inline snapshot updates instead of writing them to source files.
+    pub inline_update_sink: InlineUpdateSink,
 
     /// Test paths assigned to this worker, including paths that failed parsing.
     pub test_paths: Vec<Result<TestPath, TestPathError>>,

@@ -329,7 +329,7 @@ jobs:
             # Match maturin so Cargo reuses the wheel build dependencies.
             export "$(rustc --print deployment-target)"
           fi
-          cargo nextest run --profile ci
+          bash scripts/ci-nextest.sh
 
       - name: Run wheel smoke project
         if: matrix.os == 'ubuntu-latest'
@@ -439,7 +439,7 @@ jobs:
           PYO3_PYTHON: ${{ steps.setup-python.outputs.python-path }}
           KARVA_MAX_PARALLELISM: 2
         run: |
-          cargo nextest run --profile ci --archive-file nextest-archive.tar.zst --partition hash:${{ matrix.partition }}/5
+          bash scripts/ci-nextest.sh --archive-file nextest-archive.tar.zst --partition hash:${{ matrix.partition }}/5
 
   build-docs:
     name: "Build docs"
@@ -464,6 +464,8 @@ jobs:
         run: uvx "zensical==${ZENSICAL_VERSION}" build
 
   ci-gate:
+    permissions:
+      actions: read
     name: "CI gate"
 
     runs-on: ubuntu-latest
@@ -560,3 +562,24 @@ jobs:
           require_code_validation "cargo test" "$CARGO_TEST_RESULT"
           require_code_validation "build tests archive | windows" "$BUILD_WINDOWS_TESTS_RESULT"
           require_code_validation "cargo test | windows" "$CARGO_TEST_WINDOWS_RESULT"
+
+      - name: Report runner wait and execution time
+        if: always()
+        continue-on-error: true
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...context.repo,
+              run_id: context.runId,
+              attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT),
+            })
+            const seconds = (start, end) => String((Date.parse(end) - Date.parse(start)) / 1000)
+            const rows = jobs.filter(job => job.started_at && job.conclusion !== 'skipped')
+              .map(job => [
+                job.name,
+                seconds(job.created_at, job.started_at),
+                job.completed_at ? seconds(job.started_at, job.completed_at) : 'running',
+              ])
+            await core.summary.addHeading('Job timing (seconds)', 3)
+              .addTable([['Job', 'Queued', 'Running'], ...rows]).write()

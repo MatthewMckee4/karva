@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use karva_cli::PartitionSelection;
+use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 
 use super::collection::{TestInfo, collect_test_paths_recursive};
@@ -22,17 +23,22 @@ struct ModuleGroup {
 
     /// Sum of measured or estimated test weights in microseconds.
     total_weight: u128,
+
+    /// Whether any test may survive the filter.
+    may_run: bool,
 }
 
 impl ModuleGroup {
-    fn new(tests: Vec<TestInfo>, total_weight: u128) -> Self {
+    fn new(test: TestInfo, total_weight: u128) -> Self {
         Self {
-            tests,
+            may_run: !test.identity.excluded,
+            tests: vec![test],
             total_weight,
         }
     }
 
     fn add_test(&mut self, test: TestInfo, test_weight: u128) {
+        self.may_run |= !test.identity.excluded;
         self.tests.push(test);
         self.total_weight += test_weight;
     }
@@ -42,40 +48,23 @@ impl ModuleGroup {
     }
 }
 
-/// Partitions collected tests with module-aware greedy load balancing.
+/// Lists the collected tests chosen by the last-failed cache and explicit slice.
 ///
-/// Filtering happens before ordering so explicit slices remain stable over the
-/// selected set. Unseeded runs group tests by importable module: light modules
-/// stay intact to avoid repeated imports and fixture setup, while heavy modules
-/// split test-by-test to limit worker skew. Seeded runs instead derive both
-/// order and worker assignment from stable test identities, independent of
-/// duration history and sibling tests.
-///
-/// Measured tests weigh their duration in microseconds and unmeasured tests the
-/// mean of the selected measured tests, both at least one so every test counts.
-///
-/// With `defer_benchmarks`, the second partition contains selected benchmark
-/// modules for serial execution; their durations do not affect ordinary balancing.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "partitioning combines independent scheduling inputs"
-)]
-pub fn partition_collected_tests(
+/// Slices are assigned over the whole selected set. `filter` only annotates
+/// tests, so it never moves one between slices.
+pub fn select_tests(
     package: &karva_collector::CollectedPackage,
-    num_workers: usize,
     previous_durations: &HashMap<TestCacheKey, Duration>,
     last_failed_cache: &HashSet<TestCacheKey>,
     last_failed: LastFailedSelection,
-    failed_first: FailurePriority,
     partition_selection: Option<PartitionSelection>,
-    test_ordering: TestOrdering,
-    defer_benchmarks: bool,
-) -> (Vec<Partition>, Option<Partition>) {
+    filter: &FiltersetSet,
+) -> Vec<TestInfo> {
     let mut test_infos = Vec::new();
-    collect_test_paths_recursive(package, &mut test_infos, previous_durations);
+    collect_test_paths_recursive(package, &mut test_infos, previous_durations, filter);
 
-    let failed_function_roots = OnceCell::new();
     if last_failed.is_last_failed() && !last_failed_cache.is_empty() {
+        let failed_function_roots = OnceCell::new();
         test_infos
             .retain(|info| is_cached_failure(info, last_failed_cache, &failed_function_roots));
     }
@@ -90,7 +79,36 @@ pub fn partition_collected_tests(
             keep
         });
     }
+    test_infos
+}
 
+/// Partitions selected tests with module-aware greedy load balancing.
+///
+/// Unseeded runs group tests by importable module: light modules
+/// stay intact to avoid repeated imports and fixture setup, while heavy modules
+/// split test-by-test to limit worker skew. Seeded runs instead derive both
+/// order and worker assignment from stable test identities, independent of
+/// duration history and sibling tests.
+///
+/// Measured tests weigh their duration in microseconds and unmeasured tests the
+/// mean of the selected measured tests, both at least one so every test counts.
+/// Tests the filter excludes weigh nothing because workers only skip them.
+///
+/// When a filter excludes tests, unseeded runs use no more workers than there
+/// are tests that may run or modules that must load.
+///
+/// With `defer_benchmarks`, the second partition contains selected benchmark
+/// modules for serial execution; their durations do not affect ordinary balancing.
+pub fn partition_tests(
+    mut test_infos: Vec<TestInfo>,
+    num_workers: usize,
+    previous_durations: &HashMap<TestCacheKey, Duration>,
+    last_failed_cache: &HashSet<TestCacheKey>,
+    failed_first: FailurePriority,
+    test_ordering: TestOrdering,
+    defer_benchmarks: bool,
+) -> (Vec<Partition>, Option<Partition>) {
+    let failed_function_roots = OnceCell::new();
     let prioritize_failures = failed_first.is_failed_first()
         && !last_failed_cache.is_empty()
         && test_infos
@@ -126,7 +144,17 @@ pub fn partition_collected_tests(
     }
 
     let unmeasured_weight = estimate_unmeasured_weight(&test_infos);
-    let test_weight = |test: &TestInfo| test.duration.map_or(unmeasured_weight, duration_weight);
+    let test_weight = |test: &TestInfo| {
+        if test.identity.excluded {
+            return 0;
+        }
+        test.duration.map_or(unmeasured_weight, duration_weight)
+    };
+    let excluded_tests = test_infos
+        .iter()
+        .filter(|test| test.identity.excluded)
+        .count();
+    let runnable_tests = test_infos.len() - excluded_tests;
     let mut module_groups: Vec<ModuleGroup> = Vec::new();
     let mut module_indices: HashMap<Arc<str>, usize> = HashMap::new();
     for test_info in test_infos {
@@ -138,22 +166,32 @@ pub fn partition_collected_tests(
                 Arc::clone(&test_info.identity.module_name),
                 module_groups.len(),
             );
-            module_groups.push(ModuleGroup::new(vec![test_info], weight));
+            module_groups.push(ModuleGroup::new(test_info, weight));
         }
     }
+
+    let num_workers = if excluded_tests == 0 {
+        num_workers
+    } else {
+        num_workers.min(runnable_tests.max(module_groups.len()).max(1))
+    };
 
     let total_weight: u128 = module_groups.iter().map(ModuleGroup::weight).sum();
     let target_partition_weight = total_weight / num_workers.max(1) as u128;
     let split_threshold = target_partition_weight / 2;
     let (mut small_modules, mut large_modules): (Vec<_>, Vec<_>) = module_groups
         .into_iter()
-        .partition(|module| module.weight() < split_threshold);
+        .partition(|module| !module.may_run || module.weight() < split_threshold);
 
     small_modules.sort_by_key(|module| Reverse(module.weight()));
     let mut partitions: Vec<Partition> = (0..num_workers).map(|_| Partition::new()).collect();
 
     for module_group in small_modules {
         let min_partition_idx = find_lightest_partition(&partitions);
+        if !module_group.may_run {
+            // Loading the module is its only cost; count it so these modules spread out.
+            partitions[min_partition_idx].weight += 1;
+        }
         for test_info in module_group.tests {
             let weight = test_weight(&test_info);
             partitions[min_partition_idx].add_test(test_info, weight);
@@ -164,9 +202,13 @@ pub fn partition_collected_tests(
         module_group
             .tests
             .sort_by_key(|test| Reverse((test_weight(test), test.duration)));
+        let mut min_partition_idx = find_lightest_partition(&partitions);
         for test_info in module_group.tests.drain(..) {
             let weight = test_weight(&test_info);
-            let min_partition_idx = find_lightest_partition(&partitions);
+            // Excluded tests sort last and stay with a worker that loads the module.
+            if !test_info.identity.excluded {
+                min_partition_idx = find_lightest_partition(&partitions);
+            }
             partitions[min_partition_idx].add_test(test_info, weight);
         }
     }

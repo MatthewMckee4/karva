@@ -3,6 +3,7 @@
 mod balancing;
 mod collection;
 mod ordering;
+mod pruning;
 mod recovery;
 
 use std::cmp::Reverse;
@@ -10,13 +11,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use balancing::partition_collected_tests;
 #[cfg(test)]
 use balancing::partition_shuffled_tests;
+pub use balancing::{partition_tests, select_tests};
 use collection::{TestIdentity, TestInfo};
 use karva_python_semantic::TestCacheKey;
 #[cfg(test)]
 use ordering::order_tests_for_partitioning;
+pub use pruning::prune_excluded_modules;
 pub use recovery::{CompletedTestIndex, UnattributedCrashRecovery};
 
 /// Ordering strategy for partition inputs.

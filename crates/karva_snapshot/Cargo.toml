@@ -17,7 +17,9 @@ camino = { workspace = true }
 colored = { workspace = true }
 fs-err = { workspace = true }
 regex = { workspace = true }
+serde = { workspace = true }
 similar = { workspace = true }
+siphasher = { workspace = true }
 tempfile = { workspace = true }
 terminal_size = { workspace = true }
 

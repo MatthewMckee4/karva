@@ -759,69 +759,130 @@ def test_raise_skip_error():
     ");
 }
 
-#[rstest]
-fn test_raises_rejects_invalid_exception_before_running_body(
-    #[values("int", "42", "ValueError('bad')", "None", "(ValueError,)")] expected: &str,
-) {
+#[test]
+fn test_raises_rejects_invalid_exception_before_running_body() {
     let context = TestContext::with_file(
         "test.py",
-        format!(
-            r#"
+        r#"
 import karva
 import pytest
 
-def test_invalid_exception():
-    with pytest.raises(TypeError, match="expected_exception must be an exception class"):
-        karva.raises({expected})
 
-def test_body_does_not_run():
+invalid_exceptions = karva.tags.parametrize("expected", [
+    karva.param(int, id="non_exception_class"),
+    karva.param(42, id="integer"),
+    karva.param(ValueError("bad"), id="instance"),
+    karva.param(None, id="none"),
+    karva.param((ValueError,), id="tuple"),
+])
+
+
+@invalid_exceptions
+def test_invalid_exception(expected):
+    with pytest.raises(TypeError, match="expected_exception must be an exception class"):
+        karva.raises(expected)
+
+
+@invalid_exceptions
+def test_body_does_not_run(expected):
     entered = False
     with pytest.raises(TypeError):
-        with karva.raises({expected}):
+        with karva.raises(expected):
             entered = True
             raise ValueError("body ran")
     assert not entered
-"#,
-        ),
+        "#,
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(context.command_no_parallel(), @"
-        success: true
-        exit_code: 0
-        ----- stdout -----
-            Starting 2 tests across 1 worker
-                PASS [TIME] test::test_invalid_exception
-                PASS [TIME] test::test_body_does_not_run
-        ────────────
-             Summary [TIME] 2 tests run: 2 passed, 0 skipped
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_invalid_exception(non_exception_class)
+            PASS [TIME] test::test_invalid_exception(integer)
+            PASS [TIME] test::test_invalid_exception(instance)
+            PASS [TIME] test::test_invalid_exception(none)
+            PASS [TIME] test::test_invalid_exception(tuple)
+            PASS [TIME] test::test_body_does_not_run(non_exception_class)
+            PASS [TIME] test::test_body_does_not_run(integer)
+            PASS [TIME] test::test_body_does_not_run(instance)
+            PASS [TIME] test::test_body_does_not_run(none)
+            PASS [TIME] test::test_body_does_not_run(tuple)
+    ────────────
+         Summary [TIME] 10 tests run: 10 passed, 0 skipped
 
-        ----- stderr -----
-        ");
-    }
+    ----- stderr -----
+    ");
 }
 
 #[test]
-fn test_raises_matching_exception() {
+fn test_raises_matching_and_exception_info() {
     let context = TestContext::with_file(
         "test.py",
-        r"
+        r#"
 import karva
+
 
 def test_raises_value_error():
     with karva.raises(ValueError):
         raise ValueError('oops')
-        ",
+
+
+def test_raises_match_passes():
+    with karva.raises(ValueError, match='oops'):
+        raise ValueError('oops something happened')
+
+
+def test_raises_exc_info():
+    with karva.raises(ValueError) as exc_info:
+        raise ValueError('info test')
+    assert str(exc_info.value) == 'info test'
+    assert exc_info.type is ValueError
+    assert exc_info.tb is not None
+
+
+class CustomError(ValueError):
+    pass
+
+
+def test_raises_subclass():
+    with karva.raises(ValueError):
+        raise CustomError('subclass')
+
+
+def raise_error(error):
+    raise error
+
+
+def test_exception_details():
+    error = CustomError("prefix: code 42: suffix")
+    with karva.raises(ValueError, match=r"code \d+") as info:
+        assert info.type is None
+        assert info.value is None
+        assert info.tb is None
+        raise_error(error)
+    assert info.type is CustomError
+    assert info.value is error
+    assert info.tb is error.__traceback__
+    assert info.tb.tb_frame.f_code.co_name == "test_exception_details"
+    assert info.tb.tb_next.tb_frame.f_code.co_name == "raise_error"
+    assert info.tb.tb_next.tb_next is None
+        "#,
     );
 
-    assert_cmd_snapshot!(context.command(), @"
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 1 test across 1 worker
+        Starting 5 tests across 1 worker
             PASS [TIME] test::test_raises_value_error
+            PASS [TIME] test::test_raises_match_passes
+            PASS [TIME] test::test_raises_exc_info
+            PASS [TIME] test::test_raises_subclass
+            PASS [TIME] test::test_exception_details
     ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
+         Summary [TIME] 5 tests run: 5 passed, 0 skipped
 
     ----- stderr -----
     ");
@@ -865,32 +926,6 @@ def test_raises_no_exception():
 
     ────────────
          Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_with_match() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-import karva
-
-def test_raises_match_passes():
-    with karva.raises(ValueError, match='oops'):
-        raise ValueError('oops something happened')
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_match_passes
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
 
     ----- stderr -----
     ");
@@ -983,69 +1018,12 @@ def test_raises_wrong_type():
 }
 
 #[test]
-fn test_raises_exc_info() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-import karva
-
-def test_raises_exc_info():
-    with karva.raises(ValueError) as exc_info:
-        raise ValueError('info test')
-    assert str(exc_info.value) == 'info test'
-    assert exc_info.type is ValueError
-    assert exc_info.tb is not None
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_exc_info
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_subclass() {
-    let context = TestContext::with_file(
-        "test.py",
-        r"
-import karva
-
-class CustomError(ValueError):
-    pass
-
-def test_raises_subclass():
-    with karva.raises(ValueError):
-        raise CustomError('subclass')
-        ",
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_subclass
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_check_passes_after_match() {
+fn test_raises_checks() {
     let context = TestContext::with_file(
         "test.py",
         r#"
 import karva
+
 
 def test_raises_check_passes_after_match():
     calls = []
@@ -1059,17 +1037,51 @@ def test_raises_check_passes_after_match():
 
     assert calls == ["[Errno 13] permission denied"]
     assert exc_info.value.args == (13, "permission denied")
+
+
+def test_raises_check_exception_propagates():
+    def check(_error):
+        raise RuntimeError("check failed")
+
+    with karva.raises(RuntimeError):
+        with karva.raises(ValueError, check=check):
+            raise ValueError("value")
+
+
+def test_raises_rejects_non_callable_check():
+    with karva.raises(TypeError, match="check must be callable"):
+        karva.raises(ValueError, check=42)
+
+
+def test_raises_check_runs_only_after_type_and_match():
+    def unexpected_check(_error):
+        raise AssertionError("check should not run")
+
+    with karva.raises(TypeError):
+        with karva.raises(ValueError, check=unexpected_check):
+            raise TypeError("wrong type")
+
+    with karva.raises(karva.FailError, match="did not match pattern"):
+        with karva.raises(ValueError, match="expected", check=unexpected_check):
+            raise ValueError("wrong message")
+
+    with karva.raises(karva.FailError, match="DID NOT RAISE"):
+        with karva.raises(ValueError, check=unexpected_check):
+            pass
         "#,
     );
 
-    assert_cmd_snapshot!(context.command(), @"
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 1 test across 1 worker
+        Starting 4 tests across 1 worker
             PASS [TIME] test::test_raises_check_passes_after_match
+            PASS [TIME] test::test_raises_check_exception_propagates
+            PASS [TIME] test::test_raises_rejects_non_callable_check
+            PASS [TIME] test::test_raises_check_runs_only_after_type_and_match
     ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
 
     ----- stderr -----
     ");
@@ -1119,162 +1131,23 @@ def test_raises_check_failure():
 }
 
 #[test]
-fn test_raises_check_exception_propagates() {
+fn test_raises_failed_exit_leaves_exception_info_empty() {
     let context = TestContext::with_file(
         "test.py",
         r#"
-import karva
-
-def test_raises_check_exception_propagates():
-    def check(_error):
-        raise RuntimeError("check failed")
-
-    with karva.raises(RuntimeError):
-        with karva.raises(ValueError, check=check):
-            raise ValueError("value")
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_check_exception_propagates
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_rejects_non_callable_check() {
-    let context = TestContext::with_file(
-        "test.py",
-        r#"
-import karva
-
-def test_raises_rejects_non_callable_check():
-    with karva.raises(TypeError, match="check must be callable"):
-        karva.raises(ValueError, check=42)
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_rejects_non_callable_check
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_check_runs_only_after_type_and_match() {
-    let context = TestContext::with_file(
-        "test.py",
-        r#"
-import karva
-
-def test_raises_check_runs_only_after_type_and_match():
-    def unexpected_check(_error):
-        raise AssertionError("check should not run")
-
-    with karva.raises(TypeError):
-        with karva.raises(ValueError, check=unexpected_check):
-            raise TypeError("wrong type")
-
-    with karva.raises(karva.FailError, match="did not match pattern"):
-        with karva.raises(ValueError, match="expected", check=unexpected_check):
-            raise ValueError("wrong message")
-
-    with karva.raises(karva.FailError, match="DID NOT RAISE"):
-        with karva.raises(ValueError, check=unexpected_check):
-            pass
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_raises_check_runs_only_after_type_and_match
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[test]
-fn test_raises_preserves_exception_and_traceback() {
-    let context = TestContext::with_file(
-        "test.py",
-        r#"
-import karva
-
-class CustomError(ValueError):
-    pass
-
-def raise_error(error):
-    raise error
-
-def test_exception_details():
-    error = CustomError("prefix: code 42: suffix")
-    with karva.raises(ValueError, match=r"code \d+") as info:
-        assert info.type is None
-        assert info.value is None
-        assert info.tb is None
-        raise_error(error)
-    assert info.type is CustomError
-    assert info.value is error
-    assert info.tb is error.__traceback__
-    assert info.tb.tb_frame.f_code.co_name == "test_exception_details"
-    assert info.tb.tb_next.tb_frame.f_code.co_name == "raise_error"
-    assert info.tb.tb_next.tb_next is None
-        "#,
-    );
-
-    assert_cmd_snapshot!(context.command_no_parallel(), @"
-    success: true
-    exit_code: 0
-    ----- stdout -----
-        Starting 1 test across 1 worker
-            PASS [TIME] test::test_exception_details
-    ────────────
-         Summary [TIME] 1 test run: 1 passed, 0 skipped
-
-    ----- stderr -----
-    ");
-}
-
-#[rstest]
-fn test_raises_failed_exit_leaves_exception_info_empty(
-    #[values("no_exception", "wrong_type", "wrong_match", "invalid_regex")] scenario: &str,
-) {
-    let context = TestContext::with_file(
-        "test.py",
-        format!(
-            r#"
 import re
 import karva
 
-def test_failed_exit():
-    scenario = "{scenario}"
+@karva.tags.parametrize("scenario", ["no_exception", "wrong_type", "wrong_match", "invalid_regex"])
+def test_failed_exit(scenario):
     error = TypeError("original error")
     pattern = "[" if scenario == "invalid_regex" else "expected"
-    expected_failure = {{
+    expected_failure = {
         "no_exception": karva.FailError,
         "wrong_type": TypeError,
         "wrong_match": karva.FailError,
         "invalid_regex": re.error,
-    }}[scenario]
+    }[scenario]
     try:
         with karva.raises(ValueError, match=pattern) as info:
             if scenario == "wrong_type":
@@ -1289,97 +1162,102 @@ def test_failed_exit():
     assert info.type is None
     assert info.value is None
     assert info.tb is None
-        "#
-        ),
+        "#,
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(context.command_no_parallel(), @"
-        success: true
-        exit_code: 0
-        ----- stdout -----
-            Starting 1 test across 1 worker
-                PASS [TIME] test::test_failed_exit
-        ────────────
-             Summary [TIME] 1 test run: 1 passed, 0 skipped
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_failed_exit(scenario='no_exception')
+            PASS [TIME] test::test_failed_exit(scenario='wrong_type')
+            PASS [TIME] test::test_failed_exit(scenario='wrong_match')
+            PASS [TIME] test::test_failed_exit(scenario='invalid_regex')
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
 
-        ----- stderr -----
-        ");
-    }
+    ----- stderr -----
+    ");
 }
 
-#[rstest]
-fn test_approx_rejects_invalid_tolerances(
-    #[values("abs=-1", "abs=float('nan')", "rel=-1", "rel=float('nan')")] tolerance: &str,
-) {
+#[test]
+fn test_approx_rejects_invalid_tolerances() {
     let context = TestContext::with_file(
         "test.py",
-        format!(
-            r#"
+        r#"
 import karva
 import pytest
 
-def test_invalid_tolerance():
+@karva.tags.parametrize("tolerance", [
+    {"abs": -1},
+    {"abs": float("nan")},
+    {"rel": -1},
+    {"rel": float("nan")},
+])
+def test_invalid_tolerance(tolerance):
     with pytest.raises(ValueError) as expected:
-        2 == pytest.approx(1, {tolerance})
+        2 == pytest.approx(1, **tolerance)
     with karva.raises(ValueError) as actual:
-        2 == karva.approx(1, {tolerance})
+        2 == karva.approx(1, **tolerance)
     assert str(actual.value) == str(expected.value).rstrip(".")
-    assert repr(karva.approx(1, {tolerance})) == "1 ± ???"
-        "#
-        ),
+    assert repr(karva.approx(1, **tolerance)) == "1 ± ???"
+        "#,
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(context.command_no_parallel(), @"
-        success: true
-        exit_code: 0
-        ----- stdout -----
-            Starting 1 test across 1 worker
-                PASS [TIME] test::test_invalid_tolerance
-        ────────────
-             Summary [TIME] 1 test run: 1 passed, 0 skipped
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_invalid_tolerance(tolerance={'abs': -1})
+            PASS [TIME] test::test_invalid_tolerance(tolerance={'abs': nan})
+            PASS [TIME] test::test_invalid_tolerance(tolerance={'rel': -1})
+            PASS [TIME] test::test_invalid_tolerance(tolerance={'rel': nan})
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
 
-        ----- stderr -----
-        ");
-    }
+    ----- stderr -----
+    ");
 }
 
-#[rstest]
-fn test_approx_non_numeric_equality_fallback(
-    #[values("True", "None", "b'1'", "[[1]]", "[True]", "{'x': False}", "{1, 2}")] expected: &str,
-) {
+#[test]
+fn test_approx_non_numeric_equality_fallback() {
     let context = TestContext::with_file(
         "test.py",
-        format!(
-            r"
+        r#"
 import karva
 
-def test_exact_equality():
-    expected = {expected}
+@karva.tags.parametrize("expected", [
+    True, None, b"1", [[1]], [True], {"x": False}, karva.param({1, 2}, id="set"),
+])
+def test_exact_equality(expected):
     approximation = karva.approx(expected)
     assert approximation == expected
     assert expected == approximation
     assert not approximation != expected
     assert approximation != object()
     assert isinstance(repr(approximation), str)
-        "
-        ),
+        "#,
     );
 
-    allow_duplicates! {
-        assert_cmd_snapshot!(context.command_no_parallel(), @"
-        success: true
-        exit_code: 0
-        ----- stdout -----
-            Starting 1 test across 1 worker
-                PASS [TIME] test::test_exact_equality
-        ────────────
-             Summary [TIME] 1 test run: 1 passed, 0 skipped
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_exact_equality(expected=True)
+            PASS [TIME] test::test_exact_equality(expected=None)
+            PASS [TIME] test::test_exact_equality(expected=b'1')
+            PASS [TIME] test::test_exact_equality(expected=[[1]])
+            PASS [TIME] test::test_exact_equality(expected=[True])
+            PASS [TIME] test::test_exact_equality(expected={'x': False})
+            PASS [TIME] test::test_exact_equality(set)
+    ────────────
+         Summary [TIME] 7 tests run: 7 passed, 0 skipped
 
-        ----- stderr -----
-        ");
-    }
+    ----- stderr -----
+    ");
 }
 
 #[test]

@@ -5,6 +5,7 @@ mod content;
 mod delete;
 mod filters;
 mod inline;
+mod inline_workers;
 mod json;
 mod named;
 mod prune;

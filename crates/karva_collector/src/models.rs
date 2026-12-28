@@ -6,6 +6,7 @@ use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_text_size::{TextRange, TextSize};
 
 use crate::parametrize::has_module_tags;
+use crate::static_results::StaticResults;
 
 /// The Python object whose docstring defines a doctest case.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +77,9 @@ pub struct CollectedModule {
     /// Statically known case counts keyed by each definition's start offset.
     parametrize_case_counts: BTreeMap<TextSize, usize>,
 
+    /// Result evidence, present only after scheduling collection.
+    static_results: Option<Box<StaticResults>>,
+
     /// Docstrings containing doctest examples.
     pub doctests: Vec<CollectedDoctest>,
 
@@ -105,6 +109,7 @@ impl CollectedModule {
             test_function_defs: Vec::new(),
             test_function_selectors: None,
             parametrize_case_counts: BTreeMap::new(),
+            static_results: None,
             doctests: Vec::new(),
             fixture_function_defs: Vec::new(),
         }
@@ -162,6 +167,33 @@ impl CollectedModule {
             .and_then(|names| names.get(index))
             .cloned()
             .unwrap_or_else(|| function.name.to_string())
+    }
+
+    /// Whether every test here reports one unnamed result per scheduled case,
+    /// however the module behaves on import.
+    ///
+    /// False for doctests, module tags, and any source that could skip the module,
+    /// rebind a test, name a parameter case, or expand one at runtime.
+    pub fn has_predictable_results(&self) -> bool {
+        !self.has_module_tags
+            && self.doctests.is_empty()
+            && self
+                .static_results
+                .as_ref()
+                .is_some_and(|results| !results.is_unpredictable())
+    }
+
+    /// Whether `function` always reports under its bare `module::function` name.
+    pub fn has_exact_test_name(&self, function: &StmtFunctionDef) -> bool {
+        !self.has_module_tags
+            && self
+                .static_results
+                .as_ref()
+                .is_some_and(|results| results.is_single(function))
+    }
+
+    pub(super) fn set_static_results(&mut self, results: StaticResults) {
+        self.static_results = Some(Box::new(results));
     }
 
     pub(super) fn add_test_function_def(
@@ -386,6 +418,12 @@ impl CollectedModule {
         if self.path == module.path {
             self.has_module_tags |= module.has_module_tags;
             self.uses_benchmark |= module.uses_benchmark;
+            self.static_results = self.static_results.take().zip(module.static_results).map(
+                |(mut results, other)| {
+                    results.merge(*other);
+                    results
+                },
+            );
             let selectors = module.test_function_selectors;
             for (source_index, function) in module.test_function_defs.into_iter().enumerate() {
                 let selector = selectors.as_ref().and_then(|names| names.get(source_index));

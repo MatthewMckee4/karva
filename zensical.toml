@@ -29,6 +29,7 @@ nav = [
             { "Watch Mode" = "usage/running-tests/watch.md"},
             { "Cache" = "usage/running-tests/cache.md"},
             { "Test Reports" = "usage/running-tests/reports.md"},
+            { "Pytest Compatibility" = "usage/running-tests/pytest-compatibility.md"},
         ]},
         { "Failure Handling" = [
             { "Failing Fast" = "usage/failure-handling/fail-fast.md"},
@@ -61,6 +62,7 @@ nav = [
             { "Language server" = "usage/ide/language-server.md"},
         ]},
         { "Project Non-Goals" = "usage/non-goals.md"},
+        { "Migrate from pytest" = "usage/migration.md"},
     ]},
     { "Configuration" = [
         { "Configuration" = "configuration/configuration.md"},

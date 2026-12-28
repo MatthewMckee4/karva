@@ -81,7 +81,7 @@ fn write_snapshot_file(path: &Utf8Path, snapshot: &SnapshotFile) -> io::Result<(
 }
 
 /// Replaces a file only after its complete contents have been written beside it.
-pub(super) fn write_file_atomically(path: &Utf8Path, content: &[u8]) -> io::Result<()> {
+pub fn write_file_atomically(path: &Utf8Path, content: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_str().is_empty())

@@ -3583,8 +3583,10 @@ fn test_no_subcommand_prints_help() {
     Usage: karva <COMMAND>
 
     Commands:
+      check        Check a test suite for compatibility issues
       test         Run tests
       mutate       Test the strength of a Python suite with source mutations
+      migrate      Preview or apply safe migrations from pytest APIs to Karva APIs
       snapshot     Manage snapshots created by `karva.assert_snapshot()`
       coverage     Read and report native Karva coverage data
       cache        Manage the karva cache

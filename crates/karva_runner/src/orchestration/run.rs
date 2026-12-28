@@ -3,16 +3,18 @@
 use std::collections::HashSet;
 use std::io::Write;
 use std::num::NonZeroU32;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use colored::Colorize;
 use crossbeam_channel::Receiver;
 use karva_cache::{CACHE_DIR, RunArtifacts, RunHash, write_durations};
 use karva_cli::SubTestCommand;
+use karva_diagnostic::{IndividualTestResultKind, Reporter as _, TestCaseReporter};
 use karva_ipc::{ControllerServer, MutationSource};
 use karva_logging::Printer;
 use karva_metadata::MaxFail;
+use karva_metadata::filter::FiltersetSet;
 use karva_project::Project;
 
 use super::config::{ParallelTestConfig, RunOutput};
@@ -22,7 +24,9 @@ use super::spawn::{spawn_worker, spawn_workers};
 use super::supervision::WaitOutcome;
 use super::worker::Worker;
 use crate::binary::find_karva_worker_binary;
-use crate::partition::{Partition, partition_collected_tests, scheduled_test_count};
+use crate::partition::{
+    Partition, partition_tests, prune_excluded_modules, scheduled_test_count, select_tests,
+};
 use crate::shutdown::shutdown_receiver;
 use crate::worker_args::{WorkerSpawn, worker_configuration};
 
@@ -86,6 +90,8 @@ fn run_tests(
         .run_timeout
         .map(|timeout| Instant::now() + timeout);
 
+    let filter =
+        FiltersetSet::new(&args.filter_expressions).context("invalid `--filter` expression")?;
     let collected = collect_tests(project, config.num_workers)?;
 
     let total_tests = scheduled_test_count(&collected);
@@ -120,14 +126,28 @@ fn run_tests(
             || (config.failed_first.is_failed_first() && !config.no_cache),
     );
 
-    let (partitions, mut benchmark_partition) = partition_collected_tests(
+    let mut selected = select_tests(
         &collected,
-        num_workers,
         &previous_durations,
         &last_failed_set,
         config.last_failed,
-        config.failed_first,
         config.partition,
+        &filter,
+    );
+    // Coverage totals and strict tag validation depend on loading every module.
+    let pruned = if project.settings().coverage().sources.is_empty()
+        && !project.settings().test().strict_tags
+    {
+        prune_excluded_modules(&mut selected)
+    } else {
+        Vec::new()
+    };
+    let (partitions, mut benchmark_partition) = partition_tests(
+        selected,
+        num_workers,
+        &previous_durations,
+        &last_failed_set,
+        config.failed_first,
         config.test_ordering,
         !project.settings().test().benchmark_disable && num_workers > 1,
     );
@@ -148,6 +168,11 @@ fn run_tests(
             .flat_map(Partition::function_roots)
             .collect::<HashSet<_>>()
             .len()
+            + pruned
+                .iter()
+                .map(|test| test.function_name().to_string())
+                .collect::<HashSet<_>>()
+                .len()
     } else {
         collected.test_count()
     };
@@ -157,7 +182,7 @@ fn run_tests(
         .count()
         .max(usize::from(benchmark_partition.is_some()));
 
-    if scheduled_cases > 0 {
+    if scheduled_cases + pruned.len() > 0 {
         let mut stdout = printer.stream_for_test_result().lock();
         let label = format!("{:>12}", "Starting").green().bold();
         let test_label = if scheduled_tests == 1 {
@@ -214,6 +239,15 @@ fn run_tests(
         worker_binary: &worker_binary,
         coverage_enabled: !project.settings().coverage().sources.is_empty(),
     };
+    let reporter = TestCaseReporter::new(printer);
+    for test in &pruned {
+        reporter.report_test_case_result(
+            test,
+            IndividualTestResultKind::Skipped { reason: None },
+            Duration::ZERO,
+        );
+    }
+
     let forward_stdout = printer.stream_for_test_result().is_enabled();
     let mut next_worker_id = partitions.len();
     let mut worker_crashed = false;
@@ -222,9 +256,13 @@ fn run_tests(
         partitions,
         &mut controller,
         forward_stdout,
-        scheduled_cases,
+        scheduled_cases + pruned.len(),
         config.result_retention,
     )?;
+
+    for test in &pruned {
+        worker_manager.register_pruned_test(test);
+    }
 
     let outcome = loop {
         match worker_manager.wait_for_completion(
@@ -303,6 +341,7 @@ fn run_tests(
     let timed_out = matches!(outcome, WaitOutcome::TimedOut);
 
     worker_manager.finish_events(&mut controller)?;
+    worker_manager.apply_inline_updates(project.cwd());
     let mut incomplete_tests: Vec<_> = interrupted_tests
         .iter()
         .map(|test| test.name.clone())

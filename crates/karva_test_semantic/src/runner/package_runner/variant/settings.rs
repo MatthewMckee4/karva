@@ -194,8 +194,12 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             snapshot_test_name.push_str(&parameters);
             snapshot_test_name.push(')');
         }
-        let snapshot_context =
-            SnapshotContext::new(self.input.module_path.to_string(), snapshot_test_name);
+        let snapshot_context = SnapshotContext::new(
+            self.input.module_path.to_string(),
+            snapshot_test_name,
+            qualified_test_name.cache_key(),
+            self.package_runner.context.inline_update_sink(),
+        );
 
         VariantSettings {
             identity: VariantIdentitySettings {

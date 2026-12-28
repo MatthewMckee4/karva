@@ -12,7 +12,11 @@ pub struct WorkerFile {
     #[serde(default)]
     pub source_roots: BTreeSet<String>,
 
-    /// Per-source coverage collected by the worker.
+    /// Whether the worker's interpreter defers annotations without line events.
+    #[serde(default)]
+    pub deferred_annotations: bool,
+
+    /// Coverage of the sources this worker executed.
     pub files: BTreeMap<String, FileEntry>,
 }
 

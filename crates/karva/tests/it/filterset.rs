@@ -1,3 +1,4 @@
+use insta::assert_snapshot;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
 
@@ -64,7 +65,7 @@ fn filterset_test_no_matches() {
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 2 tests across 1 worker
+        Starting 2 tests across 0 workers
     ────────────
          Summary [TIME] 2 tests run: 0 passed, 2 skipped
 
@@ -1105,6 +1106,296 @@ def test_cases(value, missing_fixture):
 
     ────────────
          Summary [TIME] 2 tests run: 0 passed, 1 error, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+const BROKEN_MODULE: &str = r"
+import pytest
+import missing_dependency
+
+def test_plain():
+    pass
+
+@pytest.mark.parametrize('value', [1, 2, 3])
+def test_cases(value):
+    pass
+";
+
+#[test]
+fn filter_does_not_load_files_that_cannot_match() {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_alpha(): pass\n"),
+        ("test_broken.py", BROKEN_MODULE),
+    ]);
+
+    assert_cmd_snapshot!(
+        context
+            .command_no_parallel()
+            .args(["--status-level=all", "-E", "test(=test_a::test_alpha)"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            SKIP [TIME] test_broken::test_cases
+            SKIP [TIME] test_broken::test_cases
+            SKIP [TIME] test_broken::test_cases
+            SKIP [TIME] test_broken::test_plain
+            PASS [TIME] test_a::test_alpha
+    ────────────
+         Summary [TIME] 5 tests run: 1 passed, 4 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert_cmd_snapshot!(
+        context
+            .command()
+            .args(["-E", "test(=test_a::missing)", "-E", "tag(slow) & test(=test_a::other)"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 0 workers
+    ────────────
+         Summary [TIME] 5 tests run: 0 passed, 5 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[rstest]
+fn filter_loads_files_that_might_match(
+    #[values(
+        "test(~alpha)",
+        "test(=test_a::test_alpha) | tag(slow)",
+        "not tag(slow) & test(~test_alpha)",
+        "not test(=test_broken::test_plain)"
+    )]
+    filter: &str,
+) {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_alpha(): pass\n"),
+        ("test_broken.py", BROKEN_MODULE),
+    ]);
+
+    assert_cmd_snapshot!(context.command_no_parallel().args(["-E", filter]), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_a::test_alpha
+
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_broken`: No module named 'missing_dependency'
+
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn filter_loads_every_file_for_coverage_and_strict_tags() {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_alpha(): pass\n"),
+        ("test_b.py", "print('loaded')\ndef test_beta(): pass\n"),
+    ]);
+    let filter = ["-E", "test(=test_a::test_alpha)"];
+
+    assert_cmd_snapshot!(
+        context.command_no_parallel().args(filter).arg("--cov"),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_a::test_alpha
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    Name        Stmts   Miss   Cover
+    [LONG-LINE]
+    test_a.py       1      0    100%
+    test_b.py       2      0    100%
+    [LONG-LINE]
+    TOTAL           3      0    100%
+
+    ----- stderr -----
+    "
+    );
+
+    context.write_file(
+        "test_b.py",
+        "import karva\n@karva.tags.unregistered\ndef test_beta(): pass\n",
+    );
+    context.write_file("karva.toml", "[profile.default.test]\nstrict-tags = true\n");
+    assert_cmd_snapshot!(context.command_no_parallel().args(filter), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_a::test_alpha
+
+    diagnostics:
+
+    error[unknown-tag]: Tag `unregistered` is not registered
+     --> test_b.py:2:13
+      |
+    2 | @karva.tags.unregistered
+      |             ^^^^^^^^^^^^ unregistered tag
+    info: Register `unregistered` in the project-wide `[tags]` table.
+
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn filter_reports_skips_from_files_it_does_not_load() {
+    let context = TestContext::with_file("test_broken.py", BROKEN_MODULE);
+
+    assert_cmd_snapshot!(
+        context.command_no_parallel().args([
+            "-E",
+            "test(=test_a::test_alpha)",
+            "--result-output=results.json",
+        ]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 0 workers
+    ────────────
+         Summary [TIME] 4 tests run: 0 passed, 4 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert_snapshot!(context.read_file("results.json"), @r#"
+    {
+      "schema_version": 2,
+      "status": "passed",
+      "elapsed_seconds": "[TIME]",
+      "stats": {
+        "total": 4,
+        "passed": 0,
+        "failed": 0,
+        "errors": 0,
+        "skipped": 4,
+        "expected_failure": 0,
+        "flaky": 0,
+        "slow": 0
+      },
+      "tests": [
+        {
+          "module": "test_broken",
+          "name": "test_cases",
+          "full_name": "test_broken::test_cases",
+          "status": "skipped",
+          "duration_seconds": "[TIME]"
+        },
+        {
+          "module": "test_broken",
+          "name": "test_cases",
+          "full_name": "test_broken::test_cases",
+          "status": "skipped",
+          "duration_seconds": "[TIME]"
+        },
+        {
+          "module": "test_broken",
+          "name": "test_cases",
+          "full_name": "test_broken::test_cases",
+          "status": "skipped",
+          "duration_seconds": "[TIME]"
+        },
+        {
+          "module": "test_broken",
+          "name": "test_plain",
+          "full_name": "test_broken::test_plain",
+          "status": "skipped",
+          "duration_seconds": "[TIME]"
+        }
+      ]
+    }
+    "#);
+}
+
+#[test]
+fn filter_counts_a_module_that_skips_itself_once() {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_alpha(): pass\n"),
+        (
+            "test_b.py",
+            "import karva\nkarva.skip('unsupported')\ndef test_beta(): pass\ndef test_gamma(): pass\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context
+            .command_no_parallel()
+            .args(["--status-level=all", "-E", "test(=test_a::test_alpha)"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            SKIP [TIME] test_b::<module>: unsupported
+            PASS [TIME] test_a::test_alpha
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
+
+    ----- stderr -----
+    "
+    );
+}
+
+#[test]
+fn filter_does_not_move_tests_between_slices() {
+    let context = TestContext::with_files([
+        ("test_a.py", "def test_1(): pass\ndef test_2(): pass\n"),
+        ("test_b.py", "def test_3(): pass\ndef test_4(): pass\n"),
+    ]);
+    let run = |slice: &str| {
+        let mut command = context.command_no_parallel();
+        command.args([
+            "--status-level=all",
+            "-E",
+            "test(~test_4)",
+            "--partition",
+            slice,
+        ]);
+        command
+    };
+
+    assert_cmd_snapshot!(run("slice:1/2"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 0 workers
+            SKIP [TIME] test_a::test_1
+            SKIP [TIME] test_b::test_3
+    ────────────
+         Summary [TIME] 2 tests run: 0 passed, 2 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(run("slice:2/2"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            SKIP [TIME] test_a::test_2
+            PASS [TIME] test_b::test_4
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
 
     ----- stderr -----
     ");
