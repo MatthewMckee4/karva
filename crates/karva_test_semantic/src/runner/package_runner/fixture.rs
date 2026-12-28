@@ -12,7 +12,7 @@ use pyo3::exceptions::PyLookupError;
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
 
-use crate::diagnostic::fixture_resolution_diagnostic;
+use crate::diagnostic::{fixture_resolution_diagnostic, request_finalizer_diagnostic};
 use crate::discovery::models::definition::FunctionDefinition;
 use crate::extensions::fixtures::{
     Finalizer, FixtureDependency, FixtureId, FixtureIdentity, FixturePlan, FixtureScope,
@@ -83,8 +83,15 @@ impl PackageRunner<'_, '_> {
     }
 
     /// Runs function-scoped finalizers and clears their cached fixture values.
-    pub(super) fn clean_up_test_attempt(&self, py: Python<'_>) -> Vec<Diagnostic> {
+    pub(super) fn clean_up_test_attempt(
+        &self,
+        py: Python<'_>,
+        function_finalizers: Option<&crate::runner::package_runner::request::FinalizerCallbacks>,
+    ) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
+        if let Some(finalizers) = function_finalizers {
+            diagnostics.extend(run_request_finalizers(py, finalizers));
+        }
         diagnostics.extend(self.clean_up_scope(py, ScopeKey::Function));
         diagnostics
     }
@@ -139,6 +146,7 @@ impl PackageRunner<'_, '_> {
                         function_arguments: FixtureArguments::default(),
                         setup_result: Err(request_setup_error(&error)),
                         skipped_setup: None,
+                        function_finalizers: None,
                     };
                 }
             }
@@ -242,8 +250,14 @@ impl PackageRunner<'_, '_> {
 
         let test_request = if takes_request && let Some(request) = &request {
             request
-                .request(py, None, FixtureScope::Function, None)
-                .map(|value| {
+                .request(
+                    py,
+                    None,
+                    FixtureScope::Function,
+                    None,
+                    Some(Rc::clone(&request.function_finalizers)),
+                )
+                .map(|(value, _)| {
                     function_arguments.insert("request".to_owned(), value);
                 })
         } else {
@@ -262,6 +276,7 @@ impl PackageRunner<'_, '_> {
             function_arguments,
             setup_result,
             skipped_setup,
+            function_finalizers: request.map(|request| Rc::clone(&request.function_finalizers)),
         }
     }
 }
@@ -582,11 +597,12 @@ impl FixtureRuntime {
             arguments.push((name, value));
         }
 
+        let mut request_callbacks = None;
         let result = (|| {
             if fixture.takes_request()
                 && let Some(request) = request
             {
-                let value = request.request(
+                let (value, callbacks) = request.request(
                     py,
                     Some(fixture.identity().clone()),
                     request.fixture_scope(fixture),
@@ -594,21 +610,25 @@ impl FixtureRuntime {
                         .indirect
                         .get(fixture.function_name())
                         .map(|param| param.value.as_ref()),
+                    None,
                 )?;
                 arguments.push(("request", value));
+                request_callbacks = Some(callbacks);
             }
-            let result = fixture.call(py, &arguments)?;
+            let result = fixture.call(py, &arguments);
+            let result = result?;
             get_value_and_generator(py, fixture, result)
         })();
         let (value, generator) = match result {
             Ok((value, generator)) => (Ok(value), generator),
             Err(error) => (Err(error), None),
         };
-        if generator.is_some() {
+        if generator.is_some() || request_callbacks.is_some() {
             *finalizer = Some(Finalizer {
                 generator,
                 is_async: fixture.statement().is_async,
                 definition: Rc::clone(fixture.definition()),
+                callbacks: request_callbacks,
             });
         }
         value.map_err(|error| {
@@ -643,6 +663,20 @@ impl FixtureRuntime {
             })
             .collect()
     }
+}
+
+/// Runs test-level request callbacks in reverse registration order.
+fn run_request_finalizers(
+    py: Python<'_>,
+    callbacks: &crate::runner::package_runner::request::FinalizerCallbacks,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    while let Some(callback) = { callbacks.borrow_mut().pop() } {
+        if let Err(error) = callback.bind(py).call0() {
+            diagnostics.push(request_finalizer_diagnostic(py, &error));
+        }
+    }
+    diagnostics
 }
 
 /// Case values and lifetime context shared by one fixture setup traversal.
@@ -739,6 +773,8 @@ pub(super) struct PreparedFixtures {
     /// Whether fixture setup completed or blocked the test call.
     pub(super) setup_result: Result<(), TestError>,
     pub(super) skipped_setup: Option<TestExecutionOutcome>,
+    pub(super) function_finalizers:
+        Option<crate::runner::package_runner::request::FinalizerCallbacks>,
 }
 
 /// Raw fixture call error paired with its relationship to the blocked test.

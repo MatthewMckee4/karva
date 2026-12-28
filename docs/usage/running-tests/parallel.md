@@ -67,7 +67,23 @@ def database_url():
 
 ## Output capture
 
-By default, stdout/stderr from a test is captured and emitted only when the test fails or when `--show-output` / `-s` is set. This keeps parallel output legible — without capture, output from concurrent tests would interleave on the terminal.
+Karva captures Python's `sys.stdout` and `sys.stderr` by default. It shows the output when a test fails or when you pass `--show-output` / `-s`.
+
+Subprocesses inherit the worker's file descriptors by default, so their output can appear even when a test passes. Pass both streams explicitly to include them in the test's captured output.
+
+```python
+import subprocess
+import sys
+
+
+def test_version():
+    subprocess.run(
+        [sys.executable, "--version"],
+        stdout=sys.stdout,
+        stderr=sys.stderr,
+        check=True,
+    )
+```
 
 While output is captured, stdin reads fail immediately with a diagnostic instead of waiting for terminal input. Pass input explicitly to code under test, or use `--no-capture` for an intentional interactive debugging session. Child processes receive an immediate end-of-file on stdin unless the test passes a pipe, file, or `DEVNULL` explicitly.
 

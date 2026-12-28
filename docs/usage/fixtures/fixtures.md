@@ -135,6 +135,7 @@ fixture or indirect parametrization.
 | `scope` | `"function"`, `"module"`, `"package"`, or `"session"`. |
 | `param` | The value supplied by fixture or indirect parametrization. The attribute exists only when a value was supplied. |
 | `node` | A read-only node with `name`, `nodeid`, and `get_closest_marker()`. |
+| `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
 `request.node` provides the current test item to function-scoped fixtures. Its
 `name` and `nodeid` include the parametrization ID when one is present. Module-
@@ -161,9 +162,21 @@ def check_node(request):
 ```
 
 Only these read-only node operations are supported. Dynamic fixture lookup,
-finalizer registration through `request`, marker or node mutation,
-configuration access, and other pytest request internals remain unsupported.
-Use explicit fixture dependencies and generator fixtures.
+marker or node mutation, configuration access, and other pytest request
+internals remain unsupported. `request.addfinalizer()` is supported for
+cleanup callbacks. Use explicit fixture dependencies and generator fixtures
+when those features are sufficient.
+
+```py title="test.py"
+import karva
+
+
+@karva.fixture
+def temporary_file(request: karva.FixtureRequest, tmp_path):
+    path = tmp_path / "result.txt"
+    request.addfinalizer(lambda: path.unlink(missing_ok=True))
+    return path
+```
 
 ### Parametrized fixtures
 

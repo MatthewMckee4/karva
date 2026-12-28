@@ -66,9 +66,10 @@ class _Node:
 class FixtureRequest:
     """The supported context for a running test or parametrized fixture.
 
-    Karva exposes fixture identity, the active parameter, and a read-only node
-    identity with closest-marker lookup. Dynamic fixture lookup, node mutation,
-    configuration access, and finalizer registration remain separate features.
+    Karva exposes fixture identity, the active parameter, a read-only node
+    identity with closest-marker lookup, and fixture cleanup registration.
+    Dynamic fixture lookup, node mutation, and configuration access remain
+    unsupported compatibility features.
     """
 
     param: Any
@@ -99,3 +100,9 @@ class FixtureRequest:
             self._state.nodeid,
             self._state.node_markers,
         )
+
+    def addfinalizer(self, finalizer: Any) -> None:
+        """Register a zero-argument callback for the owning scope."""
+        if not callable(finalizer):
+            raise TypeError("finalizer must be callable")
+        self._state.add_finalizer(finalizer)

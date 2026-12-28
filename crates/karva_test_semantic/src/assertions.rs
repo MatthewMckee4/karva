@@ -1419,8 +1419,11 @@ fn render_explanation(
         }
         values.push((label, rendered, record.value, record.literal));
     }
-    if metadata.comparison == ComparisonKind::Equality && values.len() == 2 {
-        let diff = focused_diff(&values[0].2, &values[1].2);
+    // Equality chains stop at the first mismatch, so the last evaluated pair failed.
+    if metadata.comparison == ComparisonKind::Equality
+        && let [.., left, right] = values.as_slice()
+    {
+        let diff = focused_diff(&left.2, &right.2);
         if !diff.is_empty() {
             return diff.join("\n");
         }

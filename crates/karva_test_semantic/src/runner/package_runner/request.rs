@@ -22,7 +22,12 @@ pub(super) struct RequestContext {
     module_nodeid: String,
     package_nodeid: String,
     module_markers: Vec<Py<PyAny>>,
+    /// Finalizers registered through the function-level request object.
+    pub(super) function_finalizers: FinalizerCallbacks,
 }
+
+/// Callbacks registered through the function-level `request` object.
+pub(super) type FinalizerCallbacks = Rc<RefCell<Vec<Py<PyAny>>>>;
 
 impl RequestContext {
     pub(super) fn new(
@@ -106,6 +111,7 @@ impl RequestContext {
             module_nodeid,
             package_nodeid,
             module_markers: input.test.module_markers(py),
+            function_finalizers: Rc::new(RefCell::new(Vec::new())),
         }))
     }
 
@@ -115,7 +121,9 @@ impl RequestContext {
         owner: Option<FixtureIdentity>,
         scope: FixtureScope,
         param: Option<&Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+        callbacks: Option<FinalizerCallbacks>,
+    ) -> PyResult<(Py<PyAny>, FinalizerCallbacks)> {
+        let finalizers = callbacks.unwrap_or_else(|| Rc::new(RefCell::new(Vec::new())));
         let (node_name, nodeid, node_markers) = self.node_for_scope(py, scope);
         let state = Py::new(
             py,
@@ -123,6 +131,7 @@ impl RequestContext {
                 context: Rc::clone(self),
                 owner,
                 scope,
+                finalizers: Rc::clone(&finalizers),
                 node_name,
                 nodeid,
                 node_markers,
@@ -134,7 +143,7 @@ impl RequestContext {
         if let Some(param) = param {
             request.setattr("param", param)?;
         }
-        Ok(request.unbind())
+        Ok((request.unbind(), finalizers))
     }
 
     fn node_for_scope(
@@ -197,6 +206,7 @@ pub struct FixtureRequestState {
     context: Rc<RequestContext>,
     owner: Option<FixtureIdentity>,
     scope: FixtureScope,
+    finalizers: FinalizerCallbacks,
     node_name: String,
     nodeid: String,
     node_markers: Vec<Py<PyAny>>,
@@ -237,6 +247,10 @@ impl FixtureRequestState {
             .iter()
             .map(|marker| marker.clone_ref(py))
             .collect()
+    }
+
+    fn add_finalizer(&self, finalizer: Py<PyAny>) {
+        self.finalizers.borrow_mut().push(finalizer);
     }
 }
 
