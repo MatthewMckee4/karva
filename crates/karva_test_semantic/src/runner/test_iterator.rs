@@ -149,6 +149,11 @@ impl CompiledTestPlan {
     pub(super) fn shared_schedule(&self) -> Option<&SharedSchedule> {
         self.schedule.as_deref()
     }
+
+    /// Returns whether every variant is excluded by the test's skip policy.
+    pub(super) fn is_skipped(&self) -> bool {
+        self.runtime_tags.should_skip().0
+    }
 }
 
 impl PendingTestPlan {

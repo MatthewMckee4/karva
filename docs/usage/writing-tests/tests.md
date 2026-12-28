@@ -39,8 +39,8 @@ Karva discovers inherited methods from the same file and direct project-local
 imports such as `from base import Base`. Function-scoped fixtures defined on
 a test class receive the same instance as the test method. Broader fixtures
 share a separate instance of the concrete class. Use `scope="class"` to
-share a fixture across methods. Custom constructors, `setup_class` and
-`teardown_class` produce diagnostics.
+share a fixture across methods. `setup_class` runs before class fixtures and
+`teardown_class` runs after their cleanup. Custom constructors are unsupported.
 
 ### Method setup and teardown
 

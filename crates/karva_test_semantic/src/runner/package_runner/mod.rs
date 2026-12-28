@@ -1,6 +1,7 @@
 //! Package-tree orchestration and run-wide execution state.
 
 use camino::Utf8PathBuf;
+use karva_diagnostic::{Diagnostic, Severity};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -60,6 +61,7 @@ struct ScopeLifetimeState {
     started_packages: HashSet<Utf8PathBuf>,
     module_start_order: Vec<Utf8PathBuf>,
     class_start_order: Vec<Utf8PathBuf>,
+    class_objects: HashMap<Utf8PathBuf, Py<PyAny>>,
     package_start_order: Vec<Utf8PathBuf>,
 }
 
@@ -74,6 +76,7 @@ impl ScopeLifetimeState {
             started_packages: HashSet::new(),
             module_start_order: Vec::new(),
             class_start_order: Vec::new(),
+            class_objects: HashMap::new(),
             package_start_order: Vec::new(),
         };
         for context in contexts {
@@ -561,7 +564,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         {
             *remaining = remaining.saturating_sub(1);
             if *remaining == 0 && scopes.started_classes.remove(class) {
-                self.report_scope_cleanup(py, ScopeKey::Class(class));
+                self.finish_class(py, class, scopes);
                 scopes.class_start_order.retain(|path| path != class);
             }
         }
@@ -591,8 +594,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     }
 
     fn cleanup_all_started_scopes(&mut self, py: Python<'_>, scopes: &mut ScopeLifetimeState) {
-        for class in scopes.class_start_order.drain(..).rev() {
-            self.report_scope_cleanup(py, ScopeKey::Class(&class));
+        let classes = std::mem::take(&mut scopes.class_start_order);
+        for class in classes.into_iter().rev() {
+            self.finish_class(py, &class, scopes);
         }
         scopes.started_classes.clear();
         for module in scopes.module_start_order.drain(..).rev() {
@@ -637,6 +641,51 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         }
     }
 
+    fn start_class(
+        py: Python<'_>,
+        context: &TestContext<'_>,
+        scopes: &mut ScopeLifetimeState,
+        failed_classes: &mut HashMap<Utf8PathBuf, TestError>,
+    ) -> Option<TestError> {
+        let class = context.class_owner.as_ref()?;
+        if !scopes.started_classes.insert(class.clone()) {
+            return failed_classes.get(class).cloned();
+        }
+        scopes.class_start_order.push(class.clone());
+        let class_object = context.test.class_object(py)?;
+        match DiscoveredTestFunction::run_class_hook(py, class_object.bind(py), "setup_class") {
+            Ok(_) => {
+                scopes
+                    .class_objects
+                    .insert(class.clone(), class_object.clone_ref(py));
+                None
+            }
+            Err(error) => {
+                let test_error = class_hook_error(class, "setup_class", &error);
+                failed_classes.insert(class.clone(), test_error.clone());
+                Some(test_error)
+            }
+        }
+    }
+
+    fn finish_class(
+        &mut self,
+        py: Python<'_>,
+        class: &Utf8PathBuf,
+        scopes: &mut ScopeLifetimeState,
+    ) {
+        self.report_scope_cleanup(py, ScopeKey::Class(class));
+        let Some(class_object) = scopes.class_objects.remove(class) else {
+            return;
+        };
+        if let Err(error) =
+            DiscoveredTestFunction::run_class_hook(py, class_object.bind(py), "teardown_class")
+        {
+            self.state
+                .add_run_diagnostic(class_hook_diagnostic(class, "teardown_class", &error));
+        }
+    }
+
     /// Executes the selected tests in scheduler order, preserving each fixture scope.
     fn execute_ordered(
         &mut self,
@@ -660,6 +709,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut scopes = ScopeLifetimeState::new(&contexts);
         let mut failed_modules = HashMap::<Utf8PathBuf, TestError>::new();
         let mut failed_packages = HashMap::<Utf8PathBuf, TestError>::new();
+        let mut failed_classes = HashMap::<Utf8PathBuf, TestError>::new();
         let mut variant_iterators = VariantIterators::new();
         let mut passed = true;
 
@@ -726,20 +776,42 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         self.register_error_test(context.test, error);
                         false
                     } else {
-                        if let Some(class) = &context.class_owner {
-                            if scopes.started_classes.insert(class.clone()) {
-                                scopes.class_start_order.push(class.clone());
-                            }
+                        let key = (
+                            context.module.path().clone(),
+                            context.test.name().to_string(),
+                        );
+                        if test_plans
+                            .get(&key)
+                            .is_some_and(CompiledTestPlan::is_skipped)
+                        {
+                            self.execute_one_test(py, context, test_plans, &mut variant_iterators)
+                        } else if let Some(error) =
+                            Self::start_class(py, context, &mut scopes, &mut failed_classes)
+                        {
+                            self.register_error_test(context.test, error);
+                            false
+                        } else {
+                            self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                         }
-                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                     }
                 } else {
-                    if let Some(class) = &context.class_owner {
-                        if scopes.started_classes.insert(class.clone()) {
-                            scopes.class_start_order.push(class.clone());
-                        }
+                    let key = (
+                        context.module.path().clone(),
+                        context.test.name().to_string(),
+                    );
+                    if test_plans
+                        .get(&key)
+                        .is_some_and(CompiledTestPlan::is_skipped)
+                    {
+                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
+                    } else if let Some(error) =
+                        Self::start_class(py, context, &mut scopes, &mut failed_classes)
+                    {
+                        self.register_error_test(context.test, error);
+                        false
+                    } else {
+                        self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                     }
-                    self.execute_one_test(py, context, test_plans, &mut variant_iterators)
                 }
             };
             passed &= test_passed;
@@ -761,4 +833,16 @@ fn class_owner_for_test(test: &DiscoveredTestFunction) -> Option<Utf8PathBuf> {
         "{}::{class}",
         test.name().module_path().path()
     )))
+}
+
+fn class_hook_diagnostic(class: &Utf8PathBuf, hook: &str, error: &PyErr) -> Diagnostic {
+    Diagnostic::new(
+        "class-lifecycle",
+        Severity::Error,
+        format!("Class `{class}` {hook} failed: {error}"),
+    )
+}
+
+fn class_hook_error(class: &Utf8PathBuf, hook: &str, error: &PyErr) -> TestError {
+    TestError::new(class_hook_diagnostic(class, hook, error))
 }
