@@ -20,7 +20,7 @@ pub(in crate::discovery) struct Method {
 }
 
 /// Runtime objects used for one class test invocation and its xUnit hooks.
-pub(crate) struct MethodAttempt {
+pub struct MethodAttempt {
     pub(crate) callable: Py<PyAny>,
     pub(crate) setup: Option<Py<PyAny>>,
     pub(crate) teardown: Option<Py<PyAny>>,
@@ -174,7 +174,7 @@ impl DiscoveredTestFunction {
         fixtures
     }
 
-    pub(crate) fn method_attempt_for_attempt(&self, py: Python<'_>) -> PyResult<MethodAttempt> {
+    pub(crate) fn prepare_method_attempt(&self, py: Python<'_>) -> PyResult<MethodAttempt> {
         let Some(method) = &self.method else {
             return Ok(MethodAttempt {
                 callable: self.py_function.clone_ref(py),
@@ -195,8 +195,8 @@ impl DiscoveredTestFunction {
         } else {
             callable
         };
-        let setup = instance.getattr(py, "setup_method").ok();
-        let teardown = instance.getattr(py, "teardown_method").ok();
+        let setup = optional_method_attribute(py, &instance, "setup_method")?;
+        let teardown = optional_method_attribute(py, &instance, "teardown_method")?;
         Ok(MethodAttempt {
             callable,
             setup,
@@ -207,5 +207,17 @@ impl DiscoveredTestFunction {
 
     pub(crate) fn source_file(&self) -> &SourceFile {
         self.definition.source_file()
+    }
+}
+
+fn optional_method_attribute(
+    py: Python<'_>,
+    instance: &Py<PyAny>,
+    name: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    match instance.getattr(py, name) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => Ok(None),
+        Err(error) => Err(error),
     }
 }

@@ -375,7 +375,7 @@ class TestSetup:
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-            FAIL [TIME] test_classes::TestSetup::test_flag
+           ERROR [TIME] test_classes::TestSetup::test_flag
 
     failures:
 
@@ -394,7 +394,210 @@ class TestSetup:
     info: setup failed
 
     ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn teardown_method_failure_fails_a_passing_test() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestTeardown:
+    def teardown_method(self):
+        raise RuntimeError('teardown failed')
+    def test_passes(self):
+        assert True
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestTeardown::test_passes
+
+    failures:
+
+    test_classes::TestTeardown::test_passes:
+
+    error[test-failure]: Test `TestTeardown::test_passes` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_passes(self):
+      |         ^^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         raise RuntimeError('teardown failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn body_and_teardown_failures_are_both_reported() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class TestTeardown:
+    def teardown_method(self):
+        raise RuntimeError('teardown failed')
+    def test_fails(self):
+        raise AssertionError('body failed')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] test_classes::TestTeardown::test_fails
+
+    failures:
+
+    test_classes::TestTeardown::test_fails:
+
+    error[test-failure]: Test `TestTeardown::test_fails` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_fails(self):
+      |         ^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:6:9
+      |
+    6 |         raise AssertionError('body failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: body failed
+
+    error[test-failure]: Test `TestTeardown::test_fails` failed
+     --> test_classes.py:5:9
+      |
+    5 |     def test_fails(self):
+      |         ^^^^^^^^^^
+    info: Test failed here
+     --> test_classes.py:4:9
+      |
+    4 |         raise RuntimeError('teardown failed')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown failed
+
+    ────────────
          Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn skipped_class_tests_do_not_run_method_hooks() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+class TestSkipped:
+    @pytest.mark.skip(reason='disabled')
+    def test_skipped(self):
+        raise AssertionError('body must not run')
+    def setup_method(self):
+        raise AssertionError('setup must not run')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn inherited_and_overridden_method_hooks_use_the_selected_class() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+class Base:
+    def setup_method(self):
+        self.value = 'base'
+    def teardown_method(self):
+        assert self.value in ('base', 'child')
+    def test_inherited_hook(self):
+        expected = 'base' if type(self).__name__ == 'TestInherited' else 'child'
+        assert self.value == expected
+
+class TestInherited(Base):
+    pass
+
+class TestChild(Base):
+    def setup_method(self):
+        self.value = 'child'
+    def test_overridden_hook(self):
+        assert self.value == 'child'
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 3 tests across 1 worker
+            PASS [TIME] test_classes::TestInherited::test_inherited_hook
+            PASS [TIME] test_classes::TestChild::test_inherited_hook
+            PASS [TIME] test_classes::TestChild::test_overridden_hook
+    ────────────
+         Summary [TIME] 3 tests run: 3 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn method_hooks_run_for_parameter_cases_and_retries() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+attempts = {}
+
+class TestRetry:
+    def setup_method(self):
+        self.ready = True
+    def teardown_method(self):
+        self.ready = False
+    @pytest.mark.parametrize('value', [1, 2])
+    def test_case(self, value):
+        assert self.ready
+        attempts[value] = attempts.get(value, 0) + 1
+        assert attempts[value] == 2
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--retry=1"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+      TRY 1 FAIL [TIME] test_classes::TestRetry::test_case(value=1)
+      TRY 2 PASS [TIME] test_classes::TestRetry::test_case(value=1)
+      TRY 1 FAIL [TIME] test_classes::TestRetry::test_case(value=2)
+      TRY 2 PASS [TIME] test_classes::TestRetry::test_case(value=2)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed (2 flaky), 0 skipped
+       FLAKY 2/2 [TIME] test_classes::TestRetry::test_case(value=1)
+       FLAKY 2/2 [TIME] test_classes::TestRetry::test_case(value=2)
 
     ----- stderr -----
     ");

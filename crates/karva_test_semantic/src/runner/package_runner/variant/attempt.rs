@@ -66,7 +66,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let mut finalizer_diagnostics = Vec::new();
         let body = match (method_setup_error, setup_result) {
             (Some(error), _) => AttemptBody {
-                outcome: TestExecutionOutcome::failed(crate::diagnostic::test_failure_diagnostic(
+                outcome: TestExecutionOutcome::error(crate::diagnostic::test_failure_diagnostic(
                     self.py,
                     self.input.test.definition(),
                     &FixtureArguments::default(),
@@ -346,7 +346,7 @@ pub(super) struct PreparedTestAttempt {
     pub(super) warning_capture: Option<WarningCapture>,
     /// Class instance and xUnit hooks reused for this attempt.
     pub(super) method_attempt: Option<MethodAttempt>,
-    /// Error from setup_method, before fixture setup begins.
+    /// Error from `setup_method`, before fixture setup begins.
     pub(super) method_setup_error: Option<PyErr>,
 }
 
