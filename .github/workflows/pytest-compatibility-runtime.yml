@@ -2,8 +2,14 @@ name: Pytest Compatibility Runtime Pilot
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/pytest-compatibility-runtime.yml"
+      - "scripts/run_runtime_bwrap.sh"
+      - "scripts/run_runtime_corpus.py"
+      - "crates/karva_benchmark/corpus/runtime_projects.toml"
 
-# This remains manual until a separately vetted runtime environment exists for
+# Run on pilot changes and manual dispatch until a separately vetted runtime environment exists for
 # releases outside the 14 authoritative Git benchmark projects. The static
 # corpus workflow covers all 382 pinned source releases without execution.
 
@@ -11,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pytest-compatibility-runtime
+  group: pytest-compatibility-runtime-${{ github.ref }}
   cancel-in-progress: true
 
 env:
