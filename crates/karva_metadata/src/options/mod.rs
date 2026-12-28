@@ -424,6 +424,29 @@ pub struct TestOptions {
     )]
     pub max_warnings: Option<usize>,
 
+    /// Limit directory discovery to Python files matching these glob patterns.
+    /// Overrides pytest's `python_files`. An empty list selects no test files.
+    /// Explicit file selectors and `conftest.py` are unaffected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = r#"["*.py"]"#,
+        value_type = "list[str]",
+        example = r#"
+        python-files = ["spec_*.py", "*_spec.py"]
+    "#
+    )]
+    pub python_files: Option<Vec<String>>,
+
+    /// Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
+    /// when no explicit filename patterns are configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = "false",
+        value_type = "true | false",
+        example = "pytest-discovery = true"
+    )]
+    pub pytest_discovery: Option<bool>,
+
     /// The prefix to use for test functions.
     ///
     /// Defaults to `test`.
@@ -716,6 +739,10 @@ impl Combine for TestOptions {
         self.max_warnings.combine_with(other.max_warnings);
         self.test_function_prefix
             .combine_with(other.test_function_prefix);
+        if self.python_files.is_none() {
+            self.python_files = other.python_files;
+        }
+        self.pytest_discovery.combine_with(other.pytest_discovery);
         self.collect_imported_tests
             .combine_with(other.collect_imported_tests);
         self.strict_tags.combine_with(other.strict_tags);
@@ -758,6 +785,11 @@ impl TestOptions {
                 .test_function_prefix
                 .clone()
                 .unwrap_or_else(|| "test".to_string()),
+            python_files: self.python_files.clone().or_else(|| {
+                self.pytest_discovery
+                    .unwrap_or_default()
+                    .then(|| vec!["test_*.py".to_owned(), "*_test.py".to_owned()])
+            }),
             collect_imported_tests: self.collect_imported_tests.unwrap_or_default(),
             strict_tags: self.strict_tags.unwrap_or_default(),
             max_fail,

@@ -21,6 +21,25 @@ uv run karva test tests/check_calculator.py::test_addition
 Use `--test-prefix` or `test-function-prefix` in configuration when your suite
 uses another naming convention.
 
+## Pytest filename patterns
+
+Run `uv run karva test --pytest-discovery testing/` to search for
+`test_*.py` and `*_test.py` at every depth. To make this the project default,
+set `pytest-discovery = true` under `[profile.default.test]` in `karva.toml`.
+
+Karva automatically uses explicit `python_files` patterns from
+`[tool.pytest]` or `[tool.pytest.ini_options]` in `pyproject.toml`, even
+without the flag. For example, this replaces both default patterns:
+
+```toml
+[tool.pytest.ini_options]
+python_files = ["spec_*.py", "*_check.py"]
+```
+
+Use `python-files` in Karva's test profile to override these patterns.
+Directory filters keep `conftest.py` fixtures available. Naming a file or
+function directly bypasses the filename filter.
+
 ## Test classes
 
 Group tests in a top-level class whose name starts with `Test`. Each case

@@ -32,6 +32,7 @@ crossbeam-channel = { workspace = true }
 ctrlc = { workspace = true }
 fastrand = { workspace = true }
 fs-err = { workspace = true }
+globset = { workspace = true }
 ignore = { workspace = true }
 libc = { workspace = true }
 ruff_python_ast = { workspace = true }

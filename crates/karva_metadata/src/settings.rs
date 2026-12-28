@@ -783,6 +783,10 @@ pub struct TestSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_warnings: Option<usize>,
 
+    /// Effective directory discovery globs. Absent when all Python files are eligible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_files: Option<Vec<String>>,
+
     /// Prefix identifying Python test functions during syntax collection.
     pub test_function_prefix: String,
 

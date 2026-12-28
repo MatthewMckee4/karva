@@ -46,6 +46,10 @@ pub struct SubTestCommand {
     #[clap(flatten)]
     pub verbosity: Verbosity,
 
+    /// Use pytest's test_*.py and *_test.py defaults unless filename patterns are configured.
+    #[clap(long, help_heading = "Filter options")]
+    pub pytest_discovery: bool,
+
     /// The prefix of the test functions.
     #[clap(long, help_heading = "Filter options")]
     pub test_prefix: Option<String>,
@@ -515,6 +519,8 @@ impl SubTestCommand {
                 warning_filters: (!self.warning_filters.is_empty()).then_some(self.warning_filters),
                 max_warnings: self.max_warnings,
                 test_function_prefix: self.test_prefix,
+                python_files: None,
+                pytest_discovery: self.pytest_discovery.then_some(true),
                 collect_imported_tests: None,
                 strict_tags: None,
                 fail_fast,
