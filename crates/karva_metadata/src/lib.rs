@@ -370,6 +370,7 @@ fn try_load_pyproject(
 #[cfg(test)]
 mod tests {
     use camino::Utf8Path;
+    use rstest::rstest;
     use std::collections::BTreeSet;
     use std::io::ErrorKind;
 
@@ -465,6 +466,59 @@ mod tests {
                 .expect("in-memory project should be discovered");
 
         assert_eq!(metadata.root(), root);
+    }
+
+    #[rstest]
+    #[case("[tool.pytest]\ntestpaths = ['tests']", None, None, Some(vec!["test_*.py", "*_test.py"]))]
+    #[case("[tool.pytest.ini_options]\ntestpaths = 'testing'", None, None, Some(vec!["test_*.py", "*_test.py"]))]
+    #[case("[tool.pytest]\ntestpaths = []", None, None, None)]
+    #[case(
+        "[tool.pytest.ini_options]\nfilterwarnings = ['error']",
+        None,
+        None,
+        None
+    )]
+    #[case("[tool.pytest]\ntestpaths = ['tests']\n[tool.karva]", None, None, None)]
+    #[case("[tool.pytest]\ntestpaths = ['tests']", Some(""), None, None)]
+    #[case("[tool.pytest]\ntestpaths = ['tests']", None, Some(false), None)]
+    #[case("[tool.pytest]\ntestpaths = ['tests']\npython_files = ['spec*.py']", None, None, Some(vec!["spec*.py"]))]
+    #[case("[tool.pytest]\ntestpaths = ['tests']\npython_files = []", None, Some(false), Some(vec![]))]
+    #[case("[tool.pytest]\ntestpaths = ['tests', 'checks.py']", None, None, None)]
+    #[case(
+        "[tool.pytest.ini_options]\ntestpaths = 'checks.py tests'",
+        None,
+        None,
+        None
+    )]
+    fn pytest_filename_defaults(
+        #[case] pyproject: &str,
+        #[case] karva: Option<&str>,
+        #[case] pytest_discovery: Option<bool>,
+        #[case] expected: Option<Vec<&str>>,
+    ) {
+        let root = Utf8Path::new("/workspace");
+        let mut fs = InMemoryFileSystem::default();
+        fs.directory(root);
+        fs.file(&root.join("pyproject.toml"), pyproject);
+        if let Some(karva) = karva {
+            fs.file(&root.join("karva.toml"), karva);
+        }
+        let mut metadata = ProjectMetadata::discover_with(root, PythonVersion::default(), &fs)
+            .expect("valid project");
+        let options = Options {
+            test: Some(TestOptions {
+                pytest_discovery,
+                ..TestOptions::default()
+            }),
+            ..Options::default()
+        };
+        metadata
+            .apply_overrides(&ProjectOptionsOverrides::new(None, options))
+            .expect("default profile");
+        assert_eq!(
+            metadata.options.to_settings().test.python_files,
+            expected.map(|patterns| patterns.into_iter().map(str::to_owned).collect())
+        );
     }
 
     #[test]
