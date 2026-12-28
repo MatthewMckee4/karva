@@ -38,6 +38,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 PreparedFixtures {
                     function_arguments,
                     setup_result,
+                    skipped_setup,
                 },
             setup_duration,
             output_capture,
@@ -75,11 +76,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 },
             ),
             Err(error) => {
-                let outcome = error.skip_outcome(self.py).unwrap_or_else(|| {
-                    error
-                        .into_test_error(self.py, self.package_runner.context.is_verbose())
-                        .into_outcome()
-                });
+                let outcome = skipped_setup.unwrap_or_else(|| error.into_outcome());
                 AttemptBody {
                     retryable: !outcome.is_skipped(),
                     outcome,
@@ -258,7 +255,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 definition: self.input.test.definition(),
                 function_arguments,
                 expect_fail_tag: eligible_for_expect_fail
-                    .then_some(settings.execution.expect_fail_tag.as_ref())
+                    .then_some(self.input.tags.expect_fail_tag().as_ref())
                     .flatten(),
                 verbose: self.package_runner.context.is_verbose(),
             },

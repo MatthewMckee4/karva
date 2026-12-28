@@ -33,12 +33,15 @@ if TYPE_CHECKING:
     from karva._benchmark import Benchmark
     from karva._fixtures.mocker import MockerFixture
     from karva._fixtures.recwarn import deprecated_call, warns
+    from karva._fixtures.request import FixtureRequest
 
 
 def __getattr__(name: str) -> object:
     match name:
         case "Benchmark":
             module = "karva._benchmark"
+        case "FixtureRequest":
+            module = "karva._fixtures.request"
         case "MockerFixture":
             module = "karva._fixtures.mocker"
         case "approx":
@@ -62,6 +65,7 @@ __all__: list[str] = [
     "Command",
     "ExceptionInfo",
     "FailError",
+    "FixtureRequest",
     "MockEnv",
     "MockerFixture",
     "RaisesContext",

@@ -1,0 +1,458 @@
+use indoc::indoc;
+use insta_cmd::assert_cmd_snapshot;
+use rstest::rstest;
+
+use crate::common::TestContext;
+
+#[rstest]
+fn fixture_params_expand_cases(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture(params=["utf8", "ascii"], ids=["utf8", "ascii"])
+            def encoding(request):
+                return request.param
+
+            def test_encoding(encoding):
+                assert "hello".encode(encoding) == b"hello"
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_encoding(utf8)
+            PASS [TIME] test::test_encoding(ascii)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn fixture_params_reach_dependent_fixtures(#[values("karva", "pytest")] framework: &str) {
+    let source = format!(
+        r"
+            import {framework}
+
+            @{framework}.fixture(params=[1, 2])
+            def number(request):
+                return request.param
+
+            @{framework}.fixture
+            def doubled(number):
+                return number * 2
+
+            def test_doubled(number, doubled):
+                assert doubled == number * 2
+        "
+    );
+    let context = TestContext::with_file("test.py", source);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_doubled(1)
+            PASS [TIME] test::test_doubled(2)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn indirect_boolean_and_named_parameters_reach_fixtures() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def backend(request):
+                return request.param.upper()
+
+            @pytest.mark.parametrize(
+                "backend, expected",
+                [("sqlite", "SQLITE"), ("postgres", "POSTGRES")],
+                indirect=["backend"],
+            )
+            def test_backend(backend, expected):
+                assert backend == expected
+
+            @pytest.fixture
+            def direct(request):
+                return request.param
+
+            @pytest.mark.parametrize("direct", [3, 4], indirect=True)
+            def test_boolean_indirect(direct):
+                assert direct in (3, 4)
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_backend('sqlite'-'SQLITE')
+            PASS [TIME] test::test_backend('postgres'-'POSTGRES')
+            PASS [TIME] test::test_boolean_indirect(3)
+            PASS [TIME] test::test_boolean_indirect(4)
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn indirect_parameter_scope_is_checked_before_fixture_setup() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture(scope="module")
+            def resource(request):
+                return request.param
+
+            @pytest.mark.parametrize("resource", [1], indirect=True, scope="function")
+            def test_resource(resource):
+                assert resource == 1
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_resource(1)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn equal_fixture_parameter_values_remain_separate_cases() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture(params=[{"value": 1}, {"value": 1}])
+            def payload(request):
+                return request.param
+
+            def test_payload(payload):
+                assert payload == {"value": 1}
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_payload({'value': 1}0)
+            PASS [TIME] test::test_payload({'value': 1}1)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn empty_fixture_parameters_skip_without_calling_fixture() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture(params=[])
+            def empty():
+                raise AssertionError("the fixture must not run")
+
+            def test_empty(empty):
+                raise AssertionError("the test must not run")
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn missing_indirect_fixture_is_a_collection_error() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.mark.parametrize("missing", [1], indirect=True)
+            def test_missing(missing):
+                pass
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_missing
+
+    failures:
+
+    test::test_missing:
+
+    error[missing-fixtures]: Test `test_missing` has missing fixtures
+     --> test.py:4:5
+      |
+    4 | def test_missing(missing):
+      |     ^^^^^^^^^^^^
+    info: Missing fixtures: `missing`
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn invalid_indirect_value_is_rejected() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def value(request):
+                return request.param
+
+            @pytest.mark.parametrize("value", [1], indirect=["other"])
+            def test_value(value):
+                pass
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test`: indirect fixture 'other' is not a parametrized argument
+
+    ────────────
+         Summary [TIME] 0 tests run: 0 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn imported_fixture_parameters_keep_aliases_and_ids(#[values("karva", "pytest")] framework: &str) {
+    let fixtures = format!(
+        r#"
+            import {framework}
+
+            @{framework}.fixture(params=[10, 20], ids=["ten", "twenty"])
+            def original(request):
+                assert request.fixturename == "renamed"
+                return request.param
+        "#
+    );
+    let context = TestContext::with_files([
+        ("helpers.py", fixtures.as_str()),
+        (
+            "test_import.py",
+            r"
+                from helpers import original as renamed
+
+                def test_imported(renamed):
+                    assert renamed in (10, 20)
+            ",
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_import::test_imported(ten)
+            PASS [TIME] test_import::test_imported(twenty)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_metadata_identifies_fixture_and_active_names() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            @karva.fixture(params=[3])
+            def resource(request):
+                assert request.scope == "function"
+                assert request.fixturename == "resource"
+                assert "resource" in request.fixturenames
+                return request.param
+
+            def test_metadata(resource, request):
+                assert request.fixturename is None
+                assert "resource" in request.fixturenames
+                assert resource == 3
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_metadata(3)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn module_dependent_fixture_rejects_function_scoped_indirect_parameter() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def resource(request):
+                return request.param
+
+            @pytest.fixture(scope="module")
+            def dependent(resource):
+                return resource
+
+            @pytest.mark.parametrize("resource", [1], indirect=True, scope="module")
+            def test_resource(dependent):
+                assert dependent == 1
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test::test_resource
+
+    failures:
+
+    test::test_resource:
+
+    error[fixture-scope-mismatch]: Fixture `dependent` with `module` scope cannot depend on fixture `resource` with `function` scope
+     --> test.py:8:5
+      |
+    8 | def dependent(resource):
+      |     ^^^^^^^^^
+    info: Fixture `resource` has `function` scope
+     --> test.py:4:5
+      |
+    4 | def resource(request):
+      |     ^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn async_parameterized_fixture_uses_request_param() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import asyncio
+            import karva
+
+            @karva.fixture(params=["a", "b"], ids=["alpha", "beta"])
+            async def value(request):
+                await asyncio.sleep(0)
+                return request.param
+
+            async def test_value(value):
+                await asyncio.sleep(0)
+                assert value in ("a", "b")
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_value(alpha)
+            PASS [TIME] test::test_value(beta)
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn autouse_parameterized_fixture_is_cached_for_derived_fixtures() {
+    let context = TestContext::with_file(
+        "test.py",
+        indoc! {r#"
+            import karva
+
+            calls = []
+
+            @karva.fixture(scope="module", auto_use=True, params=[2, 4], ids=["two", "four"])
+            def shared(request):
+                calls.append(request.param)
+                return request.param
+
+            @karva.fixture
+            def doubled(shared):
+                return shared * 2
+
+            def test_one(doubled):
+                assert doubled in (4, 8)
+
+            def test_two(shared):
+                assert calls == ([2] if shared == 2 else [2, 4])
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_one(two)
+            PASS [TIME] test::test_two(two)
+            PASS [TIME] test::test_one(four)
+            PASS [TIME] test::test_two(four)
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
