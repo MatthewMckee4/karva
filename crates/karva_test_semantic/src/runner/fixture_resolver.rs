@@ -657,7 +657,7 @@ fn lookup_fixture<'a>(
             parents.iter().position(|parent| {
                 matches!(
                     parent.lookup_fixture(active.name().function_name()),
-                    FixtureLookup::Found(candidate) if std::ptr::eq(candidate, active)
+                    FixtureLookup::Found(candidate) if same_fixture(candidate, active)
                 )
             })
         });
@@ -665,7 +665,7 @@ fn lookup_fixture<'a>(
     if parent_start.is_none() {
         match current.lookup_fixture(name) {
             FixtureLookup::Found(fixture)
-                if current_fixture.is_some_and(|current| std::ptr::eq(current, fixture)) => {}
+                if current_fixture.is_some_and(|current| same_fixture(current, fixture)) => {}
             FixtureLookup::Missing => {}
             lookup => return lookup,
         }
@@ -675,11 +675,19 @@ fn lookup_fixture<'a>(
     for parent in parents.iter().rev() {
         match parent.lookup_fixture(name) {
             FixtureLookup::Found(fixture)
-                if current_fixture.is_some_and(|current| std::ptr::eq(current, fixture)) => {}
+                if current_fixture.is_some_and(|current| same_fixture(current, fixture)) => {}
             FixtureLookup::Missing => {}
             lookup => return lookup,
         }
     }
 
     FixtureLookup::Missing
+}
+
+/// Fixture providers can be represented by distinct discovery objects after a
+/// module is exposed through its parent package. Their qualified identities are
+/// still the same, so pointer equality would mistake an exposure for a parent
+/// override and report a false dependency cycle.
+fn same_fixture(left: &DiscoveredFixture, right: &DiscoveredFixture) -> bool {
+    left.identity() == right.identity()
 }
