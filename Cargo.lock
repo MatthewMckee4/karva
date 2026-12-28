@@ -1455,6 +1455,7 @@ dependencies = [
  "indoc",
  "insta",
  "regex",
+ "rstest",
  "serde",
  "similar 3.1.1",
  "siphasher",
