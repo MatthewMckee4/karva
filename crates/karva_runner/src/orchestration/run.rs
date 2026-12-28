@@ -228,6 +228,7 @@ fn run_tests(
     } else {
         project.settings().max_fail()
     };
+    let is_mutation = mutation.is_some();
     std::sync::Arc::make_mut(&mut configuration).mutation = mutation;
     let mut spawn = WorkerSpawn {
         configuration,
@@ -272,6 +273,7 @@ fn run_tests(
             &mut controller,
             max_fail,
             run_deadline,
+            is_mutation,
         )? {
             WaitOutcome::WorkersCrashed(crashed_workers) => {
                 worker_crashed = true;

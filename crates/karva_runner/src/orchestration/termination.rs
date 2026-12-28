@@ -36,14 +36,14 @@ pub(super) struct InterruptedTest {
 }
 
 impl WorkerSupervisor {
-    /// Terminates all unfinished workers, allowing graceful shutdown first.
-    pub(super) fn terminate_remaining(&mut self, grace_period: Duration) {
-        if !self.has_workers() {
-            return;
-        }
+    /// Asks workers to terminate, except those that finished recently enough
+    /// to be exiting by themselves. Each worker is asked at most once.
+    fn request_termination(&mut self) {
         let (workers, dispatcher) = self.worker_state();
         for worker in workers {
-            if dispatcher.worker_completed(worker.id()) {
+            let exiting = dispatcher.worker_completed(worker.id())
+                && !dispatcher.exit_allowance_elapsed(worker.id());
+            if exiting || !worker.begin_termination() {
                 continue;
             }
             #[cfg(unix)]
@@ -57,9 +57,17 @@ impl WorkerSupervisor {
                 );
             }
         }
+    }
+
+    /// Terminates all remaining workers, allowing graceful shutdown first.
+    pub(super) fn terminate_remaining(&mut self, grace_period: Duration) {
+        if !self.has_workers() {
+            return;
+        }
 
         let deadline = Instant::now() + grace_period;
         loop {
+            self.request_termination();
             self.reap_during_shutdown();
             if !self.has_workers() {
                 return;

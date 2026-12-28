@@ -112,6 +112,9 @@ struct WorkerLifecycle {
 
     /// Whether the controller stopped waiting for late output/events.
     forced_disconnect: bool,
+
+    /// Whether the controller has already asked this worker to terminate.
+    termination_requested: bool,
 }
 
 impl Worker {
@@ -204,6 +207,11 @@ impl Worker {
     /// Marks output forwarders as detached so cleanup never blocks on inherited handles.
     pub(super) fn mark_forced_disconnect(&mut self) {
         self.lifecycle.forced_disconnect = true;
+    }
+
+    /// Records a termination request, returning whether it is the first one.
+    pub(super) fn begin_termination(&mut self) -> bool {
+        !std::mem::replace(&mut self.lifecycle.termination_requested, true)
     }
 
     /// Takes ownership of a spawned process and its assignment before supervision begins.

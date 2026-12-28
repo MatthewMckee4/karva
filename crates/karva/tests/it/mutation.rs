@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use indoc::indoc;
 use insta_cmd::assert_cmd_snapshot;
-#[cfg(unix)]
-use karva_mutation::MUTATION_DIR;
-use karva_mutation::{MUTATION_RESULTS_PATH, MutationResults, Outcome};
+use karva_mutation::{MUTATION_DIR, MUTATION_RESULTS_PATH, MutationResults, Outcome};
 
 use crate::common::TestContext;
 
@@ -889,6 +887,90 @@ fn measured_timeout_diagnostics_name_the_mutant_and_budget() {
         while False:
             pass
     ");
+}
+
+/// The test cleans up its thread only when it passes, so the mutant's worker
+/// finishes but cannot exit.
+#[test]
+fn failed_mutants_whose_worker_cannot_exit_are_killed() {
+    let context = project();
+    context.write_file(
+        "tests/test_app.py",
+        indoc! {"
+            import threading
+            from app import enabled
+
+            def test_enabled():
+                stop = threading.Event()
+                threading.Thread(target=stop.wait).start()
+                assert enabled() is True
+                stop.set()
+        "},
+    );
+
+    let mut run = context.mutate("run");
+    run.args(["--timeout", "60"]);
+    assert_cmd_snapshot!(run, @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 killed app.py:2 enabled
+      full suite: requested or source/test mapping incomplete
+    killed: 1
+    survived: 0
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/1
+    ");
+}
+
+#[test]
+fn mutant_workers_run_atexit_handlers() {
+    let context = project();
+    let log = format!("{MUTATION_DIR}/exits");
+    context.write_file(
+        "tests/test_app.py",
+        format!(
+            indoc! {"
+                import atexit
+                from app import enabled
+
+                def record():
+                    with open({log:?}, 'a') as file:
+                        file.write('exited ')
+
+                atexit.register(record)
+
+                def test_enabled():
+                    assert enabled() is True
+            "},
+            log = log
+        ),
+    );
+
+    assert_cmd_snapshot!(context.mutate("run"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    7191b78610ed77ee527de1179b4b50d2 killed app.py:2 enabled
+      full suite: requested or source/test mapping incomplete
+    killed: 1
+    survived: 0
+    uncovered: 0
+    timed-out: 0
+    invalid: 0
+    errored: 0
+    pending: 0
+
+    ----- stderr -----
+    Completed mutation 1/1
+    ");
+    insta::assert_snapshot!(context.read_file(&log), @"exited exited");
 }
 
 #[test]

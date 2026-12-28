@@ -9,11 +9,13 @@ use karva_ipc::{ControllerServer, WorkerConnectionClose};
 use karva_logging::time::format_duration;
 use karva_metadata::MaxFail;
 
-use super::super::dispatcher::{CrashCheckpoint, CrashedWorker};
+use super::super::dispatcher::{CrashCheckpoint, CrashedWorker, EventDispatcher};
 use super::super::output::termination_description;
 use super::super::process_control;
 use super::super::worker::Worker;
-use super::super::{CANCELLATION_EVENT_SETTLE, WORKER_POLL_INTERVAL};
+use super::super::{
+    CANCELLATION_EVENT_SETTLE, FINISHED_WORKER_EXIT_ALLOWANCE, WORKER_POLL_INTERVAL,
+};
 use super::WorkerSupervisor;
 
 /// How `wait_for_completion` exited.
@@ -150,20 +152,17 @@ impl WorkerSupervisor {
         Ok(crashed)
     }
 
-    /// Reaps Unix children during termination without classifying their exits.
+    /// Reaps children during termination without classifying their exits.
     ///
-    /// Windows keeps workers owned until the grace deadline even when their
-    /// leaders exit, so the final Job Object kill covers descendants too.
+    /// Windows keeps unfinished workers owned until the grace deadline even when
+    /// their leaders exit, so the final Job Object kill covers descendants too.
     pub(in crate::orchestration) fn reap_during_shutdown(&mut self) {
-        #[cfg(not(unix))]
-        for worker in &mut self.workers {
-            if let Err(error) = worker.try_wait() {
-                tracing::error!(target: "karva_runner::orchestration", "Error waiting on worker {}: {}", worker.id(), error);
-            }
-        }
-        #[cfg(unix)]
-        self.workers
-            .retain_mut(|worker| match shutdown_status(worker) {
+        self.workers.retain_mut(|worker| {
+            #[cfg(unix)]
+            let status = shutdown_status(worker);
+            #[cfg(not(unix))]
+            let status = shutdown_status(worker, self.dispatcher.worker_completed(worker.id()));
+            match status {
                 Ok(Some(_)) => {
                     worker.mark_forced_disconnect();
                     worker.join_output();
@@ -175,7 +174,8 @@ impl WorkerSupervisor {
                     tracing::error!(target: "karva_runner::orchestration", "Error waiting on worker {}: {}", worker.id(), error);
                     true
                 }
-            });
+            }
+        });
     }
 
     /// Evaluates invocation-wide stop policy for polls and phase transitions.
@@ -212,6 +212,13 @@ impl WorkerSupervisor {
         None
     }
 
+    /// Whether `condition` holds for every live worker generation.
+    fn all_workers(&self, condition: impl Fn(&EventDispatcher, usize) -> bool) -> bool {
+        self.workers
+            .iter()
+            .all(|worker| condition(&self.dispatcher, worker.id()))
+    }
+
     /// Wait for all workers to complete.
     ///
     /// Returns early if a message is received on `shutdown_rx`, the global
@@ -222,12 +229,17 @@ impl WorkerSupervisor {
     ///
     /// `deadline` is the absolute instant at which the whole run times out; it
     /// is computed before collection so the limit covers the entire run.
+    ///
+    /// With `finished_is_final`, the run also completes once every remaining
+    /// worker has finished and used up its exit allowance, and the deadline no
+    /// longer applies. The caller must then terminate the remaining workers.
     pub(in crate::orchestration) fn wait_for_completion(
         &mut self,
         shutdown_rx: Option<&Receiver<()>>,
         server: &mut ControllerServer,
         max_fail: MaxFail,
-        deadline: Option<Instant>,
+        mut deadline: Option<Instant>,
+        finished_is_final: bool,
     ) -> Result<WaitOutcome> {
         if self.workers.is_empty() {
             return Ok(WaitOutcome::AllCompleted);
@@ -253,6 +265,16 @@ impl WorkerSupervisor {
                 }
                 tracing::info!(target: "karva_runner::orchestration", "All workers completed");
                 return Ok(WaitOutcome::AllCompleted);
+            }
+
+            if finished_is_final && self.all_workers(EventDispatcher::worker_completed) {
+                if self.all_workers(EventDispatcher::exit_allowance_elapsed) {
+                    tracing::info!(target: "karva_runner::orchestration",
+                        limit_ms = FINISHED_WORKER_EXIT_ALLOWANCE.as_millis(),
+                        "Finished workers did not exit within the limit — stopping them");
+                    return Ok(WaitOutcome::AllCompleted);
+                }
+                deadline = None;
             }
 
             if let Some(outcome) = self.stop_outcome(shutdown_rx, max_fail, deadline) {
@@ -297,6 +319,21 @@ fn shutdown_status(worker: &mut Worker) -> std::io::Result<Option<ExitStatus>> {
         return Ok(Some(status));
     }
     reap_exited_process_group(worker)
+}
+
+/// Observes one Windows worker during graceful shutdown.
+///
+/// A completed worker's descendants end with it, as they do in an uninterrupted
+/// run. An unfinished worker's descendants keep the rest of the grace period.
+#[cfg(not(unix))]
+fn shutdown_status(worker: &mut Worker, completed: bool) -> std::io::Result<Option<ExitStatus>> {
+    if completed {
+        return match worker.exit_status() {
+            Some(status) => Ok(Some(status)),
+            None => reap_exited_job(worker),
+        };
+    }
+    worker.try_wait().map(|_| None)
 }
 
 /// Reaps a Windows worker only after terminating every descendant in its Job Object.
