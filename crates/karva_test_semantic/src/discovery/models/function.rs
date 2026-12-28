@@ -2,13 +2,14 @@ use std::rc::Rc;
 
 use karva_python_semantic::QualifiedFunctionName;
 use pyo3::prelude::*;
-use pyo3::types::PyModule;
+use pyo3::types::{PyList, PyModule};
 use ruff_python_ast::{Parameters, StmtFunctionDef};
 use ruff_source_file::SourceFile;
 use ruff_text_size::TextRange;
 
 use crate::discovery::DiscoveredModule;
 use crate::discovery::models::definition::TestDefinition;
+use crate::extensions::fixtures::DiscoveredFixture;
 use crate::extensions::tags::Tags;
 
 /// Describes how to bind a method again for each test attempt.
@@ -19,11 +20,21 @@ pub(in crate::discovery) struct Method {
     pub(in crate::discovery) has_receiver: bool,
 }
 
+/// Runtime objects used for one class test invocation and its xUnit hooks.
+pub struct MethodAttempt {
+    pub(crate) callable: Py<PyAny>,
+    pub(crate) setup: Option<Py<PyAny>>,
+    pub(crate) teardown: Option<Py<PyAny>>,
+    /// Shared by method hooks, function-scoped fixtures and the test body.
+    pub(crate) instance: Option<Py<PyAny>>,
+}
+
 /// A source selector and its runtime binding, resolved together at import.
 pub(in crate::discovery) struct Binding {
     pub(in crate::discovery) selector: String,
     pub(in crate::discovery) function: Py<PyAny>,
     pub(in crate::discovery) method: Option<Method>,
+    pub(in crate::discovery) source_file: Option<SourceFile>,
 }
 
 /// Represents a single executable test discovered from Python source code.
@@ -40,6 +51,9 @@ pub struct DiscoveredTestFunction {
 
     method: Option<Method>,
 
+    /// Fixtures declared on this test's class, resolved before module fixtures.
+    pub(crate) class_fixtures: Rc<[DiscoveredFixture]>,
+
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
@@ -50,6 +64,7 @@ pub struct DiscoveredTestFunction {
 }
 
 impl DiscoveredTestFunction {
+    #[expect(clippy::too_many_arguments)]
     pub(in crate::discovery) fn new_function(
         py: Python<'_>,
         module: &DiscoveredModule,
@@ -58,11 +73,13 @@ impl DiscoveredTestFunction {
         stmt_function_def: Rc<StmtFunctionDef>,
         binding: Binding,
         case_filter: Option<Vec<usize>>,
+        class_fixtures: Rc<[DiscoveredFixture]>,
     ) -> PyResult<Self> {
         let Binding {
             selector,
             function: py_function,
             method,
+            source_file,
         } = binding;
         let name = QualifiedFunctionName::new(selector, module.module_path().clone());
 
@@ -87,10 +104,11 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::function(
                 name,
                 stmt_function_def,
-                module.source_file(),
+                source_file.unwrap_or_else(|| module.source_file()),
             )),
             py_function,
             method,
+            class_fixtures,
             tags,
             case_filter,
         })
@@ -118,6 +136,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::doctest(name, range, module.source_file())),
             py_function,
             method: None,
+            class_fixtures: Rc::from([]),
             tags,
             case_filter: None,
         })
@@ -166,24 +185,129 @@ impl DiscoveredTestFunction {
         fixtures
     }
 
-    pub(crate) fn callable_for_attempt(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    pub(crate) fn prepare_method_attempt(&self, py: Python<'_>) -> PyResult<MethodAttempt> {
         let Some(method) = &self.method else {
-            return Ok(self.py_function.clone_ref(py));
+            return Ok(MethodAttempt {
+                callable: self.py_function.clone_ref(py),
+                setup: None,
+                teardown: None,
+                instance: None,
+            });
         };
         let instance = method.class.call0(py)?;
         let callable = instance.getattr(py, method.name.as_str())?;
         // Native Karva decorators can wrap a method in a non-descriptor callable.
-        if method.has_receiver && callable.getattr(py, "__self__").is_err() {
+        let callable = if method.has_receiver && callable.getattr(py, "__self__").is_err() {
             let functools = py.import("functools")?;
-            return Ok(functools
+            functools
                 .getattr("partial")?
-                .call1((callable, instance))?
-                .unbind());
-        }
-        Ok(callable)
+                .call1((callable, &instance))?
+                .unbind()
+        } else {
+            callable
+        };
+        let setup = optional_method_attribute(py, &instance, "setup_method")?;
+        let teardown = optional_method_attribute(py, &instance, "teardown_method")?;
+        Ok(MethodAttempt {
+            callable,
+            setup,
+            teardown,
+            instance: Some(instance),
+        })
     }
 
     pub(crate) fn source_file(&self) -> &SourceFile {
         self.definition.source_file()
+    }
+
+    /// Returns markers attached to this test, nearest node first.
+    pub(crate) fn markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        collect_pytest_marks(self.py_function.bind(py), &mut markers);
+        if let Some(owner) = &self.method {
+            collect_pytest_marks(owner.class.bind(py).as_any(), &mut markers);
+        }
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+
+    /// Returns only marks attached to the containing module.
+    pub(crate) fn module_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+
+    /// Returns marks attached to the containing class and module, nearest node first.
+    pub(crate) fn class_markers(&self, py: Python<'_>) -> Vec<Py<PyAny>> {
+        let mut markers = Vec::new();
+        if let Some(owner) = &self.method {
+            collect_pytest_marks(owner.class.bind(py).as_any(), &mut markers);
+        }
+        if let Ok(globals) = self.py_function.bind(py).getattr("__globals__") {
+            collect_pytest_marks(&globals, &mut markers);
+        }
+        markers
+    }
+
+    /// Returns the discovered class object for pytest-style class lifecycle hooks.
+    pub(crate) fn class_object(&self, py: Python<'_>) -> Option<Py<PyAny>> {
+        self.method
+            .as_ref()
+            .map(|method| method.class.clone_ref(py).into_any())
+    }
+
+    /// Invokes one class-level xUnit lifecycle hook when it exists.
+    pub(crate) fn run_class_hook(
+        py: Python<'_>,
+        class: &Bound<'_, PyAny>,
+        name: &str,
+    ) -> PyResult<bool> {
+        let Ok(hook) = class.getattr(name) else {
+            return Ok(false);
+        };
+        let takes_class = py
+            .import("inspect")?
+            .getattr("signature")?
+            .call1((&hook,))
+            .and_then(|signature| signature.getattr("parameters"))?
+            .len()?
+            > 0;
+        if takes_class {
+            hook.call1((class,))?;
+        } else {
+            hook.call0()?;
+        }
+        Ok(true)
+    }
+}
+
+fn collect_pytest_marks(value: &Bound<'_, PyAny>, markers: &mut Vec<Py<PyAny>>) {
+    let Ok(marks) = value
+        .getattr("pytestmark")
+        .or_else(|_| value.get_item("pytestmark"))
+    else {
+        return;
+    };
+    if let Ok(list) = marks.cast::<PyList>() {
+        markers.extend(list.iter().map(Bound::unbind));
+    } else {
+        markers.push(marks.unbind());
+    }
+}
+
+fn optional_method_attribute(
+    py: Python<'_>,
+    instance: &Py<PyAny>,
+    name: &str,
+) -> PyResult<Option<Py<PyAny>>> {
+    match instance.getattr(py, name) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.is_instance_of::<pyo3::exceptions::PyAttributeError>(py) => Ok(None),
+        Err(error) => Err(error),
     }
 }

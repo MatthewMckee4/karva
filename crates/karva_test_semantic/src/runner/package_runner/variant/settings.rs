@@ -123,6 +123,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                 QualifiedTestName::new(name.clone())
             }
             .with_case(self.input.identity.case)
+            .with_parameter_indices(self.input.identity.parameter_indices.clone())
         });
         let qualified_name = qualified_test_name.to_string();
         let tag_names = self.input.tags.tag_names();

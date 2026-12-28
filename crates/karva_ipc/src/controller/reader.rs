@@ -108,12 +108,18 @@ pub(super) fn read_worker(
                 continue;
             }
             WireMessage::TestPassed {
+                parameter_indices,
                 cache_key,
                 module_name,
                 name,
                 duration,
             } => {
-                let result = TestCaseResult::passed(module_name, name, duration);
+                let result = TestCaseResult::passed_with_parameters(
+                    module_name,
+                    name,
+                    duration,
+                    parameter_indices,
+                );
                 Box::new(WorkerEvent::TestFinished {
                     cache_key,
                     result: Box::new(result),

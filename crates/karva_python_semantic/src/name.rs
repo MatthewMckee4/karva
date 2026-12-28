@@ -1,5 +1,6 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
+use std::collections::BTreeMap;
 
 use crate::module_name;
 
@@ -156,6 +157,8 @@ pub struct QualifiedTestName {
     function_name: QualifiedFunctionName,
     parameters: Option<String>,
     case: Option<ParameterCase>,
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    parameter_indices: BTreeMap<String, usize>,
 }
 
 impl QualifiedTestName {
@@ -164,6 +167,7 @@ impl QualifiedTestName {
         Self {
             function_name,
             parameters: None,
+            parameter_indices: BTreeMap::new(),
             case: None,
         }
     }
@@ -173,6 +177,7 @@ impl QualifiedTestName {
         Self {
             function_name,
             parameters: Some(parameters),
+            parameter_indices: BTreeMap::new(),
             case: None,
         }
     }
@@ -207,6 +212,18 @@ impl QualifiedTestName {
     pub fn with_case(mut self, case: Option<ParameterCase>) -> Self {
         self.case = case;
         self
+    }
+
+    /// Attaches the source positions of the selected values from each parameter dimension.
+    #[must_use]
+    pub fn with_parameter_indices(mut self, parameter_indices: BTreeMap<String, usize>) -> Self {
+        self.parameter_indices = parameter_indices;
+        self
+    }
+
+    /// Returns the argument positions independently of the rendered parameter values.
+    pub fn parameter_indices(&self) -> &BTreeMap<String, usize> {
+        &self.parameter_indices
     }
 
     /// Returns the stable worker case identity, when known.

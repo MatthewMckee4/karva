@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use camino::Utf8PathBuf;
 use karva_cli::PartitionSelection;
-use karva_collector::{CollectedPackage, CollectionSettings, collect_file};
+use karva_collector::{CollectedPackage, CollectionSettings, collect_file_for_scheduling};
 use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 use ruff_python_ast::PythonVersion;
 
 use super::super::collection::{TestIdentity, TestInfo};
-use super::super::{Partition, TestOrdering, partition_tests, select_tests};
+use super::super::{Partition, StaticFilter, TestOrdering, partition_tests, select_tests};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 /// Selects and partitions tests as an unfiltered run does.
@@ -35,7 +35,7 @@ pub(super) fn partition_collected_tests(
         last_failed_cache,
         last_failed,
         partition_selection,
-        &FiltersetSet::default(),
+        &mut StaticFilter::new(&FiltersetSet::default(), &package.path, settings()),
     );
     partition_tests(
         selected,
@@ -46,6 +46,17 @@ pub(super) fn partition_collected_tests(
         test_ordering,
         defer_benchmarks,
     )
+}
+
+pub(super) fn settings() -> CollectionSettings<'static> {
+    CollectionSettings {
+        python_version: PythonVersion::PY312,
+        test_function_prefix: "test_",
+        respect_ignore_files: true,
+        collect_fixtures: false,
+        collect_imported_tests: false,
+        collect_doctests: false,
+    }
 }
 
 pub(super) fn test_info(qualified_name: &str) -> TestInfo {
@@ -72,7 +83,6 @@ pub(super) fn test_info_with_duration(
             selector: function_root.into(),
             function_root: Arc::from(function_root),
             excluded: false,
-            predictable: true,
         }),
         qualified_name: qualified_name.to_string(),
         duration,
@@ -102,20 +112,16 @@ pub(super) fn collected_package_with_files<const N: usize>(
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let root = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf())
         .expect("temp path should be UTF-8");
-    let settings = CollectionSettings {
-        python_version: PythonVersion::PY312,
-        test_function_prefix: "test_",
-        respect_ignore_files: true,
-        collect_fixtures: false,
-        collect_doctests: false,
-    };
+    let settings = settings();
     let mut package = CollectedPackage::new(root);
     let mut test_paths = HashMap::new();
 
     for (name, source) in files {
         let test_path = package.path.join(name);
+        let directory = test_path.parent().expect("test file has a parent");
+        std::fs::create_dir_all(directory).expect("create test directory");
         std::fs::write(&test_path, source).expect("write test file");
-        let module = collect_file(&test_path, &package.path, &settings, &[])
+        let module = collect_file_for_scheduling(&test_path, &package.path, &settings, &[])
             .expect("collect test file")
             .expect("test file should collect");
         package.add_module(module);

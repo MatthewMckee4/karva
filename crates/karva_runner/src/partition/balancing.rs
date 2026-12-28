@@ -7,12 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use karva_cli::PartitionSelection;
-use karva_metadata::filter::FiltersetSet;
 use karva_python_semantic::TestCacheKey;
 
 use super::collection::{TestInfo, collect_test_paths_recursive};
 use super::ordering::{order_tests_for_partitioning, seeded_order_key};
-use super::{Partition, TestOrdering};
+use super::{Partition, StaticFilter, TestOrdering};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 /// Tests sharing one module import, weighted as a unit before large groups split.
@@ -58,7 +57,7 @@ pub fn select_tests(
     last_failed_cache: &HashSet<TestCacheKey>,
     last_failed: LastFailedSelection,
     partition_selection: Option<PartitionSelection>,
-    filter: &FiltersetSet,
+    filter: &mut StaticFilter<'_>,
 ) -> Vec<TestInfo> {
     let mut test_infos = Vec::new();
     collect_test_paths_recursive(package, &mut test_infos, previous_durations, filter);

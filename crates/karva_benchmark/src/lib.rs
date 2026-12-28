@@ -30,6 +30,9 @@ pub enum DependencySetup {
     LockedUvSync {
         /// Dependency group containing test requirements.
         group: &'static str,
+
+        /// Package extra used by the upstream test suite.
+        extra: &'static str,
     },
 
     /// Resolve dependencies while excluding releases newer than a fixed date.
@@ -179,14 +182,13 @@ const FASTAPI_PROJECT: BenchmarkProject = BenchmarkProject {
     name: "fastapi",
     source: BenchmarkSource::Git {
         repository: "https://github.com/fastapi/fastapi",
-        commit: "53d2453d1a77f3384a1648d717f8ddafb5e9e460",
+        commit: "d98eb74da906e39e8fc9573b33fe5eefb1ea07e4",
     },
     paths: &["tests"],
     python_version: PythonVersion::PY313,
-    dependency_setup: DependencySetup::DateCappedUvSync {
-        exclude_newer: "2026-01-01",
-        all_extras: true,
-        groups: &[],
+    dependency_setup: DependencySetup::LockedUvSync {
+        group: "tests",
+        extra: "all",
     },
     try_import_fixtures: true,
 };
@@ -640,12 +642,15 @@ fn install_dependencies(config: &BenchmarkProject, project_root: &Utf8PathBuf) -
 
     let python_version = config.python_version.to_string();
     match config.dependency_setup {
-        DependencySetup::LockedUvSync { group } => {
+        DependencySetup::LockedUvSync { group, extra } => {
             run_command(
                 Command::new("uv")
                     .args([
                         "sync",
                         "--locked",
+                        "--no-dev",
+                        "--extra",
+                        extra,
                         "--group",
                         group,
                         "--python",
@@ -726,7 +731,6 @@ pub fn install_compatibility_tools(
     install_benchmark_tools(config, root, wheel)?;
     let requirements = match config.name {
         "httpx" => "requirements.txt",
-        "fastapi" => "requirements-tests.txt",
         "outcome" => "test-requirements.txt",
         "tomlkit" => {
             return run_command(

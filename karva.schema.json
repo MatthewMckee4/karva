@@ -839,6 +839,13 @@
             "null"
           ]
         },
+        "collect-imported-tests": {
+          "description": "Collect test classes explicitly imported with `from module import TestClass`.\n\nDefaults to `false` so existing projects do not run imported classes twice.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "doctest-modules": {
           "description": "Collect examples from module, class, function, and method docstrings.\n\nDefaults to `false`.",
           "type": [

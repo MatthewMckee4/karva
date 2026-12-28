@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use pyo3::IntoPyObjectExt;
@@ -422,6 +422,9 @@ pub struct ParametrizationArgs {
     /// Combined tags from all parameter sets.
     pub(crate) tags: Tags,
 
+    /// Zero-based declaration index of each parametrized argument, independent of execution order.
+    pub(crate) parameter_indices: BTreeMap<String, usize>,
+
     id: String,
     has_explicit_id: bool,
 }
@@ -429,6 +432,7 @@ pub struct ParametrizationArgs {
 impl ParametrizationArgs {
     fn extend(&mut self, other: Self) {
         self.values.extend(other.values);
+        self.parameter_indices.extend(other.parameter_indices);
         self.indirect.extend(other.indirect);
         self.tags.extend(&other.tags);
         if !self.id.is_empty() && !other.id.is_empty() {
@@ -440,6 +444,12 @@ impl ParametrizationArgs {
 
     pub(crate) fn id(&self) -> Option<&str> {
         self.has_explicit_id.then_some(self.id.as_str())
+    }
+
+    /// Returns the display ID pytest uses for a concrete node, including
+    /// IDs derived from parameter values when no explicit ID was supplied.
+    pub(crate) fn display_id(&self) -> Option<&str> {
+        (!self.id.is_empty()).then_some(self.id.as_str())
     }
 }
 
@@ -1103,7 +1113,7 @@ impl ParametrizeTag {
         let total_combinations = self.parametrizations.len();
         let mut param_args = Vec::with_capacity(total_combinations);
 
-        for parametrization in &self.parametrizations {
+        for (index, parametrization) in self.parametrizations.iter().enumerate() {
             let mut current_parameratisation = HashMap::with_capacity(self.names.len());
             let mut indirect = HashMap::new();
             for (arg_name, arg_value) in self.names.iter().zip(parametrization.values.iter()) {
@@ -1121,6 +1131,11 @@ impl ParametrizeTag {
             }
             let current_param_args = ParametrizationArgs {
                 values: current_parameratisation,
+                parameter_indices: self
+                    .names
+                    .iter()
+                    .map(|name| (name.clone(), index))
+                    .collect(),
                 indirect,
                 tags: parametrization.tags().clone(),
                 id: parametrization
