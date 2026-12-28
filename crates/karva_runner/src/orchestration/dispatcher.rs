@@ -7,7 +7,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::process::ExitStatus;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use camino::Utf8Path;
@@ -15,6 +15,7 @@ use karva_diagnostic::{AggregatedResults, TestCaseAttempt, TestCaseOutcome, Test
 use karva_ipc::{ControllerServer, WorkerCheckpoint, WorkerEvent};
 use karva_python_semantic::{QualifiedTestName, TestCacheKey};
 
+use super::FINISHED_WORKER_EXIT_ALLOWANCE;
 use super::config::TestResultRetention;
 use super::inline_updates::InlineUpdates;
 use crate::partition::Partition;
@@ -25,8 +26,8 @@ pub(super) struct EventDispatcher {
     /// Worker generations allowed to send events for the current run.
     expected_workers: HashSet<usize>,
 
-    /// Worker generations that sent their terminal lifecycle event.
-    completed_workers: HashSet<usize>,
+    /// When each worker generation's terminal lifecycle event was applied.
+    completed_workers: HashMap<usize, Instant>,
 
     /// Results and diagnostics aggregated across every worker generation.
     results: AggregatedResults,
@@ -130,7 +131,7 @@ impl EventDispatcher {
         };
         Self {
             expected_workers: HashSet::new(),
-            completed_workers: HashSet::new(),
+            completed_workers: HashMap::new(),
             results: AggregatedResults::with_capacities(test_capacity, test_case_capacity),
             crashed_tests: Vec::new(),
             result_retention,
@@ -164,7 +165,7 @@ impl EventDispatcher {
         if !self.expected_workers.contains(&worker_id) {
             anyhow::bail!("unknown Karva worker {worker_id} sent a controller event");
         }
-        if self.completed_workers.contains(&worker_id) {
+        if self.worker_completed(worker_id) {
             anyhow::bail!("Karva worker {worker_id} sent an event after completing");
         }
         match event {
@@ -215,7 +216,7 @@ impl EventDispatcher {
                 self.results.add_rendered_run_diagnostic(diagnostic);
             }
             WorkerEvent::WorkerFinished => {
-                self.completed_workers.insert(worker_id);
+                self.completed_workers.insert(worker_id, Instant::now());
             }
         }
         Ok(())
@@ -248,15 +249,23 @@ impl EventDispatcher {
 
     /// Whether a worker delivered its terminal event exactly once.
     pub(super) fn worker_completed(&self, worker_id: usize) -> bool {
-        self.completed_workers.contains(&worker_id)
+        self.completed_workers.contains_key(&worker_id)
+    }
+
+    /// Whether a completed worker has used up its time to exit by itself.
+    pub(super) fn exit_allowance_elapsed(&self, worker_id: usize) -> bool {
+        self.completed_workers
+            .get(&worker_id)
+            .is_some_and(|completed| completed.elapsed() >= FINISHED_WORKER_EXIT_ALLOWANCE)
     }
 
     /// Returns sorted generations that never delivered their terminal event.
     pub(super) fn missing_workers(&self) -> Vec<usize> {
         let mut missing = self
             .expected_workers
-            .difference(&self.completed_workers)
+            .iter()
             .copied()
+            .filter(|worker_id| !self.worker_completed(*worker_id))
             .collect::<Vec<_>>();
         missing.sort_unstable();
         missing
@@ -407,7 +416,7 @@ mod tests {
     };
     use rstest::rstest;
 
-    use super::EventDispatcher;
+    use super::{EventDispatcher, FINISHED_WORKER_EXIT_ALLOWANCE};
 
     fn passed_event(worker_id: usize) -> WorkerEvent {
         let name = format!("test_worker_{worker_id}");
@@ -536,7 +545,11 @@ mod tests {
                 progress.iter().filter(|&&count| count > 0).count()
             );
             assert_eq!(
-                dispatcher.completed_workers,
+                dispatcher
+                    .completed_workers
+                    .keys()
+                    .copied()
+                    .collect::<HashSet<_>>(),
                 progress
                     .iter()
                     .enumerate()
@@ -569,11 +582,33 @@ mod tests {
         assert_eq!(dispatcher.results.stats().slow(), 0);
         assert_eq!(dispatcher.results.stats().total(), 0);
         assert!(dispatcher.completed_test_keys().is_empty());
-        assert_eq!(dispatcher.completed_workers, HashSet::from([0]));
+        assert!(dispatcher.worker_completed(0));
+        assert!(!dispatcher.worker_completed(1));
         dispatcher
             .dispatch_event(1, passed_event(1))
             .expect("other worker remains active");
         assert_eq!(dispatcher.results.stats().passed(), 1);
+    }
+
+    #[test]
+    fn only_completed_workers_use_up_their_exit_allowance() {
+        let mut dispatcher = EventDispatcher::default();
+        dispatcher.register_worker(0);
+        assert!(!dispatcher.exit_allowance_elapsed(0));
+
+        dispatcher
+            .dispatch_event(0, WorkerEvent::WorkerFinished)
+            .expect("complete worker");
+        assert!(!dispatcher.exit_allowance_elapsed(0));
+
+        let completed = dispatcher
+            .completed_workers
+            .get_mut(&0)
+            .expect("completion time");
+        *completed = completed
+            .checked_sub(FINISHED_WORKER_EXIT_ALLOWANCE)
+            .expect("representable instant");
+        assert!(dispatcher.exit_allowance_elapsed(0));
     }
 
     #[rstest]

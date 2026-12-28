@@ -74,6 +74,9 @@ full suite before declaring a survivor when the affected tests pass; incomplete
 mappings also fall back to the full suite. `--full-suite` bypasses affected-test
 ordering.
 Each mutant stops at its first failing test, after any configured retries.
+Its outcome is final once its tests and fixture cleanup finish. A worker that
+cannot exit, for example because a test left a thread running, is stopped after
+one second and does not count as a timeout.
 
 | Outcome | Meaning |
 | --- | --- |
