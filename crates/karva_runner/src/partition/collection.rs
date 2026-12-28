@@ -1,10 +1,9 @@
 //! Convert collected modules into partitioning metadata.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{FunctionDurations, TestDurations};
 
 use super::pruning::StaticFilter;
 
@@ -47,7 +46,7 @@ pub(super) struct TestIdentity {
 pub(super) fn collect_test_paths_recursive(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
     filter: &mut StaticFilter<'_>,
 ) {
     collect_with_benchmark_policy(package, test_infos, previous_durations, filter, false);
@@ -57,7 +56,7 @@ pub(super) fn collect_test_paths_recursive(
 fn collect_with_benchmark_policy(
     package: &karva_collector::CollectedPackage,
     test_infos: &mut Vec<TestInfo>,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
     filter: &mut StaticFilter<'_>,
     inherited_benchmark: bool,
 ) {
@@ -81,6 +80,9 @@ fn collect_with_benchmark_policy(
                 excluded: filter.excludes(module, test_fn_def, evidence, &qualified_function),
                 function_root: qualified_function,
             });
+            let previous = previous_durations.function(&identity.function_root);
+            let whole = previous.and_then(FunctionDurations::whole);
+            let measured_case = |index| previous.and_then(|durations| durations.case(index));
             let case_count = module.count_parametrize_cases(test_fn_def);
 
             if let Some(selected) = module.selected_cases(index) {
@@ -88,7 +90,7 @@ fn collect_with_benchmark_policy(
                     let qualified_name = format!("{}[{idx}]", identity.function_root);
                     test_infos.push(TestInfo {
                         identity: Arc::clone(&identity),
-                        duration: previous_durations.get(qualified_name.as_str()).copied(),
+                        duration: measured_case(idx),
                         qualified_name,
                         case_index: Some(idx),
                     });
@@ -97,16 +99,11 @@ fn collect_with_benchmark_policy(
                 && case_count > 0
             {
                 let fallback_duration = u32::try_from(case_count).ok().and_then(|case_count| {
-                    previous_durations
-                        .get(identity.function_root.as_ref())
-                        .and_then(|duration| duration.checked_div(case_count))
+                    whole.and_then(|duration| duration.checked_div(case_count))
                 });
                 for idx in 0..case_count {
                     let qualified_name = format!("{}[{idx}]", identity.function_root);
-                    let duration = previous_durations
-                        .get(qualified_name.as_str())
-                        .copied()
-                        .or(fallback_duration);
+                    let duration = measured_case(idx).or(fallback_duration);
                     test_infos.push(TestInfo {
                         identity: Arc::clone(&identity),
                         qualified_name,
@@ -115,9 +112,7 @@ fn collect_with_benchmark_policy(
                     });
                 }
             } else {
-                let duration = previous_durations
-                    .get(identity.function_root.as_ref())
-                    .copied();
+                let duration = whole.or_else(|| previous.map(|history| history.total().0));
                 test_infos.push(TestInfo {
                     qualified_name: identity.function_root.to_string(),
                     identity,
@@ -139,8 +134,8 @@ fn collect_with_benchmark_policy(
             });
             test_infos.push(TestInfo {
                 duration: previous_durations
-                    .get(identity.function_root.as_ref())
-                    .copied(),
+                    .function(&identity.function_root)
+                    .and_then(FunctionDurations::whole),
                 qualified_name: identity.function_root.to_string(),
                 identity,
                 case_index: None,

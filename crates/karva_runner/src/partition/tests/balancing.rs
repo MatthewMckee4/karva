@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use indoc::indoc;
 use rstest::rstest;
 
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use super::super::{Partition, TestOrdering, scheduled_test_count};
 use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
@@ -21,7 +21,7 @@ fn stable_partitioning_preserves_module_order_after_grouping() {
     let (partitions, _) = partition_collected_tests(
         &package,
         2,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,
@@ -139,7 +139,7 @@ fn sub_microsecond_modules_spread_alongside_a_heavy_module() {
         ("test_e.py", "def test_cheap(): pass\n"),
         ("test_heavy.py", "def test_heavy(): pass\n"),
     ]);
-    let mut durations: HashMap<_, _> = ['a', 'b', 'c', 'd', 'e']
+    let mut durations: TestDurations = ['a', 'b', 'c', 'd', 'e']
         .into_iter()
         .map(|module| {
             (
@@ -149,7 +149,7 @@ fn sub_microsecond_modules_spread_alongside_a_heavy_module() {
         })
         .collect();
     durations.insert(
-        TestCacheKey::function_name("test_heavy::test_heavy"),
+        &TestCacheKey::function_name("test_heavy::test_heavy"),
         Duration::from_millis(10),
     );
 
@@ -186,7 +186,7 @@ fn literal_parametrize_cases_split_across_workers() {
     let (partitions, _) = partition_collected_tests(
         &package,
         2,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,
@@ -228,7 +228,7 @@ fn pytest_marks_do_not_prevent_literal_cases_from_splitting() {
     let (partitions, _) = partition_collected_tests(
         &package,
         2,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,
@@ -264,7 +264,7 @@ fn failed_first_places_cached_parametrize_case_first() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &failed,
         LastFailedSelection::All,
         FailurePriority::FailedFirst,
@@ -295,7 +295,7 @@ fn dynamic_parametrize_cases_remain_one_unit() {
     let (partitions, _) = partition_collected_tests(
         &package,
         2,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,
@@ -327,7 +327,7 @@ fn last_failed_case_selects_opaque_dynamic_parameter_function() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &last_failed,
         LastFailedSelection::LastFailed,
         FailurePriority::Normal,
@@ -353,7 +353,7 @@ fn one_literal_parametrize_case_uses_indexed_selector_and_legacy_duration() {
         @karva.tags.parametrize('value', [1])
         def test_value(value): pass
     "});
-    let durations = HashMap::from([(
+    let durations = TestDurations::from([(
         TestCacheKey::function_name("test_sample::test_value"),
         Duration::from_millis(10),
     )]);
@@ -385,7 +385,7 @@ fn literal_parametrize_cases_share_legacy_function_duration() {
         @karva.tags.parametrize('value', [0, 1, 2, 3, 4, 5])
         def test_value(value): pass
     "});
-    let durations = HashMap::from([(
+    let durations = TestDurations::from([(
         TestCacheKey::function_name("test_sample::test_value"),
         Duration::from_millis(60),
     )]);
@@ -416,7 +416,7 @@ fn failed_first_prioritizes_cached_failures_without_filtering_tests() {
         def test_c(): pass
     "});
     let last_failed = HashSet::from([TestCacheKey::function_name("test_sample::test_b")]);
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_sample::test_a"),
             Duration::from_millis(30),
@@ -468,7 +468,7 @@ fn last_failed_and_failed_first_select_and_prioritize_together() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &last_failed,
         LastFailedSelection::LastFailed,
         FailurePriority::FailedFirst,
@@ -500,7 +500,7 @@ fn failed_first_keeps_partition_selection_before_priority_ordering() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &last_failed,
         LastFailedSelection::All,
         FailurePriority::FailedFirst,
@@ -525,7 +525,7 @@ fn failed_first_reorders_across_module_groups() {
         ("test_fail.py", "def test_fail(): pass\n"),
     ]);
     let last_failed = HashSet::from([TestCacheKey::function_name("test_fail::test_fail")]);
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_pass::test_pass"),
             Duration::from_micros(1),
@@ -565,7 +565,7 @@ fn exact_case_duration_overrides_legacy_fallback() {
         @karva.tags.parametrize('value', [0, 1, 2])
         def test_value(value): pass
     "});
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_sample::test_value"),
             Duration::from_millis(60),
@@ -609,7 +609,7 @@ fn module_marks_keep_function_parametrize_atomic() {
     let (partitions, _) = partition_collected_tests(
         &package,
         2,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,

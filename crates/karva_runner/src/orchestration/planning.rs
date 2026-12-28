@@ -1,14 +1,13 @@
 //! Collection and cache inputs used to plan one controller run.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::Duration;
+use std::collections::{BTreeSet, HashSet};
 
 use anyhow::Result;
 use camino::Utf8Path;
 use karva_cache::{read_last_failed, read_recent_durations};
 use karva_collector::{CollectedPackage, CollectionSettings};
 use karva_project::Project;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use crate::collection::ParallelCollector;
 
@@ -43,18 +42,15 @@ pub(super) fn collection_settings(project: &Project) -> CollectionSettings<'_> {
     }
 }
 
-pub(super) fn previous_durations(
-    cache_dir: &Utf8Path,
-    no_cache: bool,
-) -> HashMap<TestCacheKey, Duration> {
+pub(super) fn previous_durations(cache_dir: &Utf8Path, no_cache: bool) -> TestDurations {
     if no_cache {
-        return HashMap::new();
+        return TestDurations::default();
     }
     match read_recent_durations(cache_dir) {
         Ok(durations) => durations,
         Err(err) => {
             tracing::warn!(target: "karva_runner::orchestration", "Failed to read previous test durations from cache: {err}");
-            HashMap::new()
+            TestDurations::default()
         }
     }
 }

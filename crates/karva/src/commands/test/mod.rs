@@ -5,7 +5,7 @@ mod junit;
 mod result_report;
 mod watch;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ use karva_metadata::filter::FiltersetSet;
 use karva_metadata::{CovReport, NoTestsMode, ProjectMetadata, ProjectOptionsOverrides};
 use karva_project::Project;
 use karva_project::path::absolute;
-use karva_python_semantic::{TestCacheKey, current_python_version};
+use karva_python_semantic::{TestDurations, current_python_version};
 
 use crate::ExitStatus;
 use crate::commands::coverage::combine_worker_coverage;
@@ -626,7 +626,7 @@ fn write_captured_stream(stdout: &mut Stdout, stream_name: &str, content: &str) 
 
 fn write_durations_block(
     stdout: &mut Stdout,
-    test_durations: &HashMap<TestCacheKey, Duration>,
+    test_durations: &TestDurations,
     durations: Option<usize>,
     needs_leading_blank: bool,
 ) -> Result<()> {
@@ -659,20 +659,10 @@ fn write_durations_block(
     Ok(())
 }
 
-fn sorted_test_durations(
-    test_durations: &HashMap<TestCacheKey, Duration>,
-) -> Vec<(String, Duration)> {
-    let mut function_durations = HashMap::new();
-    for (name, duration) in test_durations {
-        function_durations
-            .entry(name.test_function_name())
-            .and_modify(|total| *total += *duration)
-            .or_insert(*duration);
-    }
-
-    let mut sorted: Vec<_> = function_durations
-        .into_iter()
-        .map(|(name, duration)| (name.to_string(), duration))
+fn sorted_test_durations(test_durations: &TestDurations) -> Vec<(String, Duration)> {
+    let mut sorted: Vec<_> = test_durations
+        .functions()
+        .map(|(name, durations)| (name.to_string(), durations.total().0))
         .collect();
     sorted.sort_by(|(a_name, a_duration), (b_name, b_duration)| {
         b_duration.cmp(a_duration).then_with(|| a_name.cmp(b_name))
@@ -682,16 +672,15 @@ fn sorted_test_durations(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::time::Duration;
 
-    use karva_python_semantic::{ModulePath, QualifiedFunctionName, TestCacheKey};
+    use karva_python_semantic::{ModulePath, QualifiedFunctionName, TestCacheKey, TestDurations};
 
     use super::sorted_test_durations;
 
     #[test]
     fn sorted_test_durations_breaks_ties_by_name() {
-        let durations = HashMap::from([
+        let durations = TestDurations::from([
             (
                 TestCacheKey::function_name("test_b"),
                 Duration::from_millis(10),
@@ -720,7 +709,7 @@ mod tests {
             "test_example".to_string(),
             ModulePath::new_with_name("test.py", "tests.test".to_string()),
         );
-        let durations = HashMap::from([
+        let durations = TestDurations::from([
             (
                 TestCacheKey::parameter_case(&function, 0),
                 Duration::from_millis(10),

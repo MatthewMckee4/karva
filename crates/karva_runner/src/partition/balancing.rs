@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use karva_cli::PartitionSelection;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use super::collection::{TestInfo, collect_test_paths_recursive};
 use super::ordering::{order_tests_for_partitioning, seeded_order_key};
@@ -53,7 +53,7 @@ impl ModuleGroup {
 /// tests, so it never moves one between slices.
 pub fn select_tests(
     package: &karva_collector::CollectedPackage,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
     last_failed_cache: &HashSet<TestCacheKey>,
     last_failed: LastFailedSelection,
     partition_selection: Option<PartitionSelection>,
@@ -101,7 +101,7 @@ pub fn select_tests(
 pub fn partition_tests(
     mut test_infos: Vec<TestInfo>,
     num_workers: usize,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
     last_failed_cache: &HashSet<TestCacheKey>,
     failed_first: FailurePriority,
     test_ordering: TestOrdering,

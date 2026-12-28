@@ -1,6 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use karva_metadata::filter::FiltersetSet;
+use karva_python_semantic::TestDurations;
 use rstest::rstest;
 
 use super::super::{StaticFilter, prune_excluded_modules, select_tests};
@@ -13,7 +14,7 @@ fn drops_module<const N: usize>(files: [(&str, &str); N], filter: &str) -> bool 
     let filter = FiltersetSet::new(&[filter.to_owned()]).expect("parse filter");
     let mut tests = select_tests(
         &package,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         None,

@@ -132,7 +132,7 @@ impl EventDispatcher {
         Self {
             expected_workers: HashSet::new(),
             completed_workers: HashMap::new(),
-            results: AggregatedResults::with_capacities(test_capacity, test_case_capacity),
+            results: AggregatedResults::with_test_case_capacity(test_case_capacity),
             crashed_tests: Vec::new(),
             result_retention,
             timed_out_workers: HashMap::new(),
@@ -239,7 +239,7 @@ impl EventDispatcher {
     ///
     /// Deferred synthetic crash results are intentionally absent.
     pub(super) fn completed_test_keys(&self) -> HashSet<TestCacheKey> {
-        self.results.durations.keys().cloned().collect()
+        self.results.durations.keys().collect()
     }
 
     /// Whether a native deadline handler reported this worker exit in advance.
@@ -508,7 +508,10 @@ mod tests {
 
         let results = dispatcher.take_results();
         assert_eq!(results.test_cases.len(), 1);
-        assert_eq!(results.durations[&original_key], Duration::from_millis(6));
+        assert_eq!(
+            results.durations.get(&original_key),
+            Some(Duration::from_millis(6))
+        );
         let result = &results.test_cases[0];
         assert_eq!(result.attempts().len(), 2);
         assert_eq!(result.is_flaky_failure(), fail_on_flaky);
@@ -654,6 +657,9 @@ mod tests {
 
         let results = dispatcher.take_results();
         assert_eq!(results.stats().errors(), 1);
-        assert_eq!(results.durations[&cache_key], Duration::from_millis(5));
+        assert_eq!(
+            results.durations.get(&cache_key),
+            Some(Duration::from_millis(5))
+        );
     }
 }

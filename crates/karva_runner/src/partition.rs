@@ -7,7 +7,7 @@ mod pruning;
 mod recovery;
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use std::time::Duration;
 use balancing::partition_shuffled_tests;
 pub use balancing::{partition_tests, select_tests};
 use collection::{TestIdentity, TestInfo};
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 #[cfg(test)]
 use ordering::order_tests_for_partitioning;
 pub use pruning::{StaticFilter, prune_excluded_modules};
@@ -145,7 +145,7 @@ impl Partition {
     fn prioritize_failures(
         &mut self,
         last_failed: &HashSet<TestCacheKey>,
-        previous_durations: &HashMap<TestCacheKey, Duration>,
+        previous_durations: &TestDurations,
     ) {
         let groups = failed_fixture_groups(last_failed);
         self.tests.sort_by_cached_key(|test| {
@@ -199,14 +199,12 @@ fn is_scheduled_failure(
 
 fn scheduled_duration(
     test: &ScheduledTest,
-    previous_durations: &HashMap<TestCacheKey, Duration>,
+    previous_durations: &TestDurations,
 ) -> Option<Duration> {
-    let key = test.cache_key();
-    previous_durations.get(&key).copied().or_else(|| {
-        previous_durations
-            .get(&TestCacheKey::function_name(key.test_function_name()))
-            .copied()
-    })
+    let durations = previous_durations.function(&test.identity.function_root)?;
+    test.case_index
+        .and_then(|index| durations.case(index))
+        .or_else(|| durations.whole())
 }
 
 /// Counts controller scheduling units, expanding only statically countable cases.

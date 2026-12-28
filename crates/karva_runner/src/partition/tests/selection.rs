@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use indoc::indoc;
@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use karva_cli::PartitionSelection;
 use karva_metadata::filter::FiltersetSet;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use super::super::{Partition, StaticFilter, TestOrdering, partition_tests, select_tests};
 use super::helpers::{
@@ -24,7 +24,7 @@ fn benchmark_durations_do_not_skew_ordinary_balancing() {
         ),
         ("test_small.py", "def test_small(): pass\n"),
     ]);
-    let durations = HashMap::from([
+    let durations = TestDurations::from([
         (
             TestCacheKey::function_name("test_bench::test_micro"),
             Duration::from_secs(6),
@@ -84,7 +84,7 @@ fn benchmark_deferral_preserves_selected_cases(
         partition_collected_tests(
             &package,
             2,
-            &HashMap::new(),
+            &TestDurations::default(),
             &HashSet::new(),
             LastFailedSelection::All,
             FailurePriority::Normal,
@@ -137,7 +137,7 @@ fn partition_selection_filters_after_sorting_by_qualified_name() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         FailurePriority::Normal,
@@ -171,7 +171,7 @@ fn last_failed_filters_before_explicit_partition_selection() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &last_failed,
         LastFailedSelection::LastFailed,
         FailurePriority::Normal,
@@ -209,7 +209,7 @@ fn cached_case_roots_select_opaque_functions_without_selecting_siblings() {
     let (partitions, _) = partition_collected_tests(
         &package,
         1,
-        &HashMap::new(),
+        &TestDurations::default(),
         &failed,
         LastFailedSelection::LastFailed,
         FailurePriority::Normal,
@@ -233,7 +233,7 @@ fn filtered_worker_paths<const N: usize>(files: [(&str, &str); N], filter: &str)
     let filter = FiltersetSet::new(&[filter.to_owned()]).expect("parse filter");
     let selected = select_tests(
         &package,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         LastFailedSelection::All,
         None,
@@ -242,7 +242,7 @@ fn filtered_worker_paths<const N: usize>(files: [(&str, &str); N], filter: &str)
     let (partitions, _) = partition_tests(
         selected,
         8,
-        &HashMap::new(),
+        &TestDurations::default(),
         &HashSet::new(),
         FailurePriority::Normal,
         TestOrdering::Stable,

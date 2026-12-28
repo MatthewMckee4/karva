@@ -1,12 +1,9 @@
-use std::collections::HashMap;
-use std::hash::BuildHasher;
 use std::io::ErrorKind;
-use std::time::Duration;
 
 use anyhow::Result;
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
-use karva_python_semantic::TestCacheKey;
+use karva_python_semantic::{TestCacheKey, TestDurations};
 
 use crate::artifact::{CacheFile, read_json, write_json};
 use crate::{RUN_PREFIX, RunHash, WORKER_PREFIX, worker_folder};
@@ -155,33 +152,28 @@ fn collect_run_dirs(cache_dir: &Utf8Path) -> Result<Vec<String>> {
 ///
 /// Finds the most recent `run-{timestamp}` directory, then aggregates
 /// all durations from all worker directories within it.
-pub fn read_recent_durations(cache_dir: &Utf8Path) -> Result<HashMap<TestCacheKey, Duration>> {
+pub fn read_recent_durations(cache_dir: &Utf8Path) -> Result<TestDurations> {
     if let Some(durations) = read_json(cache_dir, CacheFile::Durations)? {
         return Ok(durations);
     }
 
     let run_dirs = collect_run_dirs(cache_dir)?;
     let Some(most_recent) = run_dirs.last() else {
-        return Ok(HashMap::new());
+        return Ok(TestDurations::default());
     };
     let run_dir = cache_dir.join(most_recent);
 
-    let mut aggregated_durations = HashMap::new();
+    let mut aggregated_durations = TestDurations::default();
     for worker_dir in list_worker_dirs(&run_dir)? {
-        if let Some(durations) =
-            read_json::<HashMap<TestCacheKey, Duration>>(&worker_dir, CacheFile::Durations)?
-        {
-            aggregated_durations.extend(durations);
+        if let Some(durations) = read_json::<TestDurations>(&worker_dir, CacheFile::Durations)? {
+            aggregated_durations.update(&durations);
         }
     }
     Ok(aggregated_durations)
 }
 
 /// Replaces the duration history used to balance the next test run.
-pub fn write_durations<S: BuildHasher>(
-    cache_dir: &Utf8Path,
-    durations: &HashMap<TestCacheKey, Duration, S>,
-) -> Result<()> {
+pub fn write_durations(cache_dir: &Utf8Path, durations: &TestDurations) -> Result<()> {
     fs::create_dir_all(cache_dir)?;
     write_json(cache_dir, CacheFile::Durations, durations)
 }
@@ -223,6 +215,8 @@ pub fn clean_cache(cache_dir: &Utf8Path) -> Result<bool> {
 mod tests {
     use std::fs;
 
+    use std::time::Duration;
+
     use super::*;
     use camino::Utf8PathBuf;
     use insta::assert_debug_snapshot;
@@ -231,7 +225,7 @@ mod tests {
         dir: &std::path::Path,
         run_name: &str,
         worker_id: usize,
-        durations: &HashMap<TestCacheKey, Duration>,
+        durations: &TestDurations,
     ) {
         let worker_dir = dir.join(run_name).join(format!("worker-{worker_id}"));
         fs::create_dir_all(&worker_dir).unwrap();
@@ -244,23 +238,23 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cache_dir = Utf8PathBuf::try_from(tmp.path().to_path_buf()).unwrap();
 
-        let mut old_durations = HashMap::new();
+        let mut old_durations = TestDurations::default();
         old_durations.insert(
-            TestCacheKey::function_name("test_old"),
+            &TestCacheKey::function_name("test_old"),
             Duration::from_millis(100),
         );
         create_cache_with_durations(tmp.path(), "run-100", 0, &old_durations);
 
-        let mut new_durations = HashMap::new();
+        let mut new_durations = TestDurations::default();
         new_durations.insert(
-            TestCacheKey::function_name("test_new"),
+            &TestCacheKey::function_name("test_new"),
             Duration::from_millis(200),
         );
         create_cache_with_durations(tmp.path(), "run-200", 0, &new_durations);
 
         let result = read_recent_durations(&cache_dir).unwrap();
-        assert!(result.contains_key("test_new"));
-        assert!(!result.contains_key("test_old"));
+        assert!(result.contains_key(&TestCacheKey::function_name("test_new")));
+        assert!(!result.contains_key(&TestCacheKey::function_name("test_old")));
     }
 
     #[test]
@@ -280,12 +274,12 @@ mod tests {
             tmp.path(),
             "run-200",
             0,
-            &HashMap::from([(
+            &TestDurations::from([(
                 TestCacheKey::function_name("legacy"),
                 Duration::from_millis(10),
             )]),
         );
-        let current = HashMap::from([(
+        let current = TestDurations::from([(
             TestCacheKey::function_name("current"),
             Duration::from_millis(20),
         )]);
