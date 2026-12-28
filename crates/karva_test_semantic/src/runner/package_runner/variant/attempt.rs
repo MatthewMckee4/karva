@@ -187,7 +187,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             && let Err(error) = capture.finish(
                 self.py,
                 self.package_runner.context,
-                Some(&settings.identity.qualified_test_name.to_string()),
+                Some(&settings.identity.qualified_name),
                 Some(attempt_number),
             )
         {

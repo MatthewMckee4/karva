@@ -26,6 +26,7 @@ terminal_size = { workspace = true }
 [dev-dependencies]
 indoc = { workspace = true }
 insta = { workspace = true, features = ["filters"] }
+rstest = { workspace = true }
 
 [lints]
 workspace = true

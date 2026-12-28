@@ -5,10 +5,10 @@
 //! and the controller applies them together once no worker is running.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::Utf8Path;
 use fs_err as fs;
 use karva_python_semantic::TestCacheKey;
 use karva_snapshot::inline::{InlineUpdate, apply_inline_updates};
@@ -18,6 +18,15 @@ use karva_snapshot::storage::write_file_atomically;
 #[derive(Default)]
 pub(super) struct InlineUpdates {
     received: Vec<ReceivedUpdate>,
+}
+
+/// Outcome of writing one run's inline snapshots.
+pub(super) struct AppliedInlineUpdates {
+    /// Contents written to each changed file, keyed by canonical path.
+    pub(super) written: HashMap<PathBuf, String>,
+
+    /// Descriptions of updates that were left unwritten.
+    pub(super) problems: Vec<String>,
 }
 
 /// One update and the execution that produced it.
@@ -49,7 +58,8 @@ impl InlineUpdates {
     /// Rewrites every updated file once and describes each update left unwritten.
     ///
     /// Paths in messages are shown relative to `cwd`.
-    pub(super) fn apply(self, cwd: &Utf8Path) -> Vec<String> {
+    pub(super) fn apply(self, cwd: &Utf8Path) -> AppliedInlineUpdates {
+        let mut written = HashMap::new();
         let mut problems = Vec::new();
         // Different import paths can name one file through symbolic links.
         let mut files: BTreeMap<PathBuf, Vec<ReceivedUpdate>> = BTreeMap::new();
@@ -65,27 +75,33 @@ impl InlineUpdates {
             };
             let source_path = &first.update.source_path;
             let display_path = source_path.strip_prefix(cwd).unwrap_or(source_path);
-            if let Err(error) = apply_to_file(file, display_path, &updates, &mut problems) {
-                problems.push(format!(
+            match apply_to_file(&file, display_path, &updates, &mut problems) {
+                Ok(Some(contents)) => {
+                    written.insert(file, contents);
+                }
+                Ok(None) => {}
+                Err(error) => problems.push(format!(
                     "failed to update inline snapshots in `{display_path}`: {error:#}"
-                ));
+                )),
             }
         }
-        problems
+        AppliedInlineUpdates { written, problems }
     }
 }
 
 /// Writes one file's updates, or fails without changing it.
 ///
+/// Returns the new contents, or `None` when the file was already up to date.
+///
 /// Call sites with contradictory values are left alone and added to `problems`.
 fn apply_to_file(
-    file: PathBuf,
+    file: &Path,
     display_path: &Utf8Path,
     updates: &[ReceivedUpdate],
     problems: &mut Vec<String>,
-) -> Result<()> {
-    let file = Utf8PathBuf::try_from(file).context("path is not valid UTF-8")?;
-    let source = fs::read_to_string(&file)?;
+) -> Result<Option<String>> {
+    let file = Utf8Path::from_path(file).context("path is not valid UTF-8")?;
+    let source = fs::read_to_string(file)?;
     if updates
         .iter()
         .any(|received| !received.update.matches_source(&source))
@@ -120,10 +136,11 @@ fn apply_to_file(
     }
 
     let updated = apply_inline_updates(&source, accepted);
-    if updated != source {
-        write_file_atomically(&file, updated.as_bytes())?;
+    if updated == source {
+        return Ok(None);
     }
-    Ok(())
+    write_file_atomically(file, updated.as_bytes())?;
+    Ok(Some(updated))
 }
 
 /// Drops values from attempts that were retried, keeping each case's latest execution.

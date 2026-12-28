@@ -7,6 +7,8 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple};
 
+use crate::utils::sys_module;
+
 const STDIN_CAPTURE_ERROR: &str = "stdin is unavailable while test output is captured";
 
 pyo3::create_exception!(karva, CapturedStdinError, pyo3::exceptions::PyRuntimeError);
@@ -205,7 +207,7 @@ impl StdinCapture {
 impl PythonOutputCapture {
     /// Redirects both Python output streams, rolling back stdout if stderr setup fails.
     pub fn start(py: Python<'_>) -> PyResult<Self> {
-        let sys = py.import(intern!(py, "sys"))?.unbind();
+        let sys = sys_module(py)?.clone().unbind();
         let sys_bound = sys.bind(py);
         let capture_stream = capture_stream_class(py)?.bind(py);
 
@@ -243,7 +245,7 @@ impl PythonOutputCapture {
     /// Flushes captured streams, restores their original objects, and returns captured text.
     pub fn finish(self, py: Python<'_>) -> PyResult<CapturedPythonOutput> {
         let sys = self.sys.bind(py);
-        flush_current_streams(sys);
+        flush_replaced_streams(sys, [&self.stdout, &self.stderr]);
 
         let restore_result = restore_stdio(sys, &self.old_stdout, &self.old_stderr, py);
         let stdout = self
@@ -271,13 +273,18 @@ pub struct CapturedPythonOutput {
     pub stderr: String,
 }
 
-fn flush_current_streams(sys: &Bound<'_, PyModule>) {
-    for stream in [intern!(sys.py(), "stdout"), intern!(sys.py(), "stderr")] {
-        if let Err(err) = sys
-            .getattr(stream)
-            .and_then(|stream| stream.call_method0(intern!(sys.py(), "flush")))
-        {
-            tracing::warn!("failed to flush captured Python {stream}: {err}");
+/// Flushes streams the test installed over the captured ones, which may still
+/// buffer output meant for them. Captured streams flush when their value is read.
+fn flush_replaced_streams(sys: &Bound<'_, PyModule>, captured: [&Py<PyAny>; 2]) {
+    let names = [intern!(sys.py(), "stdout"), intern!(sys.py(), "stderr")];
+    for (name, captured) in names.into_iter().zip(captured) {
+        if let Err(err) = sys.getattr(name).and_then(|stream| {
+            if stream.is(captured) {
+                return Ok(());
+            }
+            stream.call_method0(intern!(sys.py(), "flush")).map(|_| ())
+        }) {
+            tracing::warn!("failed to flush captured Python {name}: {err}");
         }
     }
 }
