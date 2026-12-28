@@ -526,3 +526,172 @@ def test_values(module_value, function_value):
     "
     );
 }
+
+/// Sorted lines that every worker appended to `cases.txt`.
+fn recorded_cases(context: &TestContext) -> Vec<String> {
+    let mut cases = context
+        .read_file("cases.txt")
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    cases.sort_unstable();
+    cases
+}
+
+/// Records each case with its worker, so a missed or repeated case is visible.
+const RECORDING_TEST: &str = r#"
+
+@pytest.mark.parametrize("value", VALUES)
+def test_value(value):
+    with open("cases.txt", "a", encoding="utf-8") as output:
+        output.write(f"{value}\n")
+    with open(f"worker-{os.environ['KARVA_WORKER_ID']}.txt", "a", encoding="utf-8"):
+        pass
+"#;
+
+#[test]
+fn named_constant_cases_run_once_across_workers() {
+    let context = TestContext::with_file(
+        "test_mod.py",
+        format!("import os\nimport pytest\n\nVALUES = [0, 1, 2, 3, 4, 5]\n{RECORDING_TEST}"),
+    );
+
+    assert_cmd_snapshot!(
+        context.command().args(["--num-workers=2", "--status-level=none"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 6 tests run: 6 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert_eq!(recorded_cases(&context), ["0", "1", "2", "3", "4", "5"]);
+    assert!(context.root().join("worker-0.txt").exists());
+    assert!(context.root().join("worker-1.txt").exists());
+}
+
+#[rstest]
+#[case::method("VALUES.append(3)")]
+#[case::augmented_assignment("VALUES += [3]")]
+#[case::rebinding("VALUES = [*VALUES, 3]")]
+#[case::namespace("globals()['VALUES'].append(3)")]
+#[case::dynamic_code("exec('VALUES' + '.append(3)')")]
+#[case::alias("OTHER = VALUES\nOTHER.append(3)")]
+#[case::helper("def extend(values): values.append(3)\nextend(VALUES)")]
+#[case::decorator("@pytest.mark.parametrize('value', [VALUES.append(3)])\ndef helper(value): pass")]
+fn changed_constant_cases_run_once_across_workers(#[case] change: &str) {
+    let context = TestContext::with_file(
+        "test_mod.py",
+        format!("import os\nimport pytest\n\nVALUES = [0, 1, 2]\n{change}\n{RECORDING_TEST}"),
+    );
+
+    insta::allow_duplicates! {
+        assert_cmd_snapshot!(
+            context.command().args(["--num-workers=2", "--status-level=none"]),
+            @"
+        success: true
+        exit_code: 0
+        ----- stdout -----
+        ────────────
+             Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+        ----- stderr -----
+        "
+        );
+    }
+    assert_eq!(recorded_cases(&context), ["0", "1", "2", "3"]);
+}
+
+/// An imported class reads its own module's constant, whatever the importer calls its own.
+#[test]
+fn imported_class_cases_ignore_the_importing_modules_constants() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\ncollect_imported_tests = true\n",
+        ),
+        (
+            "shared.py",
+            r#"
+import pytest
+
+VALUES = [0, 1, 2, 3]
+
+class TestShared:
+    @pytest.mark.parametrize("value", VALUES)
+    def test_value(self, value):
+        with open("cases.txt", "a", encoding="utf-8") as output:
+            output.write(f"{value}\n")
+"#,
+        ),
+        (
+            "test_mod.py",
+            "import pytest\nfrom shared import TestShared\n\nVALUES = [0, 1]\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context
+            .command()
+            .args(["test_mod.py", "--num-workers=2", "--status-level=none"]),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+    ────────────
+         Summary [TIME] 4 tests run: 4 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert_eq!(recorded_cases(&context), ["0", "1", "2", "3"]);
+}
+
+#[test]
+fn constant_resized_by_another_module_fails_before_running_cases() {
+    let context = TestContext::with_files([
+        (
+            "helper.py",
+            r#"
+import sys
+
+def extend():
+    sys._getframe(1).f_globals["VALUES"].append(3)
+"#,
+        ),
+        (
+            "test_mod.py",
+            &format!(
+                "import os\nimport helper\nimport pytest\n\nVALUES = [0, 1, 2]\nhelper.extend()\n{RECORDING_TEST}"
+            ),
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context.command_no_parallel().arg("--status-level=none"),
+        @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+
+    failures:
+
+    test_mod::test_value:
+
+    error[invalid-parametrize]: Expected 3 parameter cases from the source, but the module defined 4
+      --> test_mod.py:10:5
+       |
+    10 | def test_value(value):
+       |     ^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    assert!(!context.root().join("cases.txt").exists());
+}
