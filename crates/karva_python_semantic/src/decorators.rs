@@ -8,6 +8,12 @@ use ruff_text_size::{Ranged, TextSize};
 /// A known binding introduced by a Python import.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownBinding {
+    /// The `sys` module.
+    Sys,
+
+    /// The `six` compatibility module.
+    Six,
+
     /// The `karva` module.
     Karva,
 
@@ -295,6 +301,16 @@ impl DecoratorBindings {
         match target {
             Expr::Name(name) => self.set(&name.id, KnownBinding::Unknown),
             Expr::Attribute(attribute) => match self.latest().binding_for(&attribute.value) {
+                Some(module @ (KnownBinding::Sys | KnownBinding::Six)) => {
+                    for history in self.names.values_mut() {
+                        if history.latest.binding == module {
+                            history.record(BindingChange {
+                                position: self.position,
+                                binding: KnownBinding::Unknown,
+                            });
+                        }
+                    }
+                }
                 Some(KnownBinding::KarvaTags) if attribute.attr.as_str() == "parametrize" => {
                     self.karva_parametrize_rebound =
                         self.karva_parametrize_rebound.or(self.position);
@@ -578,6 +594,8 @@ fn known_module(module: &str) -> Option<KnownBinding> {
         "pytest" => Some(KnownBinding::Pytest),
         "karva.tags" => Some(KnownBinding::KarvaTags),
         "pytest.mark" => Some(KnownBinding::PytestMark),
+        "sys" => Some(KnownBinding::Sys),
+        "six" => Some(KnownBinding::Six),
         "typing" => Some(KnownBinding::Typing),
         "collections" => Some(KnownBinding::Collections),
         "collections.abc" => Some(KnownBinding::CollectionsAbc),
