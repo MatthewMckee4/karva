@@ -886,13 +886,16 @@ fn inherited_failure_with_long_base_uses_base_source() {
     );
 }
 
-#[test]
-fn explicitly_enabled_imported_test_classes_run_under_the_importing_module() {
+#[rstest]
+fn imported_test_classes_run_under_the_importing_module(
+    #[values(
+        "[tool.pytest.ini_options]\ncollect_imported_tests = true\n",
+        "[tool.pytest.ini_options]\ntestpaths = ['tests']\n"
+    )]
+    pyproject: &str,
+) {
     let context = TestContext::with_files([
-        (
-            "pyproject.toml",
-            "[tool.pytest.ini_options]\ncollect_imported_tests = true\n",
-        ),
+        ("pyproject.toml", pyproject),
         (
             "test_base.py",
             "class TestImported:\n    def test_case(self):\n        assert True\n",

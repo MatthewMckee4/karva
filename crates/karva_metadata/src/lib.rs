@@ -109,6 +109,9 @@ pub struct ProjectMetadata {
     /// Parsed file-level configuration before profile selection.
     config: Config,
 
+    /// Apply discovery defaults only after checking for an invocation opt-out.
+    infer_pytest_discovery: bool,
+
     /// Project-wide registered custom tags retained after profile resolution.
     tags: BTreeMap<String, String>,
 
@@ -123,6 +126,7 @@ impl ProjectMetadata {
             root,
             python_version,
             config: Config::default(),
+            infer_pytest_discovery: false,
             tags: BTreeMap::new(),
             options: Options::default(),
         }
@@ -149,6 +153,7 @@ impl ProjectMetadata {
             root: cwd.to_path_buf(),
             python_version,
             config,
+            infer_pytest_discovery: false,
             tags: BTreeMap::new(),
             options: Options::default(),
         })
@@ -160,7 +165,10 @@ impl ProjectMetadata {
         root: Utf8PathBuf,
         python_version: PythonVersion,
     ) -> Self {
-        Self::from_config(pyproject.into_karva_config(), root, python_version)
+        Self {
+            infer_pytest_discovery: pyproject.infer_pytest_discovery(),
+            ..Self::from_config(pyproject.into_karva_config(), root, python_version)
+        }
     }
 
     /// Loads a project from a parsed [`Config`].
@@ -169,6 +177,7 @@ impl ProjectMetadata {
             root,
             python_version,
             config,
+            infer_pytest_discovery: false,
             tags: BTreeMap::new(),
             options: Options::default(),
         }
@@ -304,6 +313,12 @@ impl ProjectMetadata {
         let config = std::mem::take(&mut self.config);
         self.tags = config.tags.clone();
         self.options = overrides.apply_to(config)?;
+        if self.infer_pytest_discovery {
+            let test = self.options.test.get_or_insert_default();
+            if *test.pytest_discovery.get_or_insert(true) {
+                test.collect_imported_tests.get_or_insert(true);
+            }
+        }
         Ok(())
     }
 }
@@ -496,6 +511,17 @@ mod tests {
         #[case] pytest_discovery: Option<bool>,
         #[case] expected: Option<Vec<&str>>,
     ) {
+        assert_eq!(
+            discovery_settings(pyproject, karva, pytest_discovery).python_files,
+            expected.map(|patterns| patterns.into_iter().map(str::to_owned).collect())
+        );
+    }
+
+    fn discovery_settings(
+        pyproject: &str,
+        karva: Option<&str>,
+        pytest_discovery: Option<bool>,
+    ) -> crate::settings::TestSettings {
         let root = Utf8Path::new("/workspace");
         let mut fs = InMemoryFileSystem::default();
         fs.directory(root);
@@ -515,9 +541,64 @@ mod tests {
         metadata
             .apply_overrides(&ProjectOptionsOverrides::new(None, options))
             .expect("default profile");
+        metadata.options.to_settings().test
+    }
+
+    #[rstest]
+    #[case("[tool.pytest]\ntestpaths = ['tests']", None, None, true)]
+    #[case(
+        "[tool.pytest.ini_options]\ntestpaths = 'tests'",
+        None,
+        Some(false),
+        false
+    )]
+    #[case(
+        "[tool.pytest]\ntestpaths = ['tests']\ncollect_imported_tests = false",
+        None,
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest.ini_options]\ntestpaths = 'tests'\ncollect_imported_tests = false",
+        None,
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest]\ncollect_imported_tests = true",
+        None,
+        Some(false),
+        true
+    )]
+    #[case(
+        "[tool.pytest]\ncollect_imported_tests = true",
+        Some("[profile.default.test]\ncollect-imported-tests = false"),
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest]\ntestpaths = ['tests']\n[tool.karva]",
+        None,
+        None,
+        false
+    )]
+    #[case("[tool.pytest]\ntestpaths = ['tests']", Some(""), None, false)]
+    #[case(
+        "[tool.pytest]\nminversion = '9.0'\naddopts = ['--ignore=docs_src']",
+        None,
+        None,
+        false
+    )]
+    #[case("[project]\ndependencies = ['pytest']", None, Some(true), false)]
+    fn pytest_imported_test_defaults(
+        #[case] pyproject: &str,
+        #[case] karva: Option<&str>,
+        #[case] pytest_discovery: Option<bool>,
+        #[case] expected: bool,
+    ) {
         assert_eq!(
-            metadata.options.to_settings().test.python_files,
-            expected.map(|patterns| patterns.into_iter().map(str::to_owned).collect())
+            discovery_settings(pyproject, karva, pytest_discovery).collect_imported_tests,
+            expected
         );
     }
 

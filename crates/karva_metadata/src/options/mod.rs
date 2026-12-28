@@ -464,7 +464,8 @@ pub struct TestOptions {
 
     /// Collect project-local test functions and classes explicitly imported with `from ... import ...`.
     ///
-    /// Defaults to `false` so existing projects do not run imported tests twice.
+    /// Defaults to `true` when Karva infers pytest discovery from directory-only
+    /// `testpaths`, and `false` otherwise. Overrides pytest's `collect_imported_tests`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = r"false",

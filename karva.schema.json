@@ -840,7 +840,7 @@
           ]
         },
         "collect-imported-tests": {
-          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `false` so existing projects do not run imported tests twice.",
+          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `true` when Karva infers pytest discovery from directory-only\n`testpaths`, and `false` otherwise. Overrides pytest's `collect_imported_tests`.",
           "type": [
             "boolean",
             "null"
