@@ -30,6 +30,11 @@ This is a standard Karva environment variable.
 
 Configuration profile to use, equivalent to `--profile`.
 
+### `KARVA_PYTEST_OPTIONS`
+
+JSON object mapping exact `request.config.getoption` names to values.
+Read on first option lookup in each worker.
+
 ### `KARVA_NO_TESTS`
 
 Behavior when no tests are found to run, equivalent to
