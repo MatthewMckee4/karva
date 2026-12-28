@@ -9,3 +9,6 @@ name = "markupsafe"
 
 [[project]]
 name = "blinker"
+
+[[project]]
+name = "itsdangerous"
