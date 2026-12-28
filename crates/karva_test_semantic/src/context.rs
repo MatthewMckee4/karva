@@ -101,6 +101,7 @@ impl<'a> Context<'a> {
     pub(super) fn collection_settings(&'a self) -> CollectionSettings<'a> {
         CollectionSettings {
             python_version: self.python_version,
+            python_classes: self.settings.test().python_classes.as_deref(),
             test_function_prefix: &self.settings.test().test_function_prefix,
             respect_ignore_files: self.settings.src().respect_ignore_files,
             collect_fixtures: true,

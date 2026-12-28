@@ -90,6 +90,7 @@ impl WorkspaceSourceIndex {
     ) -> Option<Self> {
         let collection_settings = CollectionSettings {
             python_version: settings.python_version,
+            python_classes: settings.python_classes.as_deref(),
             test_function_prefix: &settings.test_function_prefix,
             respect_ignore_files: true,
             collect_fixtures: true,
@@ -208,6 +209,7 @@ mod tests {
     fn settings() -> SourceAnalysisSettings {
         SourceAnalysisSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test".to_owned(),
             try_import_fixtures: false,
         }
@@ -574,6 +576,7 @@ mod tests {
     fn resolves_builtin_definition_from_external_source_module() {
         let collection_settings = CollectionSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test",
             respect_ignore_files: true,
             collect_fixtures: true,
@@ -646,6 +649,7 @@ mod tests {
     fn local_fixture_overrides_external_builtin_source() {
         let collection_settings = CollectionSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test",
             respect_ignore_files: true,
             collect_fixtures: true,

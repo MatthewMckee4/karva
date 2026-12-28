@@ -523,6 +523,7 @@ impl SubTestCommand {
                 warning_filters: (!self.warning_filters.is_empty()).then_some(self.warning_filters),
                 max_warnings: self.max_warnings,
                 test_function_prefix: self.test_prefix,
+                python_classes: None,
                 python_files: None,
                 pytest_discovery: self.pytest_discovery,
                 collect_imported_tests: None,

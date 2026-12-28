@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
+use glob::Pattern;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_parameter, walk_stmt};
 use ruff_python_ast::{Expr, Parameter, PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
@@ -133,6 +134,9 @@ pub struct CollectionSettings<'a> {
     /// The Python version to use when parsing source files.
     pub python_version: PythonVersion,
 
+    /// Pytest class prefixes and globs. None uses the default Test prefix.
+    pub python_classes: Option<&'a [String]>,
+
     /// The prefix used to identify test functions (e.g., `"test_"`).
     pub test_function_prefix: &'a str,
 
@@ -147,6 +151,20 @@ pub struct CollectionSettings<'a> {
 
     /// Whether to collect docstrings containing doctest examples.
     pub collect_doctests: bool,
+}
+
+impl CollectionSettings<'_> {
+    /// Pytest treats plain names as prefixes and wildcard patterns as full matches.
+    pub fn matches_class(&self, name: &str) -> bool {
+        let Some(patterns) = self.python_classes else {
+            return name.starts_with("Test");
+        };
+        patterns.iter().any(|pattern| {
+            name.starts_with(pattern)
+                || (pattern.contains(['*', '?', '['])
+                    && Pattern::new(pattern).is_ok_and(|glob| glob.matches(name)))
+        })
+    }
 }
 
 /// Collects tests and fixtures from a Python file.
@@ -628,7 +646,7 @@ fn imported_definitions(
                 name != "*"
                     && (base_names.contains(name)
                         || (settings.collect_imported_tests
-                            && (name.starts_with("Test")
+                            && (settings.matches_class(name)
                                 || name.starts_with(settings.test_function_prefix))))
             })
             .collect::<Vec<_>>();
@@ -825,7 +843,7 @@ fn collect_class_methods(
     factory: Option<(&str, &str)>,
 ) {
     let unittest = is_unittest_class(class, classes, options.unittest, &mut Vec::new());
-    if (!unittest && (factory.is_some() || !class_name.starts_with("Test")))
+    if (!unittest && (factory.is_some() || !options.settings.matches_class(class_name)))
         || factory.is_none() && class.body.iter().any(|statement| {
             matches!(statement, Stmt::Assign(assign)
                 if assign.targets.iter().any(|target| matches!(target, Expr::Name(name) if name.id == "__test__"))
@@ -1122,6 +1140,7 @@ mod tests {
     fn settings() -> CollectionSettings<'static> {
         CollectionSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test_",
             respect_ignore_files: true,
             collect_fixtures: false,

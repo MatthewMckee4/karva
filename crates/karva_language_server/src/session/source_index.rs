@@ -245,6 +245,7 @@ impl PreparedSourceIndex {
 
         let collection_settings = CollectionSettings {
             python_version: settings.python_version,
+            python_classes: settings.python_classes.as_deref(),
             test_function_prefix: &settings.test_function_prefix,
             respect_ignore_files,
             collect_fixtures: true,
@@ -731,6 +732,7 @@ mod tests {
         fn settings() -> SourceAnalysisSettings {
             SourceAnalysisSettings {
                 python_version: PythonVersion::PY312,
+                python_classes: None,
                 test_function_prefix: "test_".to_owned(),
                 try_import_fixtures: false,
             }
@@ -1469,6 +1471,7 @@ mod memory_tests {
             overlays,
             SourceAnalysisSettings {
                 python_version: PythonVersion::PY313,
+                python_classes: None,
                 test_function_prefix: "test".to_owned(),
                 try_import_fixtures: false,
             },

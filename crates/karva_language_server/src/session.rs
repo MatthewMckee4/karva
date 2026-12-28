@@ -182,6 +182,7 @@ impl PreparedDiagnostics {
                 project_sources,
                 SourceAnalysisSettings {
                     python_version: project.metadata().python_version(),
+                    python_classes: project.settings().test().python_classes.clone(),
                     test_function_prefix: project.settings().test().test_function_prefix.clone(),
                     try_import_fixtures: project.settings().test().try_import_fixtures,
                 },
@@ -332,6 +333,7 @@ impl PreparedSourceAnalysis {
             self.open_sources,
             SourceAnalysisSettings {
                 python_version: project.metadata().python_version(),
+                python_classes: project.settings().test().python_classes.clone(),
                 test_function_prefix: project.settings().test().test_function_prefix.clone(),
                 try_import_fixtures: project.settings().test().try_import_fixtures,
             },

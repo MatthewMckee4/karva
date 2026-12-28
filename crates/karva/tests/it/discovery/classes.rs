@@ -399,8 +399,13 @@ class TestStaticFixture:
     def setup():
         return "ready"
 
-    def test_runs(self):
-        assert True
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def config():
+        return "ready"
+
+    def test_runs(self, config):
+        assert config == "ready"
 "#,
     );
 
@@ -409,7 +414,7 @@ class TestStaticFixture:
     exit_code: 0
     ----- stdout -----
         Starting 1 test across 1 worker
-            PASS [TIME] test_classes::TestStaticFixture::test_runs
+            PASS [TIME] test_classes::TestStaticFixture::test_runs(config='ready')
     ────────────
          Summary [TIME] 1 test run: 1 passed, 0 skipped
 
@@ -1743,6 +1748,101 @@ class TestExcluded:
             PASS [TIME] test_classes::TestIncluded::test_value(value=2)
     ────────────
          Summary [TIME] 4 tests run: 2 passed, 2 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn configured_class_patterns(
+    #[values(
+        "[tool.pytest.ini_options]\npython_files = ['test/*test_*.py']\npython_classes = ['*Test', 'Spec']",
+        "[tool.pytest]\npython_classes = '*Test Spec'",
+        "[tool.pytest.ini_options]\npython_classes = []\n[tool.karva.profile.default.test]\npython-classes = ['*Test', 'Spec']"
+    )]
+    config: &str,
+) {
+    let context = TestContext::with_files([
+        ("pyproject.toml", config),
+        (
+            "test/ext/test_classes.py",
+            r#"
+class Base:
+    def test_inherited(self): pass
+
+class ParserTest(Base): pass
+
+class SpecParser:
+    def test_failure(self): assert False
+
+class TestIgnored:
+    def test_default(self): assert False
+"#,
+        ),
+    ]);
+    insta::allow_duplicates! {
+        assert_cmd_snapshot!(context.command_no_parallel().arg("."), @"
+        success: false
+        exit_code: 1
+        ----- stdout -----
+            Starting 2 tests across 1 worker
+                PASS [TIME] test.ext.test_classes::ParserTest::test_inherited
+                FAIL [TIME] test.ext.test_classes::SpecParser::test_failure
+
+        failures:
+
+        test.ext.test_classes::SpecParser::test_failure:
+
+        error[test-failure]: Test `SpecParser::test_failure` failed
+         --> test/ext/test_classes.py:8:9
+          |
+        8 |     def test_failure(self): assert False
+          |         ^^^^^^^^^^^^
+        info: Test failed here
+         --> test/ext/test_classes.py:8:5
+          |
+        8 |     def test_failure(self): assert False
+          |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+        ────────────
+             Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+        ----- stderr -----
+        ");
+    }
+}
+
+#[test]
+fn empty_class_patterns_keep_unittest_and_functions() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npython_classes = []",
+        ),
+        (
+            "test_classes.py",
+            r#"
+import unittest
+
+class TestIgnored:
+    def test_default(self): assert False
+
+class Parser(unittest.TestCase):
+    def test_case(self): pass
+
+def test_function(): pass
+"#,
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel().arg("."), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_classes::Parser::test_case
+            PASS [TIME] test_classes::test_function
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
 
     ----- stderr -----
     ");

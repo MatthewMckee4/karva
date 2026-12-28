@@ -101,7 +101,7 @@ impl PyProject {
     /// Applies supported pytest settings from the discovered project.
     pub(super) fn apply_pytest_settings(&self, config: &mut Config) {
         if let Some(pytest) = self.tool.as_ref().and_then(|tool| tool.pytest.as_ref()) {
-            pytest.apply_python_files(config);
+            pytest.apply_discovery_patterns(config);
             pytest.apply_warning_filters(config);
             pytest.apply_imported_test_collection(config);
         }

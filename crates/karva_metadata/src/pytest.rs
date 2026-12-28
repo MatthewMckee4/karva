@@ -12,6 +12,9 @@ pub struct PytestOptions {
     /// Filename patterns from native pytest TOML configuration.
     python_files: Option<PytestList>,
 
+    /// Prefixes and globs for test class names.
+    python_classes: Option<PytestList>,
+
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
 
@@ -24,6 +27,9 @@ pub struct PytestOptions {
 struct PytestIniOptions {
     /// Shell-style filename patterns for directory collection.
     python_files: Option<PytestList>,
+
+    /// Prefixes and globs for test class names.
+    python_classes: Option<PytestList>,
 
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
@@ -72,23 +78,36 @@ impl PytestOptions {
     }
 
     /// Explicit patterns take precedence over either discovery default.
-    pub(super) fn apply_python_files(&self, config: &mut Config) {
-        let Some(patterns) = self
+    pub(super) fn apply_discovery_patterns(&self, config: &mut Config) {
+        let files = self
             .python_files
             .as_ref()
-            .or_else(|| self.ini_options.as_ref()?.python_files.as_ref())
-        else {
+            .or_else(|| self.ini_options.as_ref()?.python_files.as_ref());
+        let classes = self
+            .python_classes
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.python_classes.as_ref());
+        if files.is_none() && classes.is_none() {
             return;
-        };
+        }
         let options = config
             .profile
             .entry(DEFAULT_PROFILE.to_owned())
             .or_default();
         let test = options.test.get_or_insert_default();
-        test.python_files.get_or_insert_with(|| match patterns {
-            PytestList::List(patterns) => patterns.clone(),
-            PytestList::String(line) => line.split_whitespace().map(str::to_owned).collect(),
-        });
+        for (target, patterns) in [
+            (&mut test.python_files, files),
+            (&mut test.python_classes, classes),
+        ] {
+            if let Some(patterns) = patterns {
+                target.get_or_insert_with(|| match patterns {
+                    PytestList::List(patterns) => patterns.clone(),
+                    PytestList::String(line) => {
+                        line.split_whitespace().map(str::to_owned).collect()
+                    }
+                });
+            }
+        }
     }
 
     /// Imports warning policy into the default profile without overriding an

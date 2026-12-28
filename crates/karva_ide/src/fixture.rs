@@ -1551,6 +1551,7 @@ mod tests {
             source.to_owned(),
             &SourceAnalysisSettings {
                 python_version: PythonVersion::PY312,
+                python_classes: None,
                 test_function_prefix: "test".to_owned(),
                 try_import_fixtures: false,
             },
@@ -1573,6 +1574,7 @@ mod tests {
             source.to_owned(),
             &SourceAnalysisSettings {
                 python_version: PythonVersion::PY312,
+                python_classes: None,
                 test_function_prefix: "test".to_owned(),
                 try_import_fixtures: false,
             },
@@ -1724,6 +1726,7 @@ mod tests {
             .to_owned(),
             &SourceAnalysisSettings {
                 python_version: PythonVersion::PY312,
+                python_classes: None,
                 test_function_prefix: "test".to_owned(),
                 try_import_fixtures: false,
             },
@@ -2056,6 +2059,7 @@ mod tests {
     fn settings() -> SourceAnalysisSettings {
         SourceAnalysisSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test".to_owned(),
             try_import_fixtures: false,
         }

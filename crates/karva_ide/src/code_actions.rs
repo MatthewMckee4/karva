@@ -252,6 +252,7 @@ mod tests {
             source.to_owned(),
             &SourceAnalysisSettings {
                 python_version: PythonVersion::PY313,
+                python_classes: None,
                 test_function_prefix: "test".to_owned(),
                 try_import_fixtures: false,
             },

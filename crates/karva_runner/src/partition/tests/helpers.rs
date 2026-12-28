@@ -51,6 +51,7 @@ pub(super) fn partition_collected_tests(
 pub(super) fn settings() -> CollectionSettings<'static> {
     CollectionSettings {
         python_version: PythonVersion::PY312,
+        python_classes: None,
         test_function_prefix: "test_",
         respect_ignore_files: true,
         collect_fixtures: false,

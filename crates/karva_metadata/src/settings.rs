@@ -787,6 +787,10 @@ pub struct TestSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub python_files: Option<Vec<String>>,
 
+    /// Effective class name prefixes and globs, defaulting to the Test prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub python_classes: Option<Vec<String>>,
+
     /// Prefix identifying Python test functions during syntax collection.
     pub test_function_prefix: String,
 
