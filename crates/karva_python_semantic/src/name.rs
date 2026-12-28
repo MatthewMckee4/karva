@@ -76,7 +76,8 @@ pub struct TestCacheKey(String);
 impl TestCacheKey {
     /// Creates a function-level key.
     fn function(function: &QualifiedFunctionName) -> Self {
-        Self(function.to_string())
+        let module = function.module_path.module_name();
+        Self([module, "::", &function.function_name].concat())
     }
 
     /// Creates a function-level key from its serialized name.
@@ -231,22 +232,28 @@ impl QualifiedTestName {
         self.case
     }
 
+    /// Returns the displayed name in one allocation, for use on every test.
+    pub fn full_name(&self) -> String {
+        let module = self.function_name.module_path.module_name();
+        let function = self.function_name.function_name();
+        self.parameters.as_ref().map_or_else(
+            || [module, "::", function].concat(),
+            |parameters| [module, "::", function, "(", parameters, ")"].concat(),
+        )
+    }
+
     /// Returns the worker's cache key independently of its rendered case name.
     pub fn cache_key(&self) -> TestCacheKey {
         self.case.map_or_else(
             || TestCacheKey::function(&self.function_name),
-            |case| case.cache_key(&self.function_name),
+            |case| case.cache_key(TestCacheKey::function(&self.function_name)),
         )
     }
 }
 
 impl std::fmt::Display for QualifiedTestName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.function_name)?;
-        if let Some(parameters) = &self.parameters {
-            write!(f, "({parameters})")?;
-        }
-        Ok(())
+        f.write_str(&self.full_name())
     }
 }
 
