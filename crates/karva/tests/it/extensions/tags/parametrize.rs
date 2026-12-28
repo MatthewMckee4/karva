@@ -1442,28 +1442,30 @@ def test_value(value):
 }
 
 #[test]
-fn test_parametrize_with_missing_fixture_reports_base_test_once() {
+fn test_parametrize_with_missing_fixture_reports_each_case() {
     let test_context = TestContext::with_file(
         "test.py",
         r#"
 import pytest
 
-@pytest.mark.parametrize("value", range(3))
+@pytest.mark.parametrize("value", [1, 1], ids=["first", "second"])
 def test_example(value, plugin_fixture):
     plugin_fixture.check(value)
 "#,
     );
 
-    assert_cmd_snapshot!(test_context.command(), @"
+    assert_cmd_snapshot!(test_context.command().arg("--result-output=results.json"), @"
     success: false
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-           ERROR [TIME] test::test_example
+           ERROR [TIME] test::test_example(first)
+           ERROR [TIME] test::test_example(second)
 
     failures:
 
-    test::test_example:
+    test::test_example(first):
+    test::test_example(second):
 
     error[missing-fixtures]: Test `test_example` has missing fixtures
      --> test.py:5:5
@@ -1473,10 +1475,23 @@ def test_example(value, plugin_fixture):
     info: Missing fixtures: `plugin_fixture`
 
     ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+         Summary [TIME] 2 tests run: 0 passed, 2 errors, 0 skipped
 
     ----- stderr -----
     ");
+    let report: serde_json::Value =
+        serde_json::from_str(&test_context.read_file("results.json")).expect("valid report");
+    let tests = report["tests"].as_array().expect("tests");
+    assert_eq!(tests.len(), 2);
+    let index = |name: &str| {
+        let case = tests
+            .iter()
+            .find(|case| case["full_name"] == name)
+            .expect("reported case");
+        case["parameter_indices"]["value"].as_u64()
+    };
+    assert_eq!(index("test::test_example(first)"), Some(0));
+    assert_eq!(index("test::test_example(second)"), Some(1));
 }
 
 #[test]
@@ -1501,11 +1516,15 @@ def test_example(value, plugin_fixture):
     exit_code: 1
     ----- stdout -----
         Starting 1 test across 1 worker
-           ERROR [TIME] test::test_example
+           ERROR [TIME] test::test_example(value=0)
+           ERROR [TIME] test::test_example(value=1)
+           ERROR [TIME] test::test_example(value=2)
 
     failures:
 
-    test::test_example:
+    test::test_example(value=0):
+    test::test_example(value=1):
+    test::test_example(value=2):
 
     error[missing-fixtures]: Test `test_example` has missing fixtures
      --> test.py:9:5
@@ -1515,7 +1534,7 @@ def test_example(value, plugin_fixture):
     info: Missing fixtures: `plugin_fixture`
 
     ────────────
-         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+         Summary [TIME] 3 tests run: 0 passed, 3 errors, 0 skipped
 
     ----- stderr -----
     ");
