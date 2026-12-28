@@ -7,6 +7,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use fs_err as fs;
 use karva_collector::{CollectedDoctest, DoctestTarget};
 use karva_python_semantic::ModulePath;
+use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFunction, PyModule, PyType};
 use ruff_python_ast::visitor::source_order::{self, SourceOrderVisitor};
@@ -579,7 +580,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     .valid_classes
                     .entry(class_name.to_owned())
                     .or_insert_with(|| match validate_test_class(&class, class_name) {
-                        Ok(unittest) => Some(unittest),
+                        Ok(unittest) => unittest,
                         Err(error) => {
                             self.issues
                                 .push(DiscoveryIssue::Error(DiscoveryError::Import {
@@ -1357,8 +1358,15 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
         .ok()
 }
 
-/// Reject class features that would silently change test behavior if skipped.
-fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<bool, String> {
+/// Return whether the class uses unittest, or exclude it when an inherited
+/// or computed pytest collection flag disables it at import time.
+fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<Option<bool>, String> {
+    match class.getattr("__test__").and_then(|flag| flag.is_truthy()) {
+        Ok(false) => return Ok(None),
+        Ok(true) => {}
+        Err(error) if error.is_instance_of::<PyAttributeError>(class.py()) => {}
+        Err(error) => return Err(format!("cannot read `{name}.__test__`: {error}")),
+    }
     let object = class.py().get_type::<PyAny>();
     for key in ["__init__", "__new__"] {
         if class
@@ -1377,14 +1385,14 @@ fn validate_test_class(class: &Bound<'_, PyAny>, name: &str) -> Result<bool, Str
                     .cast::<PyType>()
                     .is_ok_and(|ty| ty.is_subclass(&case).unwrap_or(false))
             {
-                return Ok(true);
+                return Ok(Some(true));
             }
             return Err(format!(
                 "test class `{name}` defines a custom constructor. Move setup into fixtures."
             ));
         }
     }
-    Ok(false)
+    Ok(Some(false))
 }
 
 /// Recent pytest versions wrap fixtures in a dedicated class. Earlier versions use functions.

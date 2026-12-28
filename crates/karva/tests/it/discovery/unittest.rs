@@ -50,6 +50,18 @@ class Arithmetic(Base):
     def test_body(self):
         self.assertEqual(self.value, 42)
 
+class Visibility:
+    def __get__(self, obj, owner):
+        return not owner.__name__.startswith("_")
+
+class _Hidden(ut.TestCase):
+    __test__ = Visibility()
+    def test_hidden(self):
+        self.fail("computed __test__ should exclude this class")
+
+class HiddenChild(Base):
+    pass
+
 class Other(ut.TestCase):
     @ut.skip("disabled")
     def test_disabled(self):
@@ -83,7 +95,7 @@ def test_ordinary():
     success: true
     exit_code: 0
     ----- stdout -----
-        Starting 7 tests across 1 worker
+        Starting 9 tests across 1 worker
             PASS [TIME] test_cases::Arithmetic::testInherited
             PASS [TIME] test_cases::Arithmetic::test_body
             PASS [TIME] test_cases::Other::test_expected
