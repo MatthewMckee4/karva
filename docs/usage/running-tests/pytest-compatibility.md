@@ -14,8 +14,9 @@ returns exit code 1 when it finds a known compatibility gap, which makes it
 suitable for a migration check in CI.
 
 The checker reports unsupported class members and `request` attributes,
-pytest hooks, and `pytest_plugins`. It flags files it cannot parse or decode as
-UTF-8 and keeps checking the remaining files.
+pytest hooks, `pytest_plugins`, and AnyIO's plugin-driven `pytest.mark.anyio`
+backend parametrization. It flags files it cannot parse or decode as UTF-8 and
+keeps checking the remaining files.
 
 A clean result means no known static patterns were found. It does not prove a
 suite has identical runtime behaviour, and dynamically generated tests and
