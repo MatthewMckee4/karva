@@ -611,7 +611,7 @@ fn restores_registries_however_they_appear(#[values(10, 3000)] modules: usize) {
     let context = TestContext::new();
     context.write_file(
         "test.py",
-        &r#"
+        r#"
 import os
 import sys
 import types
