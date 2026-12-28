@@ -1,0 +1,4 @@
+cramjam-pure-rust==2.15.1
+hypothesis==6.179.0
+numpy==2.5.5
+pytest-benchmark==5.3.1

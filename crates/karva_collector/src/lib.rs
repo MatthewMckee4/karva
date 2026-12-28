@@ -21,7 +21,7 @@ mod models;
 mod parametrize;
 mod static_results;
 
-pub use compatibility::{CompatibilityFinding, check_pytest_file};
+pub use compatibility::{CompatibilityFinding, PytestCompatibility};
 pub use constants::SequenceConstants;
 pub use imports::project_import_paths;
 pub use models::{
@@ -142,7 +142,7 @@ pub struct CollectionSettings<'a> {
     /// Whether to collect fixture function definitions in addition to test functions.
     pub collect_fixtures: bool,
 
-    /// Whether to collect project-local test classes explicitly imported by a test module.
+    /// Whether to collect project-local test functions and classes explicitly imported by a test module.
     pub collect_imported_tests: bool,
 
     /// Whether to collect docstrings containing doctest examples.
@@ -175,7 +175,7 @@ pub fn collect_file(
         return Ok(None);
     };
     let module_body = parsed.into_suite();
-    let imported_classes = imported_class_definitions(path, cwd, &module_body, settings);
+    let imports = imported_definitions(path, cwd, &module_body, settings);
 
     Ok(Some(collect_source_from_body(
         module_path,
@@ -183,7 +183,7 @@ pub fn collect_file(
         settings,
         function_names,
         module_body.into_boxed_slice(),
-        &imported_classes,
+        &imports,
     )))
 }
 
@@ -213,28 +213,28 @@ pub fn collect_file_for_scheduling(
     };
     let is_valid = parsed.has_valid_syntax();
     let body = parsed.into_suite();
-    let imported_classes = imported_class_definitions(path, cwd, &body, settings);
+    let imports = imported_definitions(path, cwd, &body, settings);
 
     let module_path = ModulePath::new(path, cwd).expect("module path was checked above");
-    Ok(Some(collect_source_for_scheduling_with_imported_classes(
+    Ok(Some(collect_source_for_scheduling_with_imports(
         module_path,
         &source_text,
         settings,
         function_names,
         is_valid,
         &body,
-        &imported_classes,
+        &imports,
     )))
 }
 
-fn collect_source_for_scheduling_with_imported_classes(
+fn collect_source_for_scheduling_with_imports(
     module_path: ModulePath,
     source_text: &str,
     settings: &CollectionSettings,
     function_names: &[String],
     is_valid: bool,
     module_body: &[Stmt],
-    imported_classes: &[(String, StmtClassDef, SourceFile)],
+    imports: &ImportedDefinitions,
 ) -> CollectedModule {
     let module_type: ModuleType = module_path.path().into();
     let function_names: HashSet<&str> = function_names.iter().map(String::as_str).collect();
@@ -258,8 +258,8 @@ fn collect_source_for_scheduling_with_imported_classes(
     if !is_valid {
         static_results.mark(NameEvidence::Unknown);
     }
-    let classes = module_classes_with_imports(module_body, imported_classes);
-    let imported_sources = imported_class_sources(imported_classes);
+    let classes = module_classes_with_imports(module_body, &imports.classes);
+    let imported_sources = imported_class_sources(&imports.classes);
     let unittest = unittest_aliases(module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
@@ -278,9 +278,12 @@ fn collect_source_for_scheduling_with_imported_classes(
         module_body,
         &classes,
         &imported_options,
-        imported_classes,
+        &imports.classes,
     );
     for statement in module_body {
+        if imports.collect_function(statement, &mut collected_module, &function_names, true) {
+            continue;
+        }
         collect_local_class(
             &mut collected_module,
             statement,
@@ -361,16 +364,6 @@ fn collect_source_with_module_path(
     settings: &CollectionSettings,
     function_names: &[String],
 ) -> Option<CollectedModule> {
-    collect_source_with_imported_classes(module_path, source_text, settings, function_names, &[])
-}
-
-fn collect_source_with_imported_classes(
-    module_path: ModulePath,
-    source_text: String,
-    settings: &CollectionSettings,
-    function_names: &[String],
-    imported_classes: &[(String, StmtClassDef, SourceFile)],
-) -> Option<CollectedModule> {
     let parse_options =
         ParseOptions::from(Mode::Module).with_target_version(settings.python_version);
     let parsed = parse_unchecked(&source_text, parse_options).try_into_module()?;
@@ -380,7 +373,7 @@ fn collect_source_with_imported_classes(
         settings,
         function_names,
         parsed.into_suite().into_boxed_slice(),
-        imported_classes,
+        &ImportedDefinitions::default(),
     ))
 }
 
@@ -390,7 +383,7 @@ fn collect_source_from_body(
     settings: &CollectionSettings,
     function_names: &[String],
     module_body: Box<[Stmt]>,
-    imported_classes: &[(String, StmtClassDef, SourceFile)],
+    imports: &ImportedDefinitions,
 ) -> CollectedModule {
     let module_type: ModuleType = module_path.path().into();
 
@@ -408,8 +401,8 @@ fn collect_source_from_body(
 
     let constants = SequenceConstants::new(&module_body);
     let mut bindings = DecoratorBindings::default();
-    let classes = module_classes_with_imports(&module_body, imported_classes);
-    let imported_sources = imported_class_sources(imported_classes);
+    let classes = module_classes_with_imports(&module_body, &imports.classes);
+    let imported_sources = imported_class_sources(&imports.classes);
     let unittest = unittest_aliases(&module_body);
     // Imported classes read their own module's globals, not this module's constants.
     let imported_constants = SequenceConstants::default();
@@ -428,9 +421,12 @@ fn collect_source_from_body(
         &module_body,
         &classes,
         &imported_options,
-        imported_classes,
+        &imports.classes,
     );
     for statement in &module_body {
+        if imports.collect_function(statement, &mut collected_module, &function_names, false) {
+            continue;
+        }
         collect_local_class(
             &mut collected_module,
             statement,
@@ -508,16 +504,102 @@ fn module_classes_with_imports<'a>(
     classes
 }
 
-/// Load project-local classes named by `from ... import ...` statements.
-///
-/// This deliberately stays syntax-only. Runtime import behavior remains the source of truth
-/// during discovery, while these definitions let collection include inherited test methods.
-fn imported_class_definitions(
+/// Project-local definitions reachable through explicit imports. Functions are
+/// keyed by their final binding in the importing module.
+#[derive(Default)]
+struct ImportedDefinitions {
+    classes: Vec<(String, StmtClassDef, SourceFile)>,
+    functions: HashMap<String, (TextSize, StmtFunctionDef, SourceFile)>,
+}
+
+impl ImportedDefinitions {
+    fn remove_shadowed_functions(&mut self, statement: &Stmt) {
+        if self.functions.is_empty() {
+            return;
+        }
+        match statement {
+            Stmt::FunctionDef(function) => {
+                self.functions.remove(function.name.as_str());
+            }
+            Stmt::ClassDef(class) => {
+                self.functions.remove(class.name.as_str());
+            }
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let name = alias.asname.as_ref().map_or_else(
+                        || alias.name.as_str().split('.').next().unwrap_or_default(),
+                        |name| name.as_str(),
+                    );
+                    self.functions.remove(name);
+                }
+            }
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    self.functions
+                        .remove(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+                }
+            }
+            Stmt::Assign(assign) => {
+                for target in &assign.targets {
+                    if let Expr::Name(name) = target {
+                        self.functions.remove(name.id.as_str());
+                    }
+                }
+            }
+            Stmt::AnnAssign(assign) if assign.value.is_some() => {
+                if let Expr::Name(name) = &*assign.target {
+                    self.functions.remove(name.id.as_str());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Emit imports in source order and skip local definitions replaced by a later import.
+    fn collect_function(
+        &self,
+        statement: &Stmt,
+        module: &mut CollectedModule,
+        names: &HashSet<&str>,
+        scheduling: bool,
+    ) -> bool {
+        if self.functions.is_empty() {
+            return false;
+        }
+        if let Stmt::FunctionDef(function) = statement {
+            return self.functions.contains_key(function.name.as_str());
+        }
+        let Stmt::ImportFrom(import) = statement else {
+            return false;
+        };
+        for alias in &import.names {
+            let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+            let Some((offset, function, source)) = self.functions.get(name) else {
+                continue;
+            };
+            if *offset != alias.start() || (!names.is_empty() && !names.contains(name)) {
+                continue;
+            }
+            let mut function = function.clone();
+            if scheduling {
+                function.body.clear();
+            }
+            let index = module.test_function_defs.len();
+            module.add_test_function_def(function, None);
+            module.set_test_function_selector(index, name.to_owned());
+            module.set_test_function_source(index, source.clone());
+        }
+        false
+    }
+}
+
+/// Load explicit test imports and base classes without executing Python.
+fn imported_definitions(
     path: &Utf8PathBuf,
     cwd: &Utf8Path,
     body: &[Stmt],
     settings: &CollectionSettings,
-) -> Vec<(String, StmtClassDef, SourceFile)> {
+) -> ImportedDefinitions {
     let mut base_names = HashSet::new();
     for statement in body {
         let Stmt::ClassDef(class) = statement else {
@@ -529,13 +611,12 @@ fn imported_class_definitions(
             }
         }
     }
-    if base_names.is_empty() {
-        if !settings.collect_imported_tests {
-            return Vec::new();
-        }
+    let mut definitions = ImportedDefinitions::default();
+    if base_names.is_empty() && !settings.collect_imported_tests {
+        return definitions;
     }
-    let mut classes = Vec::new();
     for statement in body {
+        definitions.remove_shadowed_functions(statement);
         let Stmt::ImportFrom(import) = statement else {
             continue;
         };
@@ -543,15 +624,12 @@ fn imported_class_definitions(
             .names
             .iter()
             .filter(|alias| {
-                alias.name.as_str() != "*"
-                    && (base_names.contains(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+                let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                name != "*"
+                    && (base_names.contains(name)
                         || (settings.collect_imported_tests
-                            && alias
-                                .asname
-                                .as_ref()
-                                .unwrap_or(&alias.name)
-                                .as_str()
-                                .starts_with("Test")))
+                            && (name.starts_with("Test")
+                                || name.starts_with(settings.test_function_prefix))))
             })
             .collect::<Vec<_>>();
         if aliases.is_empty() {
@@ -596,20 +674,52 @@ fn imported_class_definitions(
         };
         let imported_source_file =
             SourceFileBuilder::new(candidate_path.as_str(), imported_source).finish();
+        let mut bindings = None;
         for alias in aliases {
             let local_name = alias.asname.as_ref().unwrap_or(&alias.name);
-            let Some(class) = imported_body.iter().find_map(|statement| match statement {
-                Stmt::ClassDef(class) if class.name.as_str() == alias.name.as_str() => {
-                    Some(class.clone())
+            for statement in imported_body.iter().rev() {
+                match statement {
+                    Stmt::ClassDef(class) if class.name.as_str() == alias.name.as_str() => {
+                        definitions.classes.push((
+                            local_name.to_string(),
+                            class.clone(),
+                            imported_source_file.clone(),
+                        ));
+                        break;
+                    }
+                    Stmt::FunctionDef(function)
+                        if function.name.as_str() == alias.name.as_str() =>
+                    {
+                        if settings.collect_imported_tests
+                            && local_name
+                                .as_str()
+                                .starts_with(settings.test_function_prefix)
+                            && !is_fixture_function_with_bindings(
+                                function,
+                                bindings
+                                    .get_or_insert_with(|| {
+                                        DecoratorBindings::from_statements(&imported_body)
+                                    })
+                                    .before(function.start()),
+                            )
+                        {
+                            definitions.functions.insert(
+                                local_name.to_string(),
+                                (
+                                    alias.start(),
+                                    function.clone(),
+                                    imported_source_file.clone(),
+                                ),
+                            );
+                        }
+                        break;
+                    }
+                    _ => {}
                 }
-                _ => None,
-            }) else {
-                continue;
-            };
-            classes.push((local_name.to_string(), class, imported_source_file.clone()));
+            }
         }
     }
-    classes
+    definitions
 }
 
 /// Include re-exports such as `from tests.unittest import TestCase`.
@@ -1795,6 +1905,54 @@ class Thing:
         assert_eq!(
             function_names(&scheduled.test_function_defs),
             ["test_inherited", "test_overridden", "test_local"]
+        );
+    }
+
+    #[test]
+    fn imported_functions_select_the_final_alias_in_both_collection_phases() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let root = Utf8PathBuf::from_path_buf(temp_dir.path().to_path_buf())
+            .expect("temp path should be UTF-8");
+        let imported = root.join("helpers.py");
+        let test_file = root.join("test_importer.py");
+        fs::write(&imported, "def first(): pass\ndef second(): pass\n").expect("write helpers");
+        fs::write(
+            &test_file,
+            indoc! {"
+            def test_alias(): pass
+            from helpers import first as test_alias, first as test_other
+            from helpers import second as test_alias
+        "},
+        )
+        .expect("write importer");
+        let settings = CollectionSettings {
+            collect_imported_tests: true,
+            ..settings()
+        };
+        let names = ["test_alias".to_owned()];
+        let scheduled = collect_file_for_scheduling(&test_file, &root, &settings, &names)
+            .expect("schedule")
+            .expect("module");
+        let full = collect_file(&test_file, &root, &settings, &names)
+            .expect("collect")
+            .expect("module");
+        assert_eq!(function_names(&scheduled.test_function_defs), ["second"]);
+        assert_eq!(function_names(&full.test_function_defs), ["second"]);
+        assert_eq!(
+            scheduled.test_selector(0, &scheduled.test_function_defs[0]),
+            "test_alias"
+        );
+        assert_eq!(
+            full.test_selector(0, &full.test_function_defs[0]),
+            "test_alias"
+        );
+        assert_eq!(
+            full.test_function_selectors
+                .as_ref()
+                .and_then(|s| s.source(0))
+                .expect("source")
+                .name(),
+            imported.as_str()
         );
     }
 

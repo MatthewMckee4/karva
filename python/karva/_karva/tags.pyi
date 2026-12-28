@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from typing import ParamSpec, TypeVar, overload
 
 from karva._karva import Tags, TestFunction
@@ -15,8 +15,8 @@ class _CustomTagBuilder:
 def __getattr__(name: str, /) -> _CustomTagBuilder: ...
 def parametrize(
     arg_names: Sequence[str] | str,
-    arg_values: Sequence[Sequence[object]] | Sequence[object],
-    ids: Sequence[str | None] | Callable[[object], object | None] | None = ...,
+    arg_values: Iterable[object],
+    ids: Iterable[str | int | None] | Callable[[object], object | None] | None = ...,
     *,
     indirect: bool | Sequence[str] = ...,
     scope: str | None = ...,

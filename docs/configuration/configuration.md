@@ -1084,9 +1084,9 @@ Invoke benchmark callables once without warmup, calibration, or sampling.
 
 #### `collect-imported-tests`
 
-Collect test classes explicitly imported with `from module import TestClass`.
+Collect project-local test functions and classes explicitly imported with `from ... import ...`.
 
-Defaults to `false` so existing projects do not run imported classes twice.
+Defaults to `false` so existing projects do not run imported tests twice.
 
 **Default value**: `false`
 

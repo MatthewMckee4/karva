@@ -647,24 +647,43 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     class_fixtures,
                 )
             } else {
-                (
-                    match py_module.getattr(stmt_function_def.name.to_string()) {
-                        Ok(function) => function,
-                        Err(error) => {
+                let function = match py_module.getattr(selector.as_str()) {
+                    Ok(function) => function,
+                    Err(error)
+                        if source_file.is_some()
+                            && error.is_instance_of::<PyAttributeError>(self.py) =>
+                    {
+                        return;
+                    }
+                    Err(error) => {
+                        self.issues
+                            .push(DiscoveryIssue::Error(DiscoveryError::Import {
+                                module_name: self.module.name().to_string(),
+                                reason: format!(
+                                    "test function `{selector}` could not be resolved: {error}"
+                                ),
+                            }));
+                        return;
+                    }
+                };
+                if source_file.is_some() {
+                    if !function.is_callable() {
+                        return;
+                    }
+                    match test_enabled(&function, &selector) {
+                        Ok(true) => {}
+                        Ok(false) => return,
+                        Err(reason) => {
                             self.issues
                                 .push(DiscoveryIssue::Error(DiscoveryError::Import {
                                     module_name: self.module.name().to_string(),
-                                    reason: format!(
-                                        "test function `{}` could not be resolved: {error}",
-                                        stmt_function_def.name
-                                    ),
+                                    reason,
                                 }));
                             return;
                         }
-                    },
-                    None,
-                    Rc::from([]),
-                )
+                    }
+                }
+                (function, None, Rc::from([]))
             };
         match DiscoveredTestFunction::new_function(
             self.py,
@@ -703,7 +722,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                         for unknown in unknown {
                             self.issues
                                 .push(DiscoveryIssue::Error(DiscoveryError::UnknownTag {
-                                    source_file: self.module.source_file(),
+                                    source_file: test_function.source_file().clone(),
                                     name: unknown.name,
                                     range: unknown.range,
                                     suggestion: unknown.suggestion,
@@ -1201,7 +1220,11 @@ pub fn discover(
             visitor
                 .issues
                 .push(DiscoveryIssue::Error(DiscoveryError::GeneratorTest {
-                    source_file: visitor.module.source_file(),
+                    source_file: selectors
+                        .as_ref()
+                        .and_then(|s| s.source(index))
+                        .cloned()
+                        .unwrap_or_else(|| visitor.module.source_file()),
                     definition: Rc::new(test_function_def),
                 }));
             continue;
@@ -1382,6 +1405,15 @@ fn function_first_line(function: &Bound<'_, PyAny>) -> Option<usize> {
         .ok()
 }
 
+/// Pytest collects an object unless its runtime `__test__` flag is false.
+fn test_enabled(object: &Bound<'_, PyAny>, name: &str) -> Result<bool, String> {
+    match object.getattr("__test__").and_then(|flag| flag.is_truthy()) {
+        Ok(enabled) => Ok(enabled),
+        Err(error) if error.is_instance_of::<PyAttributeError>(object.py()) => Ok(true),
+        Err(error) => Err(format!("cannot read `{name}.__test__`: {error}")),
+    }
+}
+
 /// Return whether the class uses unittest, or exclude it when an inherited
 /// or computed pytest collection flag disables it at import time.
 fn validate_test_class(
@@ -1399,11 +1431,8 @@ fn validate_test_class(
             return Ok(None);
         }
     }
-    match class.getattr("__test__").and_then(|flag| flag.is_truthy()) {
-        Ok(false) => return Ok(None),
-        Ok(true) => {}
-        Err(error) if error.is_instance_of::<PyAttributeError>(class.py()) => {}
-        Err(error) => return Err(format!("cannot read `{name}.__test__`: {error}")),
+    if !test_enabled(class, name)? {
+        return Ok(None);
     }
     let object = class.py().get_type::<PyAny>();
     for key in ["__init__", "__new__"] {
