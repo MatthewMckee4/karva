@@ -7,7 +7,9 @@ use karva_diagnostic::{CapturedTestOutput, TestExecutionAttempt, TestExecutionOu
 use pyo3::prelude::*;
 
 use crate::diagnostic::unhandled_exception_diagnostic;
+use crate::discovery::models::function::MethodAttempt;
 use crate::extensions::functions::snapshot::set_snapshot_context;
+use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use crate::utils::{run_async_test_with_timeout, run_coroutine};
 use crate::warnings::{WarningCapture, warning_capture_error};
 
@@ -45,6 +47,9 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             output_capture,
             warning_capture,
             benchmark_setup,
+            method_attempt,
+            method_setup_error,
+            method_setup_ran,
         } = prepared;
         let shared_output =
             if !settings.execution.is_async && settings.execution.timeout_seconds.is_some() {
@@ -62,12 +67,34 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             };
 
         let benchmark_active = benchmark_setup.is_some();
-        let body = match setup_result {
-            Ok(()) => self.execute_test_body(
+        let method_setup_succeeded = method_setup_error.is_none();
+        let body = match (method_setup_error, setup_result) {
+            (Some(error), _) => {
+                let outcome = if is_skip_exception(self.py, &error) {
+                    TestExecutionOutcome::Skipped {
+                        reason: extract_skip_reason(self.py, &error),
+                    }
+                } else {
+                    TestExecutionOutcome::error(crate::diagnostic::test_failure_diagnostic(
+                        self.py,
+                        self.input.test.definition(),
+                        &FixtureArguments::default(),
+                        &error,
+                        self.package_runner.context.is_verbose(),
+                    ))
+                };
+                AttemptBody {
+                    outcome,
+                    call_duration: Duration::ZERO,
+                    retryable: false,
+                }
+            }
+            (None, Ok(())) => self.execute_test_body(
                 settings,
                 test_name_env_result,
                 attempt_env_result.and(benchmark_setup.unwrap_or(Ok(()))),
                 &function_arguments,
+                method_attempt.as_ref(),
                 super::timeout::TimeoutAttempt {
                     attempt_number,
                     setup_duration,
@@ -75,7 +102,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     shared_output,
                 },
             ),
-            Err(error) => {
+            (None, Err(error)) => {
                 let outcome = skipped_setup.unwrap_or_else(|| error.into_outcome());
                 AttemptBody {
                     retryable: !outcome.is_skipped(),
@@ -91,6 +118,20 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let mut finalizer_diagnostics = self
             .package_runner
             .clean_up_test_attempt(self.py, function_finalizers.as_ref());
+        if let Some(method) = method_attempt
+            && method_setup_ran
+            && method_setup_succeeded
+            && let Some(teardown) = method.teardown
+            && let Err(error) = call_xunit_hook(self.py, &teardown, &method.callable)
+        {
+            finalizer_diagnostics.push(crate::diagnostic::test_failure_diagnostic(
+                self.py,
+                self.input.test.definition(),
+                &FixtureArguments::default(),
+                &error,
+                self.package_runner.context.is_verbose(),
+            ));
+        }
         for guard in request_guards {
             guard.deactivate();
         }
@@ -191,6 +232,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         test_name_env_result: &PyResult<()>,
         attempt_env_result: PyResult<()>,
         function_arguments: &crate::runner::FixtureArguments,
+        method_attempt: Option<&MethodAttempt>,
         timeout_attempt: super::timeout::TimeoutAttempt<'_>,
     ) -> AttemptBody {
         set_snapshot_context(
@@ -206,30 +248,32 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             if let Err(error) = &settings.execution.async_patch_result {
                 return Err(error.clone_ref(self.py));
             }
-            let function = self.input.test.callable_for_attempt(self.py)?;
+            let callable = method_attempt
+                .map(|method| method.callable.clone_ref(self.py))
+                .unwrap_or_else(|| self.input.test.py_function.clone_ref(self.py));
             let kwargs = if function_arguments.is_empty() {
                 None
             } else {
                 Some(function_arguments.to_kwargs(self.py)?)
             };
-            Ok((function, kwargs))
+            Ok((callable, kwargs))
         });
         let eligible_for_expect_fail = prepared_call.is_ok();
         let (test_result, call_duration) = match prepared_call {
-            Ok((function, keyword_arguments)) => {
+            Ok((callable, keyword_arguments)) => {
                 let call_start = Instant::now();
                 let result = if let Some(seconds) = settings.execution.timeout_seconds {
                     if settings.execution.is_async {
                         run_async_test_with_timeout(
                             self.py,
-                            &function,
+                            &callable,
                             keyword_arguments.as_ref(),
                             seconds,
                         )
                     } else {
                         self.run_sync_with_deadline(
                             settings,
-                            &function,
+                            &callable,
                             keyword_arguments.as_ref(),
                             seconds,
                             timeout_attempt,
@@ -237,9 +281,9 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     }
                 } else {
                     let result = if let Some(keyword_arguments) = keyword_arguments {
-                        function.call(self.py, (), Some(&keyword_arguments))
+                        callable.call(self.py, (), Some(&keyword_arguments))
                     } else {
-                        function.call0(self.py)
+                        callable.call0(self.py)
                     };
                     if settings.execution.is_async {
                         result.and_then(|coroutine| run_coroutine(self.py, coroutine))
@@ -287,6 +331,26 @@ struct AttemptBody {
     retryable: bool,
 }
 
+pub(super) fn call_xunit_hook(
+    py: Python<'_>,
+    hook: &Py<PyAny>,
+    method: &Py<PyAny>,
+) -> PyResult<()> {
+    let hook = hook.bind(py);
+    let mut arg_count: usize = hook
+        .getattr("__code__")?
+        .getattr("co_argcount")?
+        .extract()?;
+    if hook.getattr("__self__").is_ok() {
+        arg_count = arg_count.saturating_sub(1);
+    }
+    if arg_count > 0 {
+        hook.call1((method,)).map(drop)
+    } else {
+        hook.call0().map(drop)
+    }
+}
+
 /// Fixture setup and timing captured before one test attempt.
 pub(super) struct PreparedTestAttempt {
     /// Validation of the benchmark session before fixture setup.
@@ -299,6 +363,12 @@ pub(super) struct PreparedTestAttempt {
     pub(super) output_capture: Option<PythonOutputCapture>,
     /// Warning policy and capture spanning this attempt's complete lifecycle.
     pub(super) warning_capture: Option<WarningCapture>,
+    /// Class instance and xUnit hooks reused for this attempt.
+    pub(super) method_attempt: Option<MethodAttempt>,
+    /// Error from `setup_method`, before fixture setup begins.
+    pub(super) method_setup_error: Option<PyErr>,
+    /// Whether `setup_method` actually ran for this attempt.
+    pub(super) method_setup_ran: bool,
 }
 
 /// Completed call lifecycle plus retry decision.
