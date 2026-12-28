@@ -47,7 +47,7 @@ impl<'a> ParallelCollector<'a> {
     }
 
     /// Match relative patterns against trailing path components at any depth.
-    pub(crate) fn with_python_files(mut self, patterns: Option<&[String]>) -> Result<Self> {
+    pub(super) fn with_python_files(mut self, patterns: Option<&[String]>) -> Result<Self> {
         if let Some(patterns) = patterns {
             let mut builder = GlobSet::builder();
             for pattern in patterns {
