@@ -23,11 +23,12 @@ use crate::extensions::tags::skip::{extract_skip_reason, is_skip_exception};
 use crate::runner::fixture_resolver::FixturePlanCompiler;
 use crate::runner::scoped_storage::ScopeKey;
 use crate::runner::{FixtureArguments, FixtureCache};
-use crate::utils::run_coroutine;
+use crate::utils::{is_framework_execution_error, run_coroutine};
 use crate::warnings::rescan_registries;
 
 use super::PackageRunner;
 use super::failure::TestError;
+use super::outcome::function_body_started;
 use super::request::{RequestContext, RequestGuard};
 
 impl PackageRunner<'_, '_> {
@@ -162,8 +163,7 @@ impl PackageRunner<'_, '_> {
                 Err(error) => {
                     return PreparedFixtures {
                         function_arguments: FixtureArguments::default(),
-                        setup_result: Err(request_setup_error(&error)),
-                        skipped_setup: None,
+                        setup_outcome: Some(request_setup_error(&error).into_outcome()),
                         function_finalizers: None,
                         request_guards: Vec::new(),
                     };
@@ -240,8 +240,7 @@ impl PackageRunner<'_, '_> {
                         function_finalizers: request
                             .map(|request| Rc::clone(&request.function_finalizers)),
                         function_arguments: FixtureArguments::default(),
-                        setup_result: Ok(()),
-                        skipped_setup: None,
+                        setup_outcome: None,
                         request_guards: Vec::new(),
                     };
                 }
@@ -316,19 +315,15 @@ impl PackageRunner<'_, '_> {
         } else {
             Ok(())
         };
-        let setup = FixtureSetupError::from_vec(fixture_call_errors);
-        let skipped_setup = setup.as_ref().and_then(|error| error.skip_outcome(py));
-        let setup_result = test_request
-            .map_err(|error| request_setup_error(&error))
-            .and_then(|()| {
-                setup.map_or(Ok(()), |error| {
-                    Err(error.into_test_error(py, self.context.is_verbose()))
-                })
-            });
+        let setup_outcome = match test_request {
+            Err(error) => Some(request_setup_error(&error).into_outcome()),
+            Ok(()) => FixtureSetupError::from_vec(fixture_call_errors).map(|error| {
+                error.into_setup_outcome(py, &input.indirect, self.context.is_verbose())
+            }),
+        };
         PreparedFixtures {
             function_arguments,
-            setup_result,
-            skipped_setup,
+            setup_outcome,
             function_finalizers: request.map(|request| Rc::clone(&request.function_finalizers)),
             request_guards,
         }
@@ -888,9 +883,8 @@ fn scope_key<'a>(
 pub(super) struct PreparedFixtures {
     /// Keyword arguments passed to the Python test function.
     pub(super) function_arguments: FixtureArguments,
-    /// Whether fixture setup completed or blocked the test call.
-    pub(super) setup_result: Result<(), TestError>,
-    pub(super) skipped_setup: Option<TestExecutionOutcome>,
+    /// A terminal setup outcome prevents the test body from running.
+    pub(super) setup_outcome: Option<TestExecutionOutcome>,
     pub(super) function_finalizers:
         Option<crate::runner::package_runner::request::FinalizerCallbacks>,
     pub(super) request_guards: Vec<Rc<RequestGuard>>,
@@ -940,12 +934,35 @@ impl FixtureSetupError {
         TestError::from_fixture_failures(diagnostic, related, fixture_failures)
     }
 
-    /// Converts a skip raised by fixture setup into the test's skipped outcome.
-    fn skip_outcome(&self, py: Python<'_>) -> Option<TestExecutionOutcome> {
-        let error = &self.first.error.error;
-        is_skip_exception(py, error).then(|| TestExecutionOutcome::Skipped {
-            reason: extract_skip_reason(py, error),
-        })
+    /// Classify before rendering diagnostics, while Python exception types are available.
+    fn into_setup_outcome(
+        self,
+        py: Python<'_>,
+        parameters: &HashMap<String, FixtureParameter>,
+        verbose: bool,
+    ) -> TestExecutionOutcome {
+        let failure = &self.first.error;
+        let error = &failure.error;
+        if self.related.is_empty() {
+            if is_skip_exception(py, error) {
+                return TestExecutionOutcome::Skipped {
+                    reason: extract_skip_reason(py, error),
+                };
+            }
+            if let Some(policy) = parameters
+                .get(&failure.fixture_name)
+                .and_then(|parameter| parameter.setup_xfail.as_ref())
+                && policy.matches(py, error)
+                && !is_framework_execution_error(py, error)
+                && function_body_started(py, error, failure.definition.statement().name.as_str())
+                    .unwrap_or(false)
+            {
+                return TestExecutionOutcome::ExpectedFailure {
+                    reason: policy.reason(),
+                };
+            }
+        }
+        self.into_test_error(py, verbose).into_outcome()
     }
 }
 

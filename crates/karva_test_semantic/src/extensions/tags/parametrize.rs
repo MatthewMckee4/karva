@@ -10,9 +10,10 @@ use ruff_python_stdlib::identifiers::is_identifier;
 use ruff_text_size::{Ranged, TextRange};
 use thiserror::Error;
 
+use super::expect_fail::ExpectFailTag;
+use super::{Tag, Tags};
 use crate::extensions::fixtures::FixtureScope;
 use crate::extensions::functions::Param;
-use crate::extensions::tags::Tags;
 use crate::utils::display_value;
 
 /// Source annotation attached to an invalid `parametrize` diagnostic.
@@ -414,6 +415,9 @@ impl From<PyRef<'_, Param>> for Parametrization {
 pub struct FixtureParameter {
     pub(crate) value: Arc<Py<PyAny>>,
     pub(crate) scope: Option<FixtureScope>,
+
+    /// Only this parameter's own mark may cover its fixture's setup exception.
+    pub(crate) setup_xfail: Option<Arc<ExpectFailTag>>,
 }
 
 /// Named parameter values for a single test invocation.
@@ -1191,6 +1195,12 @@ impl ParametrizeTag {
                         FixtureParameter {
                             value: Arc::clone(arg_value),
                             scope: self.scope,
+                            setup_xfail: parametrization.tags().inner.iter().find_map(|tag| {
+                                match tag {
+                                    Tag::ExpectFail(policy) => Some(Arc::new(policy.clone())),
+                                    _ => None,
+                                }
+                            }),
                         },
                     );
                 } else {

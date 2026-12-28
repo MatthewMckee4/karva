@@ -1,6 +1,7 @@
 use insta::allow_duplicates;
 use insta_cmd::assert_cmd_snapshot;
 use rstest::rstest;
+use serde_json::Value;
 
 use crate::common::TestContext;
 use crate::extensions::get_parametrize_function;
@@ -1494,4 +1495,171 @@ async def test_expected():
         ----- stderr -----
         ");
     }
+}
+
+#[test]
+fn fixture_parameter_xfail() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+@pytest.fixture(name='module', params=[
+    'ok',
+    pytest.param('broken', marks=pytest.mark.xfail(True, raises=LookupError, reason='known')),
+    pytest.param('skip', marks=pytest.mark.xfail),
+])
+def get_module(request):
+    if request.param == 'broken':
+        raise KeyError('setup')
+    if request.param == 'skip':
+        pytest.skip('unavailable')
+    return request.param
+
+@pytest.fixture
+def dependent(module):
+    return module
+
+def test_module(dependent):
+    assert dependent == 'ok'
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel().args(["--retry=1", "--result-output=results.json"]), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_module('ok')
+            PASS [TIME] test::test_module('broken')
+    ────────────
+         Summary [TIME] 3 tests run: 2 passed, 1 skipped
+
+    ----- stderr -----
+    ");
+    let report: Value = serde_json::from_str(&context.read_file("results.json")).expect("report");
+    assert_eq!(report["stats"]["expected_failure"], 1);
+    let tests = report["tests"].as_array().expect("tests");
+    assert!(tests.iter().any(|test| {
+        test["name"] == "test_module('broken')"
+            && test["status"] == "expected_failure"
+            && test["expected_failure_reason"] == "known"
+    }));
+}
+
+#[test]
+fn fixture_parameter_xfail_errors() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+import pytest
+
+@pytest.fixture(params=[
+    pytest.param('disabled', marks=pytest.mark.xfail(False, reason='inactive')),
+    pytest.param('wrong', marks=pytest.mark.xfail(raises=TypeError)),
+    pytest.param('pass', marks=pytest.mark.xfail(strict=True)),
+    pytest.param('cleanup', marks=pytest.mark.xfail),
+])
+def value(request):
+    if request.param in ('disabled', 'wrong'):
+        raise ValueError(request.param)
+    yield request.param
+    if request.param == 'cleanup':
+        raise RuntimeError('teardown')
+
+def test_value(value):
+    assert value == 'pass'
+
+@pytest.fixture(params=[pytest.param(1, marks=pytest.mark.xfail)])
+def marked(request):
+    return request.param
+
+@pytest.fixture
+def other():
+    raise ValueError('unrelated')
+
+def test_other(marked, other):
+    pass
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+           ERROR [TIME] test::test_value('disabled')
+           ERROR [TIME] test::test_value('wrong')
+            FAIL [TIME] test::test_value('pass')
+           ERROR [TIME] test::test_value('cleanup')
+           ERROR [TIME] test::test_other(1)
+
+    failures:
+
+    test::test_other(1) (requires fixture `other`):
+
+    error[fixture-failure]: Fixture `other` failed
+      --> test.py:25:5
+       |
+    25 | def other():
+       |     ^^^^^
+    info: Fixture failed here
+      --> test.py:26:5
+       |
+    26 |     raise ValueError('unrelated')
+       |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: unrelated
+
+    test::test_value('cleanup'):
+
+    error[invalid-fixture-finalizer]: Discovered an invalid fixture finalizer `value`
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Failed to reset fixture: teardown
+
+    test::test_value('disabled') (requires fixture `value`):
+
+    error[fixture-failure]: Fixture `value` failed
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'value'>`
+    info: Fixture failed here
+      --> test.py:12:9
+       |
+    12 |         raise ValueError(request.param)
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: disabled
+
+    test::test_value('pass'):
+
+    error[test-pass-on-expect-failure]: Test `test_value` passes when expected to fail
+      --> test.py:17:5
+       |
+    17 | def test_value(value):
+       |     ^^^^^^^^^^
+
+    test::test_value('wrong') (requires fixture `value`):
+
+    error[fixture-failure]: Fixture `value` failed
+      --> test.py:10:5
+       |
+    10 | def value(request):
+       |     ^^^^^
+    info: Fixture ran with arguments:
+    info:   `request`: `<FixtureRequest 'value'>`
+    info: Fixture failed here
+      --> test.py:12:9
+       |
+    12 |         raise ValueError(request.param)
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: wrong
+
+    ────────────
+         Summary [TIME] 5 tests run: 0 passed, 1 failed, 4 errors, 0 skipped
+
+    ----- stderr -----
+    ");
 }

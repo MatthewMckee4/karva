@@ -38,8 +38,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             fixtures:
                 PreparedFixtures {
                     function_arguments,
-                    setup_result,
-                    skipped_setup,
+                    setup_outcome,
                     function_finalizers,
                     request_guards,
                 },
@@ -68,7 +67,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
 
         let benchmark_active = benchmark_setup.is_some();
         let method_setup_succeeded = method_setup_error.is_none();
-        let body = match (method_setup_error, setup_result) {
+        let body = match (method_setup_error, setup_outcome) {
             (Some(error), _) => {
                 let outcome = if is_skip_exception(self.py, &error) {
                     TestExecutionOutcome::Skipped {
@@ -89,7 +88,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     retryable: false,
                 }
             }
-            (None, Ok(())) => self.execute_test_body(
+            (None, None) => self.execute_test_body(
                 settings,
                 test_name_env_result,
                 attempt_env_result.and(benchmark_setup.unwrap_or(Ok(()))),
@@ -102,14 +101,11 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
                     shared_output,
                 },
             ),
-            (None, Err(error)) => {
-                let outcome = skipped_setup.unwrap_or_else(|| error.into_outcome());
-                AttemptBody {
-                    retryable: !outcome.is_skipped(),
-                    outcome,
-                    call_duration: Duration::ZERO,
-                }
-            }
+            (None, Some(outcome)) => AttemptBody {
+                retryable: outcome.is_error(),
+                outcome,
+                call_duration: Duration::ZERO,
+            },
         };
 
         let skipped = body.outcome.is_skipped();
