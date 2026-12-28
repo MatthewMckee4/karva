@@ -15,6 +15,12 @@ dictionary. Each [doctest](../writing-tests/doctests.md) starts with a copy of
 the module globals updated with these names. Reassigning a name in one
 docstring leaves other docstrings unchanged.
 
+## Pytest configuration
+
+The session-scoped `pytestconfig` fixture returns the same object as
+`request.config`. Only `getoption` is supported. Set
+[`KARVA_PYTEST_OPTIONS`](fixtures.md#the-request-fixture) to supply option values.
+
 ## Temporary Directory
 
 This fixture provides the user with a `pathlib.Path` object that points to a temporary directory.
