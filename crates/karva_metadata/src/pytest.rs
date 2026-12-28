@@ -15,10 +15,18 @@ pub struct PytestOptions {
 /// Warning policy from `[tool.pytest.ini_options]`.
 struct PytestIniOptions {
     /// Ordered Python warning filters; later matching entries win.
-    filterwarnings: Option<Vec<String>>,
+    filterwarnings: Option<WarningFilters>,
 
     /// Whether pytest collects test classes imported with `from module import TestClass`.
     collect_imported_tests: Option<bool>,
+}
+
+/// Pytest accepts either a TOML array or a newline-separated INI value.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+enum WarningFilters {
+    Lines(String),
+    List(Vec<String>),
 }
 
 impl PytestOptions {
@@ -37,7 +45,15 @@ impl PytestOptions {
                 .or_default();
             let test = options.test.get_or_insert_with(TestOptions::default);
             if test.warning_filters.is_none() {
-                test.warning_filters = Some(filters.clone());
+                test.warning_filters = Some(match filters {
+                    WarningFilters::List(filters) => filters.clone(),
+                    WarningFilters::Lines(lines) => lines
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                });
             }
         }
     }

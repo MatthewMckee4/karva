@@ -52,6 +52,8 @@ Karva also reads `filterwarnings` from `[tool.pytest.ini_options]` in the discov
 filterwarnings = ["error", "ignore:legacy API:DeprecationWarning"]
 ```
 
+You can also use a string with one filter per line. Blank lines are ignored.
+
 These filters supply the default profile's policy when Karva's `warning-filters`
 is unset. An explicit Karva list (including `[]`) in `karva.toml` or
 `[tool.karva]` replaces them. Named profiles and CLI filters keep their usual
