@@ -1,7 +1,9 @@
 """Regression tests for the local corpus runner and dashboard."""
 
+import csv
 import io
 import json
+import re
 import tarfile
 
 import pytest
@@ -58,6 +60,9 @@ MATCH = {
         {"karva_cases": 2},
         {"counts": {"missing": 1}},
         {"run_diagnostics": ["error"]},
+        {"module_skip_differences": {"suite": {"kind": "missing"}}},
+        {"karva_module_errors": {"suite": "failed"}},
+        {"pytest_collection_errors": ["tests.example"]},
     ],
 )
 def test_reject_invalid_match(tmp_path, change):
@@ -110,3 +115,52 @@ def test_stop_session(monkeypatch):
     monkeypatch.setattr(replay.os, "kill", lambda pid, _sig: killed.append(pid))
     replay.stop_session(20)
     assert killed == [21, 23]
+
+
+def test_missing_imports():
+    """Report import names once and ignore unrelated output."""
+    lines = [
+        b"E   ModuleNotFoundError: No module named 'a.b'",
+        b"ModuleNotFoundError: No module named 'a.b'",
+        b"Failed to import filter module 'trio': ignore",
+        b"module 'unrelated'",
+    ]
+    assert replay.missing_imports(lines) == ["a.b", "trio"]
+
+
+def test_failed_collection():
+    """Partial results cannot hide a collection failure."""
+    payload = MATCH | {"pytest_collection_errors": ["tests.example"]}
+    replay.classify(payload, ["a.b"])
+    assert payload["verdict"] == "pytest blocked"
+    assert payload["reason"] == "Missing imports: a.b"
+
+
+def test_optional_import():
+    """A handled missing import does not invalidate a completed run."""
+    payload = MATCH.copy()
+    replay.classify(payload, ["optional"])
+    assert payload == MATCH
+
+
+def test_module_differences():
+    """Surface a one-sided module skip even with equal item counts."""
+    result = MATCH | {
+        "verdict": "different",
+        "module_skip_differences": {"suite::<module>": {"kind": "extra"}},
+    }
+    assert "module differences 1" in report.render([result], {}, "Example")
+
+
+def test_reviewed_requirements():
+    """Keep direct requirements pinned and tied to known releases."""
+    with report.MANIFEST.open(newline="") as stream:
+        names = {row["project"] for row in csv.DictReader(stream)}
+    files = list(report.MANIFEST.with_name("requirements").glob("*.txt"))
+    assert files
+    for path in files:
+        assert path.stem in names
+        pins = path.read_text().splitlines()
+        assert pins
+        for pin in pins:
+            assert re.fullmatch(r"[a-zA-Z0-9._-]+==[a-zA-Z0-9._+-]+", pin)

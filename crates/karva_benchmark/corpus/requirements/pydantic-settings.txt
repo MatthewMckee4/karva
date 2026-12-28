@@ -1,0 +1,2 @@
+pytest-examples==0.0.18
+pytest-mock==3.17.0
