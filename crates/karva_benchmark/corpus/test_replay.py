@@ -190,3 +190,21 @@ def test_runner_failure_preserves_unrelated_traceback():
         "verdict": "runner blocked",
         "reason": log.decode(),
     }
+
+
+@pytest.mark.parametrize(
+    ("lines", "phase"),
+    [
+        ([], "startup"),
+        ([b"karva-replay: Karva\n"], "Karva"),
+        ([b"karva-replay: Karva\n", b"karva-replay: pytest\n"], "pytest"),
+        ([b"karva-replay: comparison\n", b"private suite output\n"], "comparison"),
+        ([b"karva-replay: arbitrary text\n", b"\xff\n"], "startup"),
+    ],
+)
+def test_timeout_reason(lines, phase):
+    """Only recognized phase markers belong in the dashboard."""
+    assert (
+        replay.timeout_reason(lines, 1.5)
+        == f"Exceeded 1.5s suite timeout during {phase}"
+    )

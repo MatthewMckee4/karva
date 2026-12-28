@@ -21,7 +21,8 @@ Pass `--previous OLD_DIR` to the report command to compare two runs.
 
 The runner verifies each source distribution, installs wheels in a fresh
 environment and runs Karva then pytest in the same disposable source tree.
-The timeout covers both test commands together. Both runners select their
+The timeout covers both test commands together. A timeout report names the
+last phase reached (startup, Karva, pytest or comparison). Both runners select their
 own tests. The comparison clears pytest addopts and runs a single Karva
 worker. Projects needing native builds, services or additional plugins may
 be blocked. Inspect the individual JSON reports before attributing differences
