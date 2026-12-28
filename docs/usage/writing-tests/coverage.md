@@ -54,13 +54,19 @@ TOTAL                6      1        2        1     75%
 
 Branch coverage records line-to-line arcs for conditional control flow and compares them with statically possible branch destinations. The `Cover` percentage includes both statement and branch opportunities, matching coverage.py's branch coverage model. JSON, XML, and HTML reports include branch data when branch mode is enabled.
 
-Equivalent configuration:
+## Migrating from coverage.py
+
+Karva ignores `.coveragerc` and `[tool.coverage]`. To migrate `[tool.coverage.run]` settings in `pyproject.toml`, rename `source` to `sources` and keep `branch`:
 
 ```toml
 [tool.karva.profile.default.coverage]
 sources = ["src"]
 branch = true
 ```
+
+In `karva.toml`, use `[profile.default.coverage]` instead. Command-line options override the selected profile.
+
+If you run both tools, keep their settings in sync when you change source roots or exclusions.
 
 ## Reports
 
