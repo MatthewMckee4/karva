@@ -564,6 +564,119 @@ class TestSkipped:
 }
 
 #[test]
+fn broader_fixture_failure_skips_method_hooks() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.fixture(scope='module')
+def module_value():
+    raise RuntimeError('module failed')
+
+class TestFailure:
+    def setup_method(self):
+        raise AssertionError('setup must not run')
+    def teardown_method(self):
+        raise AssertionError('teardown must not run')
+    def test_value(self, module_value):
+        raise AssertionError('body must not run')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestFailure::test_value
+
+    failures:
+
+    test_classes::TestFailure::test_value (requires fixture `module_value`):
+
+    error[fixture-failure]: Fixture `module_value` failed
+     --> test_classes.py:5:5
+      |
+    5 | def module_value():
+      |     ^^^^^^^^^^^^
+    info: Fixture failed here
+     --> test_classes.py:6:5
+      |
+    6 |     raise RuntimeError('module failed')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: module failed
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn function_fixture_failure_still_runs_method_teardown() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r#"
+import pytest
+
+@pytest.fixture
+def function_value():
+    raise RuntimeError('function failed')
+
+class TestFailure:
+    def setup_method(self):
+        self.ready = True
+    def teardown_method(self):
+        assert self.ready
+        raise RuntimeError('teardown ran')
+    def test_value(self, function_value):
+        raise AssertionError('body must not run')
+"#,
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+           ERROR [TIME] test_classes::TestFailure::test_value
+
+    failures:
+
+    test_classes::TestFailure::test_value (requires fixture `function_value`):
+
+    error[fixture-failure]: Fixture `function_value` failed
+     --> test_classes.py:5:5
+      |
+    5 | def function_value():
+      |     ^^^^^^^^^^^^^^
+    info: Fixture failed here
+     --> test_classes.py:6:5
+      |
+    6 |     raise RuntimeError('function failed')
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: function failed
+
+    error[test-failure]: Test `TestFailure::test_value` failed
+      --> test_classes.py:14:9
+       |
+    14 |     def test_value(self, function_value):
+       |         ^^^^^^^^^^
+    info: Test failed here
+      --> test_classes.py:13:9
+       |
+    13 |         raise RuntimeError('teardown ran')
+       |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: teardown ran
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn inherited_and_overridden_method_hooks_use_the_selected_class() {
     let context = TestContext::with_file(
         "test_classes.py",

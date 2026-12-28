@@ -47,6 +47,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
             benchmark_setup,
             method_attempt,
             method_setup_error,
+            method_setup_ran,
         } = prepared;
         let shared_output =
             if !settings.execution.is_async && settings.execution.timeout_seconds.is_some() {
@@ -65,6 +66,7 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
 
         let benchmark_active = benchmark_setup.is_some();
         let mut finalizer_diagnostics = Vec::new();
+        let method_setup_succeeded = method_setup_error.is_none();
         let body = match (method_setup_error, setup_result) {
             (Some(error), _) => {
                 let outcome = if is_skip_exception(self.py, &error) {
@@ -114,7 +116,8 @@ impl VariantRunner<'_, '_, '_, '_, '_> {
         let teardown_start = Instant::now();
         finalizer_diagnostics.extend(self.package_runner.clean_up_test_attempt(self.py));
         if let Some(method) = method_attempt
-            && method.setup_error.is_none()
+            && method_setup_ran
+            && method_setup_succeeded
             && let Some(teardown) = method.teardown
             && let Err(error) = call_xunit_hook(self.py, &teardown, &method.callable)
         {
@@ -358,6 +361,8 @@ pub(super) struct PreparedTestAttempt {
     pub(super) method_attempt: Option<MethodAttempt>,
     /// Error from `setup_method`, before fixture setup begins.
     pub(super) method_setup_error: Option<PyErr>,
+    /// Whether `setup_method` actually ran for this attempt.
+    pub(super) method_setup_ran: bool,
 }
 
 /// Completed call lifecycle plus retry decision.
