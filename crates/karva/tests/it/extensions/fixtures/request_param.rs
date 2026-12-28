@@ -51,6 +51,8 @@ fn request_node_exposes_identity_and_closest_marker(#[values("karva", "pytest")]
                 assert request.node.nodeid.endswith("::test_node")
                 marker = request.node.get_closest_marker("case")
                 assert request.cls is None
+                assert [m.name for m in request.node.iter_markers()] == ["case"]
+                assert list(request.node.iter_markers("missing")) == []
                 assert marker.name == "case"
                 assert marker.args == ("method",)
                 assert marker.kwargs == {{"level": 2}}
@@ -88,12 +90,16 @@ fn request_node_uses_parameter_identity_and_case_marker() {
                 assert request.node.name == "test_node[one]"
                 marker = request.node.get_closest_marker("case")
                 assert marker.args == ("case",)
+                assert [m.args for m in request.node.iter_markers("case")] == [
+                    ("case",), ("function",)
+                ]
                 return True
 
             @pytest.mark.parametrize(
                 "value",
                 [pytest.param(1, id="one", marks=pytest.mark.case("case"))],
             )
+            @pytest.mark.case("function")
             def test_node(value, inspect_node):
                 assert value == 1
                 assert inspect_node
@@ -1064,6 +1070,43 @@ fn request_addfinalizer_preserves_multiple_cleanup_failures() {
 
     ────────────
          Summary [TIME] 1 test run: 0 passed, 1 error, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn request_node_iterates_matching_markers_for_fixture_skips() {
+    let context = TestContext::with_file(
+        "test_support.py",
+        indoc! {r#"
+            import pytest
+
+            @pytest.fixture(autouse=True)
+            def check_support(request):
+                for mark in request.node.iter_markers(name="supported"):
+                    if not mark.kwargs["enabled"]:
+                        pytest.skip("unsupported backend")
+
+            def test_unmarked():
+                pass
+
+            @pytest.mark.supported(enabled=False)
+            class TestBackend:
+                @pytest.mark.supported(enabled=True)
+                @pytest.mark.other
+                def test_disabled(self):
+                    raise AssertionError("should be skipped")
+        "#},
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test_support::test_unmarked
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 skipped
 
     ----- stderr -----
     ");

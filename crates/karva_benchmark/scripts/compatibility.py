@@ -273,6 +273,7 @@ def main(project, revision, output, fixtures, *paths):
         args.append("--try-import-fixtures")
     with TemporaryDirectory() as tmp:
         result = Path(tmp) / "results.json"
+        print("karva-replay: Karva", file=sys.stderr, flush=True)
         run = subprocess.run(
             [*args, f"--result-output={result}", *paths],
             capture_output=True,
@@ -282,7 +283,9 @@ def main(project, revision, output, fixtures, *paths):
         report = json.loads(result.read_text()) if result.exists() else {}
     cases = PytestCases()
     pytest_args = ["-o", "addopts=", "-q", *paths]
+    print("karva-replay: pytest", file=sys.stderr, flush=True)
     status = pytest.main(pytest_args, plugins=[cases])
+    print("karva-replay: comparison", file=sys.stderr, flush=True)
     tests = report.get("tests", [])
     complete = is_complete(cases, status, run.returncode, report)
     item_tests = [test for test in tests if not is_module_result(test)]

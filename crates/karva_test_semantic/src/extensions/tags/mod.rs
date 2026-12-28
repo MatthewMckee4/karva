@@ -415,11 +415,11 @@ impl RuntimeTags {
 
     fn from_tags(tags: &Tags) -> Self {
         let mut runtime = Self::default();
-        runtime.extend(tags);
+        runtime.extend(tags, false);
         runtime
     }
 
-    fn extend(&mut self, tags: &Tags) {
+    fn extend(&mut self, tags: &Tags, is_case: bool) {
         for tag in &tags.inner {
             self.names.push(tag.name().to_string());
             match tag {
@@ -435,7 +435,11 @@ impl RuntimeTags {
                 Tag::Custom(custom) if custom.name() == "benchmark" => {
                     self.benchmarks.push(custom.clone());
                 }
-                Tag::Custom(custom) => self.markers.push(custom.clone()),
+                // Request nodes also read pytestmark from each owner. Only case
+                // marks and native tags need a synthesized marker.
+                Tag::Custom(custom) if is_case || !custom.from_pytest => {
+                    self.markers.push(custom.clone());
+                }
                 Tag::Timeout(timeout) if self.timeout.is_none() => self.timeout = Some(*timeout),
                 Tag::FailSlow(fail_slow) if self.fail_slow.is_none() => {
                     self.fail_slow = Some(*fail_slow);
@@ -468,7 +472,7 @@ impl RuntimeTags {
     /// Case markers are closer to the test node than function and module marks.
     pub(crate) fn extend_case(&mut self, tags: &Tags) {
         let marker_count = self.markers.len();
-        self.extend(tags);
+        self.extend(tags, true);
         let mut case_markers = self.markers.split_off(marker_count);
         case_markers.extend(std::mem::take(&mut self.markers));
         self.markers = case_markers;
