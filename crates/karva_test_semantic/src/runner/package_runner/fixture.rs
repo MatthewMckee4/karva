@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_diagnostic::{Diagnostic, FixtureFailure, FixtureUsage, Severity, TestExecutionOutcome};
-use pyo3::exceptions::PyLookupError;
+use pyo3::exceptions::{PyLookupError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::PyIterator;
 
@@ -45,8 +45,13 @@ impl PackageRunner<'_, '_> {
     ) -> Result<(), TestError> {
         let module_owner = self.active_module.clone();
         let scope_key = scope_key(scope, current_package, module_owner.as_deref(), None);
-        let mut compiler =
-            FixturePlanCompiler::new(parents, current, current_package, &self.indirect_fixtures);
+        let mut compiler = FixturePlanCompiler::new(
+            parents,
+            current,
+            current_package,
+            &self.indirect_fixtures,
+            &[],
+        );
         let mut auto_use_fixtures = match compiler.get_normalized_auto_use_fixtures(py, scope) {
             Ok(fixtures) => fixtures,
             Err(error) => {
@@ -125,6 +130,7 @@ impl PackageRunner<'_, '_> {
         &self,
         py: Python<'_>,
         input: &super::variant::VariantInput<'_>,
+        test_instance: Option<&Py<PyAny>>,
         mut before_function_scope: Option<&mut dyn FnMut() -> bool>,
     ) -> PreparedFixtures {
         let fixture_plan = &input.fixtures.plan;
@@ -147,6 +153,7 @@ impl PackageRunner<'_, '_> {
                 &self.fixtures,
                 self.active_module.as_deref(),
                 input.class_owner.as_deref(),
+                test_instance,
             ) {
                 Ok(request) => Some(request),
                 Err(error) => {
@@ -168,6 +175,7 @@ impl PackageRunner<'_, '_> {
             class_owner: input.class_owner.as_deref(),
             request: active_request,
             direct: Some(&input.params),
+            test_instance,
         };
         let mut requests: Vec<_> = input
             .fixtures
@@ -681,8 +689,35 @@ impl FixtureRuntime {
                 request_callbacks = Some(callbacks);
                 arguments.push(("request", value));
             }
-            let result = fixture.call(py, &arguments);
-            let result = result?;
+            let method_instance = if fixture.is_method {
+                if scope == FixtureScope::Function {
+                    inputs.test_instance.map(|instance| instance.clone_ref(py))
+                } else {
+                    let Some(class) = fixture.method_class.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no owning test class",
+                            fixture.function_name()
+                        )));
+                    };
+                    let Some(cell) = fixture.method_instance.as_ref() else {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "class fixture '{}' has no retained instance",
+                            fixture.function_name()
+                        )));
+                    };
+                    let mut retained = cell.borrow_mut();
+                    Some(if let Some(instance) = retained.as_ref() {
+                        instance.clone_ref(py)
+                    } else {
+                        let instance = class.call0(py)?;
+                        *retained = Some(instance.clone_ref(py));
+                        instance
+                    })
+                }
+            } else {
+                None
+            };
+            let result = fixture.call(py, &arguments, method_instance.as_ref())?;
             get_value_and_generator(py, fixture, result)
         })();
         let (value, generator) = match result {
@@ -752,6 +787,7 @@ pub(super) struct FixtureInputs<'a> {
     pub(super) class_owner: Option<&'a Utf8Path>,
     pub(super) request: Option<&'a Rc<RequestContext>>,
     pub(super) direct: Option<&'a HashMap<String, Arc<Py<PyAny>>>>,
+    pub(super) test_instance: Option<&'a Py<PyAny>>,
 }
 
 fn request_setup_error(error: &PyErr) -> TestError {

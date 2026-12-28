@@ -210,7 +210,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
                 })
         });
         let setup_start = Instant::now();
-        let (mut method_attempt, mut method_setup_error) =
+        let (method_attempt, mut method_setup_error) =
             match self.input.test.prepare_method_attempt(self.py) {
                 Ok(method) => (Some(method), None),
                 Err(error) => (None, Some(error)),
@@ -223,21 +223,19 @@ impl<'runner, 'context, 'settings, 'test, 'py>
             if method_setup_error.is_none() && benchmark_setup.as_ref().is_none_or(Result::is_ok) {
                 let mut run_method_setup = || {
                     method_setup_ran = true;
-                    method_setup_error = method_attempt.as_mut().and_then(|method| {
+                    method_setup_error = method_attempt.as_ref().and_then(|method| {
                         method.setup.as_ref().and_then(|setup| {
                             attempt::call_xunit_hook(self.py, setup, &method.callable).err()
                         })
                     });
-                    if let Some(error) = &method_setup_error
-                        && let Some(method) = &mut method_attempt
-                    {
-                        method.setup_error = Some(error.clone_ref(self.py));
-                    }
                     method_setup_error.is_none()
                 };
                 self.package_runner.prepare_test_fixtures(
                     self.py,
                     &self.input,
+                    method_attempt
+                        .as_ref()
+                        .and_then(|method| method.instance.as_ref()),
                     method_has_hooks.then_some(&mut run_method_setup as &mut dyn FnMut() -> bool),
                 )
             } else {

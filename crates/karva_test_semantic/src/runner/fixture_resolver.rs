@@ -32,6 +32,8 @@ pub(super) struct FixturePlanCompiler<'a> {
     current: &'a (dyn HasFixtures<'a> + 'a),
     /// Package owning fixtures provided by `current`.
     current_package: &'a Utf8Path,
+    /// Fixtures declared on the selected test class, if any.
+    class_fixtures: &'a [DiscoveredFixture],
     /// IDs shared by fixtures whose dependencies are unchanged by parametrization.
     fixture_ids: HashMap<(&'a FixtureIdentity, &'a Utf8Path), FixtureId>,
 
@@ -195,11 +197,13 @@ impl<'a> FixturePlanCompiler<'a> {
         current: &'a (dyn HasFixtures<'a> + 'a),
         current_package: &'a Utf8Path,
         indirect_fixtures: &'a HashSet<QualifiedFunctionName>,
+        class_fixtures: &'a [DiscoveredFixture],
     ) -> Self {
         Self {
             parents,
             current,
             current_package,
+            class_fixtures,
             fixture_ids: HashMap::new(),
             request: FixtureRequest::default(),
             root_fixture_lookups: HashMap::new(),
@@ -231,7 +235,8 @@ impl<'a> FixturePlanCompiler<'a> {
             return lookup;
         }
 
-        let lookup = lookup_fixture(None, name, self.parents, self.current);
+        let lookup =
+            lookup_fixture_with_class(None, name, self.parents, self.current, self.class_fixtures);
         self.root_fixture_lookups.insert(name.to_owned(), lookup);
         lookup
     }
@@ -313,6 +318,11 @@ impl<'a> FixturePlanCompiler<'a> {
         for parent in self.parents {
             names.extend(parent.fixture_names());
         }
+        names.extend(
+            self.class_fixtures
+                .iter()
+                .map(|fixture| fixture.name().function_name()),
+        );
         names.sort_unstable();
         names.dedup();
         for name in names {
@@ -342,8 +352,11 @@ impl<'a> FixturePlanCompiler<'a> {
             return Ok(*cached);
         }
 
-        let required_fixtures =
+        let mut required_fixtures =
             required_keyword_parameter_names(fixture.stmt_function_def().parameters.as_ref());
+        if fixture.is_method() {
+            required_fixtures.retain(|name| *name != "self");
+        }
         let takes_request = required_fixtures.contains(&"request");
         let dependent_fixtures = path.enter(fixture, |path| {
             self.get_dependent_fixtures(py, fixture, &required_fixtures, path)
@@ -394,6 +407,9 @@ impl<'a> FixturePlanCompiler<'a> {
             scope: fixture.scope(),
             package_owner: package_owner.to_path_buf(),
             is_generator: fixture.is_generator(),
+            is_method: fixture.is_method(),
+            method_class: fixture.method_class().map(|class| class.clone_ref(py)),
+            method_instance: fixture.method_instance().cloned(),
             py_function: fixture.function().clone_ref(py),
         };
 
@@ -452,9 +468,13 @@ impl<'a> FixturePlanCompiler<'a> {
             for name in names.into_iter().filter(|name| *name != "request") {
                 if let Some(&parameter) = parameters.get(name) {
                     used.insert(parameter);
-                } else if let FixtureLookup::Found(dependency) =
-                    lookup_fixture(Some(fixture), name, self.parents, self.current)
-                {
+                } else if let FixtureLookup::Found(dependency) = lookup_fixture_with_class(
+                    Some(fixture),
+                    name,
+                    self.parents,
+                    self.current,
+                    self.class_fixtures,
+                ) {
                     fixtures.push(dependency);
                 }
             }
@@ -468,7 +488,21 @@ impl<'a> FixturePlanCompiler<'a> {
         py: Python,
         scope: FixtureScope,
     ) -> FixtureResolutionResult<Vec<FixtureId>> {
+        let class_names = self
+            .class_fixtures
+            .iter()
+            .map(|fixture| fixture.name().function_name())
+            .collect::<HashSet<_>>();
         let mut auto_use_fixtures = get_auto_use_fixtures(self.parents, self.current, scope);
+        // A class fixture shadows an autouse fixture with the same public name,
+        // even when the class fixture itself is explicitly requested instead of autouse.
+        auto_use_fixtures.retain(|fixture| !class_names.contains(fixture.name().function_name()));
+        auto_use_fixtures.extend(self.class_fixtures.iter().filter(|fixture| {
+            fixture.auto_use()
+                && (scope == fixture.scope()
+                    || (scope == FixtureScope::Function
+                        && fixture.scope() != FixtureScope::Function))
+        }));
         auto_use_fixtures.retain(|fixture| {
             !self
                 .request
@@ -606,8 +640,13 @@ impl<'a> FixturePlanCompiler<'a> {
                 continue;
             }
 
-            let lookup =
-                lookup_fixture(Some(current_fixture), dep_name, self.parents, self.current);
+            let lookup = lookup_fixture_with_class(
+                Some(current_fixture),
+                dep_name,
+                self.parents,
+                self.current,
+                self.class_fixtures,
+            );
             if current_fixture.name().function_name() == dep_name && !lookup.is_found() {
                 let normalized = self.normalize_fixture(py, current_fixture, path)?;
                 normalized_fixtures.push(FixtureDependency::Fixture(normalized));
@@ -663,6 +702,22 @@ pub(super) fn indirect_fixture_definition<'a>(
         FixtureLookup::Found(fixture) => Some(fixture.name()),
         _ => None,
     }
+}
+
+fn lookup_fixture_with_class<'a>(
+    current_fixture: Option<&DiscoveredFixture>,
+    name: &str,
+    parents: &'a [&'a DiscoveredPackage],
+    current: &'a (dyn HasFixtures<'a> + 'a),
+    class_fixtures: &'a [DiscoveredFixture],
+) -> FixtureLookup<'a> {
+    if let Some(fixture) = class_fixtures.iter().find(|fixture| {
+        fixture.name().function_name() == name
+            && current_fixture.is_none_or(|current| !std::ptr::eq(current, *fixture))
+    }) {
+        return FixtureLookup::Found(fixture);
+    }
+    lookup_fixture(current_fixture, name, parents, current)
 }
 
 /// Looks up a fixture by name in the current node and parent packages.

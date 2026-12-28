@@ -33,6 +33,7 @@ pub(super) struct RequestContext {
     plan: Rc<crate::extensions::fixtures::FixturePlan>,
     module_owner: Option<Utf8PathBuf>,
     class_owner: Option<Utf8PathBuf>,
+    test_instance: Option<Py<PyAny>>,
     direct: HashMap<String, Arc<Py<PyAny>>>,
 }
 
@@ -47,6 +48,7 @@ impl RequestContext {
         runtime: &Rc<FixtureRuntime>,
         module_owner: Option<&Utf8Path>,
         class_owner: Option<&Utf8Path>,
+        test_instance: Option<&Py<PyAny>>,
     ) -> PyResult<Rc<Self>> {
         let plan = &input.fixtures.plan;
         let test = input.test;
@@ -142,6 +144,7 @@ impl RequestContext {
             plan: Rc::clone(&input.fixtures.plan),
             module_owner: module_owner.map(Utf8PathBuf::from),
             class_owner: class_owner.map(Utf8PathBuf::from),
+            test_instance: test_instance.map(|instance| instance.clone_ref(py)),
             direct: input.params.clone(),
         }))
     }
@@ -185,6 +188,7 @@ impl RequestContext {
                     class_owner: self.class_owner.as_deref(),
                     request: Some(self),
                     direct: Some(&self.direct),
+                    test_instance: self.test_instance.as_ref(),
                 },
             )
             .map_err(|error| error.error.clone_ref(py))

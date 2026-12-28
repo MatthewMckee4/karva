@@ -36,9 +36,11 @@ Run a method with `uv run karva test tests/test_checkout.py::TestCheckout::test_
 Use `__test__ = False` to exclude a class.
 
 Karva discovers inherited methods from the same file and direct project-local
-imports such as `from base import Base`. Use module-level fixtures, including
-`scope="class"` to share a fixture across methods. Fixtures defined on test
-classes, custom constructors, `setup_class` and `teardown_class` produce diagnostics.
+imports such as `from base import Base`. Function-scoped fixtures defined on
+a test class receive the same instance as the test method. Broader fixtures
+share a separate instance of the concrete class. Use `scope="class"` to
+share a fixture across methods. Custom constructors, `setup_class` and
+`teardown_class` produce diagnostics.
 
 ### Method setup and teardown
 

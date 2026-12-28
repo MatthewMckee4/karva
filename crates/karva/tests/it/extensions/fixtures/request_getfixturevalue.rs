@@ -576,3 +576,54 @@ fn class_scoped_dynamic_lookup_uses_class_lifetime(#[values("karva", "pytest")] 
     );
     }
 }
+
+#[rstest]
+fn class_defined_dynamic_fixtures_share_the_retained_instance(
+    #[values("karva", "pytest")] framework: &str,
+) {
+    let source = format!(
+        r#"
+            import {framework}
+
+            owners = []
+
+            class TestFixtures:
+                @{framework}.fixture(scope="class")
+                def base(self):
+                    owners.append(self)
+                    return "base"
+
+                @{framework}.fixture(scope="class")
+                def dynamic(self, request):
+                    owners.append(self)
+                    assert request.getfixturevalue("base") == "base"
+                    return "dynamic"
+
+                def test_one(self, dynamic):
+                    assert dynamic == "dynamic"
+                    assert len(owners) == 2
+                    assert owners[0] is owners[1]
+
+                def test_two(self, dynamic):
+                    assert dynamic == "dynamic"
+                    assert len(owners) == 2
+                    assert owners[0] is not self
+        "#
+    );
+    let context = TestContext::with_file("test.py", source);
+    allow_duplicates! {
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::TestFixtures::test_one(dynamic='dynamic')
+            PASS [TIME] test::TestFixtures::test_two(dynamic='dynamic')
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+    }
+}

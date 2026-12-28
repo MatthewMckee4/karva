@@ -218,13 +218,14 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
 
         let indirect_fixtures = HashSet::new();
         for module in package.modules().values() {
-            let mut compiler = FixturePlanCompiler::new(
-                &child_parents,
-                module,
-                package.path(),
-                &indirect_fixtures,
-            );
             for test in module.test_functions() {
+                let mut compiler = FixturePlanCompiler::new(
+                    &child_parents,
+                    module,
+                    package.path(),
+                    &indirect_fixtures,
+                    &test.class_fixtures,
+                );
                 let Some(statement) = test.function_statement() else {
                     continue;
                 };
@@ -293,31 +294,55 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         child_parents.push(package);
 
         for module in package.modules().values() {
-            let mut compiler =
-                FixturePlanCompiler::new(&child_parents, module, package.path(), indirect_fixtures);
-            let mut module_plans = Vec::with_capacity(module.test_functions().len());
-
+            let mut shared_compiler = FixturePlanCompiler::new(
+                &child_parents,
+                module,
+                package.path(),
+                indirect_fixtures,
+                &[],
+            );
+            let mut shared_plans = Vec::new();
             for test in module.test_functions() {
-                module_plans.push((
-                    test.name().to_string(),
-                    PendingTestPlan::compile(py, test, &mut compiler),
-                ));
+                if test.class_fixtures.is_empty() {
+                    shared_plans.push((
+                        test.name().to_string(),
+                        PendingTestPlan::compile(py, test, &mut shared_compiler),
+                    ));
+                    continue;
+                }
+                let mut compiler = FixturePlanCompiler::new(
+                    &child_parents,
+                    module,
+                    package.path(),
+                    indirect_fixtures,
+                    &test.class_fixtures,
+                );
+                let plan = PendingTestPlan::compile(py, test, &mut compiler);
+                let needs_request =
+                    test.required_fixtures().contains(&"request") || plan.needs_request(&compiler);
+                if needs_request {
+                    compiler.resolve_dynamic_fixtures(py);
+                }
+                let fixture_plan = Rc::new(compiler.finish(py));
+                plans.insert(
+                    (module.path().clone(), test.name().to_string()),
+                    plan.finish(fixture_plan),
+                );
             }
-
             let has_request = module
                 .test_functions()
                 .iter()
                 .any(|test| test.required_fixtures().contains(&"request"));
             if has_request
-                || module_plans
+                || shared_plans
                     .iter()
-                    .any(|(_, plan)| plan.needs_request(&compiler))
+                    .any(|(_, plan)| plan.needs_request(&shared_compiler))
             {
-                compiler.resolve_dynamic_fixtures(py);
+                shared_compiler.resolve_dynamic_fixtures(py);
             }
 
-            let fixture_plan = Rc::new(compiler.finish(py));
-            for (name, plan) in module_plans {
+            let fixture_plan = Rc::new(shared_compiler.finish(py));
+            for (name, plan) in shared_plans {
                 plans.insert(
                     (module.path().clone(), name),
                     plan.finish(Rc::clone(&fixture_plan)),

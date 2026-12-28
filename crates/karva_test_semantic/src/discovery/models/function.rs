@@ -9,6 +9,7 @@ use ruff_text_size::TextRange;
 
 use crate::discovery::DiscoveredModule;
 use crate::discovery::models::definition::TestDefinition;
+use crate::extensions::fixtures::DiscoveredFixture;
 use crate::extensions::tags::Tags;
 
 /// Describes how to bind a method again for each test attempt.
@@ -24,7 +25,8 @@ pub struct MethodAttempt {
     pub(crate) callable: Py<PyAny>,
     pub(crate) setup: Option<Py<PyAny>>,
     pub(crate) teardown: Option<Py<PyAny>>,
-    pub(crate) setup_error: Option<PyErr>,
+    /// Shared by method hooks, function-scoped fixtures and the test body.
+    pub(crate) instance: Option<Py<PyAny>>,
 }
 
 /// A source selector and its runtime binding, resolved together at import.
@@ -49,6 +51,9 @@ pub struct DiscoveredTestFunction {
 
     method: Option<Method>,
 
+    /// Fixtures declared on this test's class, resolved before module fixtures.
+    pub(crate) class_fixtures: Rc<[DiscoveredFixture]>,
+
     /// Decorator tags like parametrize, skip, xfail, etc.
     pub(crate) tags: Tags,
 
@@ -59,6 +64,7 @@ pub struct DiscoveredTestFunction {
 }
 
 impl DiscoveredTestFunction {
+    #[expect(clippy::too_many_arguments)]
     pub(in crate::discovery) fn new_function(
         py: Python<'_>,
         module: &DiscoveredModule,
@@ -67,6 +73,7 @@ impl DiscoveredTestFunction {
         stmt_function_def: Rc<StmtFunctionDef>,
         binding: Binding,
         case_filter: Option<Vec<usize>>,
+        class_fixtures: Rc<[DiscoveredFixture]>,
     ) -> PyResult<Self> {
         let Binding {
             selector,
@@ -101,6 +108,7 @@ impl DiscoveredTestFunction {
             )),
             py_function,
             method,
+            class_fixtures,
             tags,
             case_filter,
         })
@@ -128,6 +136,7 @@ impl DiscoveredTestFunction {
             definition: Rc::new(TestDefinition::doctest(name, range, module.source_file())),
             py_function,
             method: None,
+            class_fixtures: Rc::from([]),
             tags,
             case_filter: None,
         })
@@ -182,7 +191,7 @@ impl DiscoveredTestFunction {
                 callable: self.py_function.clone_ref(py),
                 setup: None,
                 teardown: None,
-                setup_error: None,
+                instance: None,
             });
         };
         let instance = method.class.call0(py)?;
@@ -203,7 +212,7 @@ impl DiscoveredTestFunction {
             callable,
             setup,
             teardown,
-            setup_error: None,
+            instance: Some(instance),
         })
     }
 
