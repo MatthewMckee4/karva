@@ -28,3 +28,10 @@ and their archive digests so results remain comparable when rankings change.
 
 To update a pin, check the source release URL and SHA-256 against PyPI, verify
 that it still includes pytest tests, and record corpus changes in #1715.
+
+## Scheduled static survey
+
+The `Pytest Compatibility Corpus` workflow prepares every pinned release and
+runs `karva check --pytest` over the extracted Python files. It never installs,
+imports or executes the third-party projects. Each run publishes a Markdown
+summary and a JSON artifact with the finding codes and full diagnostics.
