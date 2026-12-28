@@ -13,6 +13,12 @@ use ruff_python_ast::StmtFunctionDef;
 
 use super::collection::TestInfo;
 
+#[derive(Clone, Copy)]
+struct Configuration {
+    evidence: NameEvidence,
+    may_generate_tests: bool,
+}
+
 /// Decides from source alone which tests a filter excludes.
 ///
 /// Anything not known to keep a test's name leaves the test in place, so a run
@@ -26,7 +32,7 @@ pub struct StaticFilter<'a> {
     settings: CollectionSettings<'a>,
 
     /// What each directory inherits from its own and enclosing `conftest.py`.
-    configurations: HashMap<Utf8PathBuf, NameEvidence>,
+    configurations: HashMap<Utf8PathBuf, Configuration>,
 
     /// Whether a project file hides the installed module of the same name.
     shadowed: HashMap<String, bool>,
@@ -57,7 +63,7 @@ impl<'a> StaticFilter<'a> {
             .path()
             .parent()
             .map_or(NameEvidence::Unknown, |directory| {
-                self.configuration_evidence(directory)
+                self.configuration(directory).evidence
             });
         self.own_evidence(module).max(inherited)
     }
@@ -102,14 +108,24 @@ impl<'a> StaticFilter<'a> {
         shadowed
     }
 
-    fn configuration_evidence(&mut self, directory: &Utf8Path) -> NameEvidence {
+    /// File and function selections may omit ancestor conftests from the collected tree.
+    pub(super) fn may_generate_tests(&mut self, path: &Utf8Path) -> bool {
+        path.parent()
+            .is_some_and(|dir| self.configuration(dir).may_generate_tests)
+    }
+
+    fn configuration(&mut self, directory: &Utf8Path) -> Configuration {
         if let Some(evidence) = self.configurations.get(directory) {
             return *evidence;
         }
         let path = directory.join("conftest.py");
+        let mut may_generate_tests = false;
         let own = if path.exists() {
             match collect_file_for_scheduling(&path, self.root, &self.settings, &[]) {
-                Ok(Some(module)) => self.own_evidence(&module),
+                Ok(Some(module)) => {
+                    may_generate_tests = module.may_generate_tests;
+                    self.own_evidence(&module)
+                }
                 Ok(None) | Err(_) => NameEvidence::Unknown,
             }
         } else {
@@ -117,10 +133,17 @@ impl<'a> StaticFilter<'a> {
         };
         let inherited = match directory.parent() {
             _ if directory == self.root => NameEvidence::Exact,
-            Some(parent) => self.configuration_evidence(parent),
+            Some(parent) => {
+                let inherited = self.configuration(parent);
+                may_generate_tests |= inherited.may_generate_tests;
+                inherited.evidence
+            }
             None => NameEvidence::Unknown,
         };
-        let evidence = own.max(inherited);
+        let evidence = Configuration {
+            evidence: own.max(inherited),
+            may_generate_tests,
+        };
         self.configurations.insert(directory.to_owned(), evidence);
         evidence
     }

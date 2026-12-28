@@ -6,7 +6,7 @@ use ruff_python_ast::{Stmt, StmtFunctionDef};
 use ruff_source_file::SourceFile;
 use ruff_text_size::{TextRange, TextSize};
 
-use crate::parametrize::has_module_tags;
+use crate::parametrize::ModuleParameters;
 use crate::static_results::{NameEvidence, StaticResults};
 
 /// The Python object whose docstring defines a doctest case.
@@ -78,6 +78,9 @@ pub struct CollectedModule {
     /// Keep unittest class and module lifecycle in one worker.
     pub has_unittest: bool,
 
+    /// Scheduling must leave generated dimensions to the worker.
+    pub may_generate_tests: bool,
+
     /// Test definitions; scheduling-only collection discards their bodies.
     pub test_function_defs: Vec<StmtFunctionDef>,
 
@@ -109,16 +112,19 @@ impl CollectedModule {
         module_body: &[Stmt],
         source_text: String,
     ) -> Self {
+        let parameters = ModuleParameters::collect(module_body);
         Self {
             path,
             module_type,
-            source_text,
-            has_module_tags: has_module_tags(module_body),
+            has_module_tags: parameters.tags,
             uses_benchmark: crate::uses_benchmark(module_body),
             has_unittest: module_body.iter().any(|stmt| {
                 matches!(stmt, Stmt::FunctionDef(function)
                 if matches!(function.name.as_str(), "setUpModule" | "tearDownModule"))
             }),
+
+            may_generate_tests: parameters.hook,
+            source_text,
             module_body: Box::default(),
             test_function_defs: Vec::new(),
             test_function_selectors: None,
@@ -133,7 +139,7 @@ impl CollectedModule {
     ///
     /// Unknown counts keep the whole function in one worker assignment.
     pub fn count_parametrize_cases(&self, function: &StmtFunctionDef) -> Option<usize> {
-        if self.has_module_tags {
+        if self.has_module_tags || self.may_generate_tests {
             None
         } else {
             self.parametrize_case_counts
@@ -452,6 +458,7 @@ impl CollectedModule {
     fn update(&mut self, module: Self) {
         if self.path == module.path {
             self.has_module_tags |= module.has_module_tags;
+            self.may_generate_tests |= module.may_generate_tests;
             self.uses_benchmark |= module.uses_benchmark;
             self.static_results = self.static_results.take().zip(module.static_results).map(
                 |(mut results, other)| {

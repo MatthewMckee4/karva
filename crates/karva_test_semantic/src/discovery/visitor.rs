@@ -557,6 +557,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
         cases: SelectedCases,
         selector: String,
         source_file: Option<SourceFile>,
+        generation_hooks: &[Py<PyAny>],
     ) {
         self.try_import_module();
 
@@ -677,7 +678,16 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
             cases,
             class_fixtures,
         ) {
-            Ok(test_function) => {
+            Ok(mut test_function) => {
+                if let Err(error) = test_function.generate_cases(&py_module, generation_hooks) {
+                    self.issues
+                        .push(DiscoveryIssue::Error(DiscoveryError::Generation {
+                            source_file: test_function.source_file().clone(),
+                            range: test_function.diagnostic_range(),
+                            reason: error.to_string(),
+                        }));
+                    return;
+                }
                 if self.context.settings().test().strict_tags {
                     let unknown = unknown_runtime_tags(
                         test_function.function_statement(),
@@ -1144,6 +1154,7 @@ pub fn discover(
     py: Python,
     module: &mut DiscoveredModule,
     fixture_providers: &mut FixtureProviders,
+    generation_hooks: &mut Vec<Py<PyAny>>,
     definitions: ModuleDefinitions,
 ) -> Vec<DiscoveryIssue> {
     let ModuleDefinitions {
@@ -1198,6 +1209,7 @@ pub fn discover(
             cases,
             selector,
             selectors.as_ref().and_then(|s| s.source(index)).cloned(),
+            generation_hooks,
         );
     }
 
@@ -1249,6 +1261,11 @@ pub fn discover(
     }
     visitor.find_extra_fixtures(is_conftest);
     if is_conftest {
+        if let Some(module) = &visitor.py_module
+            && let Ok(Some(hook)) = module.dict().get_item("pytest_generate_tests")
+        {
+            generation_hooks.push(hook.unbind());
+        }
         let plugin_names = visitor.explicit_plugin_names();
         visitor.module.set_pytest_plugins(plugin_names);
     }

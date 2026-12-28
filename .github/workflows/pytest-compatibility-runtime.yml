@@ -1,17 +1,19 @@
 name: Pytest Compatibility Runtime Pilot
 
 on:
+  schedule:
+    - cron: "37 5 * * 1"
   workflow_dispatch:
   pull_request:
     paths:
       - ".github/workflows/pytest-compatibility-runtime.yml"
       - "scripts/run_runtime_bwrap.sh"
       - "scripts/run_runtime_corpus.py"
-      - "crates/karva_benchmark/corpus/runtime_projects.toml"
-
-# Run on pilot changes and manual dispatch until a separately vetted runtime environment exists for
-# releases outside the 14 authoritative Git benchmark projects. The static
-# corpus workflow covers all 382 pinned source releases without execution.
+      - "scripts/test_run_runtime_corpus.py"
+      - "crates/karva_benchmark/scripts/compatibility.py"
+      - "crates/karva_benchmark/corpus/prepare.py"
+      - "crates/karva_benchmark/corpus/projects.csv"
+      - "crates/karva_benchmark/corpus/runtime_*"
 
 permissions:
   contents: read
@@ -44,6 +46,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Test runtime wrapper
+        run: uv run --no-project --with pytest -m pytest scripts/test_run_runtime_corpus.py
 
       - name: Install Bubblewrap
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
@@ -86,8 +91,9 @@ jobs:
           HOME: ${{ runner.temp }}/runtime-report-home
           PYTHONNOUSERSITE: "1"
         run: >-
-          uv run --no-project scripts/run_runtime_corpus.py target/benchmark_cache
+          uv run --no-project -m scripts.run_runtime_corpus target/benchmark_cache
           target/runtime-report
+          --release-wheel target/runtime-wheels/karva-*.whl
           --inventory target/runtime-inventory.json
           --sandbox "$GITHUB_WORKSPACE/scripts/run_runtime_bwrap.sh"
 
