@@ -1,7 +1,7 @@
 """Run a curated pytest corpus through an explicit network sandbox.
 
-Preparation and dependency installation happen outside this runner. The
-runner only reads pinned checkout metadata, then executes the existing
+Git suites arrive preinstalled. For reviewed releases, prepare a fresh
+wheel-only environment from verified archives. Execute the existing
 compatibility comparison script inside the caller-provided sandbox. It refuses
 to run without that explicit boundary so a scheduled job cannot accidentally
 execute third-party tests on the host network.
@@ -10,13 +10,23 @@ execute third-party tests on the host network.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
-from typing import TypedDict
+from typing import NotRequired, TypedDict
+
+# Keep the standalone script usable outside the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from crates.karva_benchmark.corpus.prepare import download, test_sources
+
+CORPUS = Path(__file__).resolve().parents[1] / "crates/karva_benchmark/corpus"
 
 
 class RuntimeProject(TypedDict):
@@ -24,6 +34,7 @@ class RuntimeProject(TypedDict):
 
     name: str
     repository: str
+    release: NotRequired[dict[str, str]]
     revision: str
     paths: list[str]
     fixtures: str
@@ -77,6 +88,92 @@ def load_projects(path: Path, inventory_path: Path) -> list[RuntimeProject]:
             raise ValueError(f"empty test selection for {project['name']}")
         projects.append(project)
     return projects
+
+
+def load_releases(corpus: Path) -> list[RuntimeProject]:
+    """Require explicit re-review when a static corpus pin changes."""
+    with (corpus / "projects.csv").open(newline="") as stream:
+        sources = {row["project"]: row for row in csv.DictReader(stream)}
+    projects = []
+    with (corpus / "runtime_releases.csv").open(newline="") as stream:
+        for pin in csv.DictReader(stream):
+            name = pin["project"]
+            source = sources.pop(name, None)
+            if not source or any(
+                source[key] != pin[key] for key in ("version", "sha256")
+            ):
+                raise ValueError(
+                    f"unknown, duplicate or changed runtime release: {name}"
+                )
+            if (
+                not re.fullmatch(r"[a-z0-9-]+", name)
+                or not re.fullmatch(r"[0-9.]+", pin["version"])
+                or not re.fullmatch(r"[0-9a-f]{64}", pin["wheel_sha256"])
+            ):
+                raise ValueError(f"invalid wheel pin for {name}")
+            projects.append(
+                RuntimeProject(
+                    name=name,
+                    repository=source["url"],
+                    revision=source["sha256"],
+                    paths=["tests"],
+                    fixtures="default",
+                    release={**source, "wheel_sha256": pin["wheel_sha256"]},
+                )
+            )
+    if not projects:
+        raise ValueError("empty runtime release selection")
+    return projects
+
+
+def prepare_release(release: dict[str, str], checkout: Path, wheel: Path) -> None:
+    """Copy flat test modules only. Never give an sdist to an installer."""
+    archive = download(release)
+    checkout.mkdir(parents=True)
+    # Anchor discovery here even when the sandbox exposes a parent project.
+    (checkout / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    tests = checkout / "tests"
+    tests.mkdir()
+    for original, data in test_sources(archive):
+        path = Path(original)
+        if path.parent.parts[1:] not in ((), ("tests",)):
+            continue
+        if ".." in path.parts or path.is_absolute():
+            raise ValueError(f"unexpected test path: {original}")
+        with (tests / path.name).open("xb") as module:
+            module.write(data)
+    if not any(tests.glob("test*.py")):
+        raise ValueError(f"no tests for {release['project']}")
+    environment = checkout / ".venv"
+    subprocess.run(
+        ["uv", "--no-config", "venv", "--python", sys.executable, str(environment)],
+        check=True,
+    )
+    requirements = (CORPUS / "runtime_requirements.txt").read_text()
+    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    requirements += (
+        f"{release['project']}=={release['version']} "
+        f"--hash=sha256:{release['wheel_sha256']}\n"
+        f"{wheel.resolve().as_uri()} --hash=sha256:{wheel_hash}\n"
+    )
+    subprocess.run(
+        [
+            "uv",
+            "--no-config",
+            "pip",
+            "install",
+            "--python",
+            str(python_path(checkout)),
+            "--only-binary",
+            ":all:",
+            "--require-hashes",
+            "-r",
+            "-",
+        ],
+        input=requirements,
+        text=True,
+        check=True,
+    )
 
 
 def project_root(root: Path, project: RuntimeProject) -> Path:
@@ -138,7 +235,8 @@ def run_project(
     output_dir: Path,
 ) -> SuiteReport:
     """Run the existing comparison script inside the explicit sandbox."""
-    verify_revision(checkout, project)
+    if "release" not in project:
+        verify_revision(checkout, project)
     python = python_path(checkout)
     output = output_dir / f"{project['name']}.json"
     command = [
@@ -163,7 +261,7 @@ def run_project(
         check=False,
     )
     report: dict[str, object] = {}
-    if output.is_file():
+    if output.is_file() and output.stat().st_size:
         report = json.loads(output.read_text())
     status = (
         "matched"
@@ -219,6 +317,11 @@ def main() -> None:
         type=Path,
         default=Path("crates/karva_benchmark/corpus/runtime_projects.toml"),
     )
+    parser.add_argument(
+        "--release-wheel",
+        type=Path,
+        help="Include reviewed releases using this local Karva wheel",
+    )
     parser.add_argument("--inventory", type=Path, required=True)
     parser.add_argument("--sandbox", type=Path, required=True)
     parser.add_argument("--project", action="append", dest="selected")
@@ -229,6 +332,8 @@ def main() -> None:
         parser.error(f"compatibility script is missing: {COMPATIBILITY_SCRIPT}")
 
     projects = load_projects(args.manifest, args.inventory)
+    if args.release_wheel:
+        projects.extend(load_releases(CORPUS))
     if args.selected:
         projects = [project for project in projects if project["name"] in args.selected]
         unknown = set(args.selected) - {project["name"] for project in projects}
@@ -238,6 +343,12 @@ def main() -> None:
     reports = []
     for project in projects:
         try:
+            if "release" in project:
+                prepare_release(
+                    project["release"],
+                    args.checkout_root / project["name"],
+                    args.release_wheel,
+                )
             reports.append(
                 run_project(
                     project,
@@ -246,7 +357,7 @@ def main() -> None:
                     args.output_dir.resolve(),
                 )
             )
-        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as error:
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             reports.append(
                 {
                     "project": project["name"],
@@ -259,6 +370,9 @@ def main() -> None:
                     "stderr": str(error),
                 }
             )
+        if reports[-1]["status"] == "failed":
+            failure = args.output_dir / f"{project['name']}.json"
+            failure.write_text(json.dumps(reports[-1], indent=2) + "\n")
     report_path = args.output_dir / "runtime-corpus.json"
     markdown_path = args.output_dir / "runtime-corpus.md"
     report_path.write_text(
