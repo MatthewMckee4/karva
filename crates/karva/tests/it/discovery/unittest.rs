@@ -276,7 +276,7 @@ def test_cleanup():
 fn unsupported_protocols() {
     let context = TestContext::with_file(
         "test_cases.py",
-        r#"
+        r"
 import unittest
 
 class Async(unittest.TestCase):
@@ -292,7 +292,7 @@ class Custom(unittest.TestCase):
 class Isolated(unittest.IsolatedAsyncioTestCase):
     async def test_async(self):
         self.fail()
-"#,
+",
     );
     assert_cmd_snapshot!(context.command_no_parallel(), @"
     success: false
