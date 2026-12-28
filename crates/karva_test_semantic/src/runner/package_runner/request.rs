@@ -2,13 +2,15 @@
 
 use super::fixture::{FixtureInputs, FixtureRuntime};
 use super::variant::VariantInput;
+use crate::discovery::DiscoveredPackage;
 use crate::extensions::fixtures::{
     FixtureDependency, FixtureIdentity, FixtureScope, NormalizedFixture,
 };
 use crate::extensions::tags::parametrize::FixtureParameter;
 use camino::{Utf8Path, Utf8PathBuf};
+use karva_collector::{OptionDefault, option_defaults};
 use pyo3::prelude::*;
-use pyo3::types::{PyAnyMethods, PyModule};
+use pyo3::types::{PyAnyMethods, PyDict, PyModule};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -402,6 +404,37 @@ impl FixtureRequestState {
     fn add_finalizer(&self, finalizer: Py<PyAny>) {
         self.finalizers.borrow_mut().push(finalizer);
     }
+}
+
+/// Update the shared session config when scheduling crosses conftest scopes.
+/// Avoid importing the request module in suites without option defaults.
+pub(super) fn set_option_defaults(
+    py: Python<'_>,
+    packages: &[&DiscoveredPackage],
+    had_defaults: bool,
+) -> PyResult<bool> {
+    let declarations = packages
+        .iter()
+        .filter_map(|package| package.configuration_module_impl())
+        .flat_map(|module| &module.options);
+    let defaults = option_defaults(declarations);
+    if defaults.is_empty() && !had_defaults {
+        return Ok(false);
+    }
+    let values = PyDict::new(py);
+    for (name, value) in defaults {
+        match value {
+            OptionDefault::None => values.set_item(name, py.None()),
+            OptionDefault::Bool(v) => values.set_item(name, v),
+            OptionDefault::Int(v) => values.set_item(name, v),
+            OptionDefault::Float(v) => values.set_item(name, v),
+            OptionDefault::String(v) => values.set_item(name, v),
+        }?;
+    }
+    request_module(py)?
+        .getattr("_CONFIG")?
+        .setattr("_defaults", &values)?;
+    Ok(!values.is_empty())
 }
 
 fn request_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

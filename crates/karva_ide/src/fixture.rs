@@ -430,7 +430,7 @@ const BUILTIN_FIXTURES: &[BuiltinFixture] = &[
         name: "pytestconfig",
         scope: FixtureScope::Session,
         signature: "pytestconfig(request: FixtureRequest) -> PytestConfig",
-        docstring: "Provide the same explicit option lookup as request.config.",
+        docstring: "Provide the same option lookup as request.config.",
     },
     BuiltinFixture {
         name: "doctest_namespace",

@@ -788,10 +788,21 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         .map(move |context| (context, round + 1 == rounds))
                 })
             });
+        let mut active_package = None;
+        let mut has_defaults = false;
         for (context, last_round) in schedule {
             let mut package_error = None;
             let mut package_chain = context.parents.clone();
             package_chain.push(context.package);
+            if active_package != Some(context.package.path()) {
+                match request::set_option_defaults(py, &package_chain, has_defaults) {
+                    Ok(active) => {
+                        active_package = Some(context.package.path());
+                        has_defaults = active;
+                    }
+                    Err(error) => package_error = Some(fixture::request_setup_error(&error)),
+                }
+            }
             for (index, package) in package_chain.iter().enumerate() {
                 if let Some(error) = failed_packages.get(package.path()) {
                     package_error = Some(error.clone());

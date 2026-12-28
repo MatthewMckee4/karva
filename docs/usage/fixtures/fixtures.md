@@ -156,7 +156,7 @@ fixture or indirect parametrization.
 | `getfixturevalue(name)` | Resolve another fixture by its public name. The value is cached using the fixture's declared scope and participates in dependency teardown. |
 | `cls` | The test class or `None` for a standalone test. Available in function and class scopes. |
 | `node` | A read-only node with `name`, `nodeid`, `iter_markers()`, and `get_closest_marker()`. |
-| `config.getoption(name, default=..., skip=False)` | Look up an explicit value in `KARVA_PYTEST_OPTIONS`. |
+| `config.getoption(name, default=..., skip=False)` | Look up an explicit value or a local pytest option default. |
 | `addfinalizer(callback)` | Register a zero-argument callback for the owning fixture or test attempt. Callbacks run once in reverse registration order. |
 
 `getfixturevalue` is useful when a fixture name is selected at runtime. The
@@ -213,7 +213,15 @@ def check_node(request):
 
 Marker and node mutation remain unsupported.
 
-To supply values for `request.config.getoption`, set `KARVA_PYTEST_OPTIONS`
+Both `request.config.getoption` and `pytestconfig.getoption` read defaults from
+direct `parser.addoption` calls in local and parent `conftest.py` files.
+Karva recognizes flags and their destination names, including explicit `dest`.
+It uses literal strings, numbers, booleans and `None`. Without an explicit
+default, `store_true` gives `False` and `store_false` gives `True`.
+
+Karva does not run `pytest_addoption` hooks. For dynamic defaults, conflicting
+declarations or plugin options, supply the value with `KARVA_PYTEST_OPTIONS`.
+To override a default, set `KARVA_PYTEST_OPTIONS`
 to a JSON object before starting Karva.
 
 ```console
@@ -222,8 +230,7 @@ KARVA_PYTEST_OPTIONS='{"--browser":"firefox","slow":false}' uv run karva test
 
 Each worker reads the object on first lookup. Keys must be unique and match
 the lookup exactly. For example, `getoption("--browser")` returns `"firefox"`,
-while `getoption("browser", default="chrome")` returns `"chrome"`. Karva
-doesn't run `pytest_addoption`, load plugins or infer aliases.
+while `getoption("browser")` still uses its declared default.
 
 A missing option raises `ValueError` unless you supply a default or pass
 `skip=True`. With `skip=True`, missing and null values skip the test unless

@@ -798,7 +798,7 @@ pub(super) struct FixtureInputs<'a> {
     pub(super) test_instance: Option<&'a Py<PyAny>>,
 }
 
-fn request_setup_error(error: &PyErr) -> TestError {
+pub(super) fn request_setup_error(error: &PyErr) -> TestError {
     TestError::new(Diagnostic::new(
         "fixture-request",
         Severity::Error,

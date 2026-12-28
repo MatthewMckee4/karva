@@ -22,7 +22,10 @@ mod models;
 mod parametrize;
 mod static_results;
 
-pub use compatibility::{CompatibilityFinding, PytestCompatibility};
+pub use compatibility::{
+    CompatibilityFinding, OptionDeclaration, OptionDefault, PytestCompatibility,
+    option_declarations, option_defaults,
+};
 pub use constants::SequenceConstants;
 pub use imports::project_import_paths;
 pub use models::{

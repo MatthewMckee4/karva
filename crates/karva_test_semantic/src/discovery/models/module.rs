@@ -27,6 +27,9 @@ pub struct DiscoveredModule {
     /// Fixture definitions rejected during discovery.
     rejected_fixtures: Vec<RejectedFixture>,
 
+    /// Direct pytest option declarations from this conftest.
+    pub(crate) options: Vec<karva_collector::OptionDeclaration>,
+
     /// Plugin module names explicitly declared by this conftest module.
     pytest_plugins: Vec<String>,
 
@@ -44,6 +47,7 @@ impl DiscoveredModule {
             fixtures: Vec::new(),
             rejected_fixtures: Vec::new(),
             pytest_plugins: Vec::new(),
+            options: Vec::new(),
             source_file,
         }
     }
