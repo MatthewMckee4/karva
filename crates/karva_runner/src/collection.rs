@@ -53,7 +53,8 @@ impl<'a> ParallelCollector<'a> {
             for pattern in patterns {
                 builder.add(
                     GlobBuilder::new(&format!("**/{pattern}"))
-                        .literal_separator(true)
+                        // Pytest matches path patterns against the whole path, including separators.
+                        .literal_separator(!pattern.contains('/'))
                         .build()
                         .with_context(|| format!("invalid python-files pattern `{pattern}`"))?,
                 );
@@ -277,6 +278,7 @@ mod tests {
     fn collection_settings() -> CollectionSettings<'static> {
         CollectionSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test_",
             respect_ignore_files: true,
             collect_fixtures: false,

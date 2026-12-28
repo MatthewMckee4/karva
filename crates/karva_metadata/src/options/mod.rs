@@ -437,6 +437,18 @@ pub struct TestOptions {
     )]
     pub python_files: Option<Vec<String>>,
 
+    /// Collect classes matching any of these prefixes or shell-style globs.
+    /// Overrides pytest's `python_classes`. An empty list still allows unittest cases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[option(
+        default = r#"["Test"]"#,
+        value_type = "list[str]",
+        example = r#"
+        python-classes = ["Test", "*Test"]
+    "#
+    )]
+    pub python_classes: Option<Vec<String>>,
+
     /// Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
     /// when no explicit filename patterns are configured. Enabled by default
     /// when pytest `testpaths` in `pyproject.toml` names only directories and there is
@@ -756,6 +768,9 @@ impl Combine for TestOptions {
         self.max_warnings.combine_with(other.max_warnings);
         self.test_function_prefix
             .combine_with(other.test_function_prefix);
+        if self.python_classes.is_none() {
+            self.python_classes = other.python_classes;
+        }
         if self.python_files.is_none() {
             self.python_files = other.python_files;
         }
@@ -802,6 +817,7 @@ impl TestOptions {
                 .test_function_prefix
                 .clone()
                 .unwrap_or_else(|| "test".to_string()),
+            python_classes: self.python_classes.clone(),
             python_files: self.python_files.clone().or_else(|| {
                 self.pytest_discovery
                     .unwrap_or_default()

@@ -218,6 +218,7 @@ mod tests {
     fn settings() -> SourceAnalysisSettings {
         SourceAnalysisSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: "test".to_owned(),
             try_import_fixtures: false,
         }
@@ -405,6 +406,7 @@ mod tests {
     fn custom_test_prefix_is_collected() {
         let source = "def spec_example(dat): pass\n";
         let settings = SourceAnalysisSettings {
+            python_classes: None,
             test_function_prefix: "spec".to_owned(),
             ..settings()
         };

@@ -1112,6 +1112,7 @@ version = "0.0.0"
 dependencies = [
  "camino",
  "fs-err",
+ "glob",
  "indoc",
  "karva_python_semantic",
  "rstest",

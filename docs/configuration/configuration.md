@@ -1414,6 +1414,33 @@ no `karva.toml` or `[tool.karva]` section.
 
 ---
 
+#### `python-classes`
+
+Collect classes matching any of these prefixes or shell-style globs.
+Overrides pytest's `python_classes`. An empty list still allows unittest cases.
+
+**Default value**: `["Test"]`
+
+**Type**: `list[str]`
+
+**Example usage**:
+
+=== "karva.toml"
+
+    ```toml
+    [profile.default.test]
+    python-classes = ["Test", "*Test"]
+    ```
+
+=== "pyproject.toml"
+
+    ```toml
+    [tool.karva.profile.default.test]
+    python-classes = ["Test", "*Test"]
+    ```
+
+---
+
 #### `python-files`
 
 Limit directory discovery to Python files matching these glob patterns.

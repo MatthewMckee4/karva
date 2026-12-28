@@ -124,6 +124,7 @@ mod tests {
     fn settings(prefix: &str) -> SourceAnalysisSettings {
         SourceAnalysisSettings {
             python_version: PythonVersion::PY312,
+            python_classes: None,
             test_function_prefix: prefix.to_owned(),
             try_import_fixtures: false,
         }

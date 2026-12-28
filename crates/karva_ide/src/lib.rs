@@ -73,6 +73,9 @@ pub struct SourceAnalysisSettings {
     /// Prefix identifying test functions.
     pub test_function_prefix: String,
 
+    /// Configured pytest class prefixes and globs.
+    pub python_classes: Option<Vec<String>>,
+
     /// Whether runtime discovery may import fixture providers from test modules.
     pub try_import_fixtures: bool,
 }
@@ -167,6 +170,7 @@ pub fn analyze_source(
 ) -> Option<SourceAnalysis> {
     let collection_settings = CollectionSettings {
         python_version: settings.python_version,
+        python_classes: settings.python_classes.as_deref(),
         test_function_prefix: &settings.test_function_prefix,
         respect_ignore_files: true,
         collect_fixtures: true,
@@ -200,6 +204,7 @@ pub(crate) fn analyze_source_with_parents(
 ) -> Option<SourceAnalysis> {
     let collection_settings = CollectionSettings {
         python_version: settings.python_version,
+        python_classes: settings.python_classes.as_deref(),
         test_function_prefix: &settings.test_function_prefix,
         respect_ignore_files: true,
         collect_fixtures: true,

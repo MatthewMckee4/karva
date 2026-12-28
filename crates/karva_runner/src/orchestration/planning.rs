@@ -35,6 +35,7 @@ pub(super) fn collect_tests(project: &Project, num_workers: usize) -> Result<Col
 pub(super) fn collection_settings(project: &Project) -> CollectionSettings<'_> {
     CollectionSettings {
         python_version: project.metadata().python_version(),
+        python_classes: project.settings().test().python_classes.as_deref(),
         test_function_prefix: &project.settings().test().test_function_prefix,
         respect_ignore_files: project.settings().src().respect_ignore_files,
         collect_fixtures: false,

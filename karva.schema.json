@@ -937,6 +937,16 @@
             "null"
           ]
         },
+        "python-classes": {
+          "description": "Collect classes matching any of these prefixes or shell-style globs.\nOverrides pytest's `python_classes`. An empty list still allows unittest cases.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
         "python-files": {
           "description": "Limit directory discovery to Python files matching these glob patterns.\nOverrides pytest's `python_files`. An empty list selects no test files.\nExplicit file selectors and `conftest.py` are unaffected.",
           "type": [

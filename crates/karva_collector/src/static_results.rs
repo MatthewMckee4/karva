@@ -244,7 +244,7 @@ impl ModuleCode<'_> {
 
     /// Whether a module-level name could be a test or change which tests exist.
     fn is_collected_name(&self, name: &str) -> bool {
-        let is_test = self.is_test_name(name) || name.starts_with("Test");
+        let is_test = self.is_test_name(name) || self.settings.matches_class(name);
         (is_test && !self.results.is_configuration)
             || name.starts_with("pytest_")
             || matches!(name, "__test__" | "__getattr__")

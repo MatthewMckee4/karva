@@ -609,7 +609,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                     self.module
                         .unittest_module
                         .get_or_insert_with(|| py_module.clone().unbind());
-                } else if !class_name.starts_with("Test") {
+                } else if !self.context.collection_settings().matches_class(class_name) {
                     return;
                 }
                 let class_fixtures = if let Some(fixtures) = self.class_fixtures.get(class_name) {
@@ -852,6 +852,13 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 else {
                     continue;
                 };
+                let is_static = static_value.is_some()
+                    || self
+                        .py
+                        .import("builtins")
+                        .and_then(|m| m.getattr("staticmethod"))
+                        .and_then(|descriptor| source.is_instance(&descriptor))
+                        .unwrap_or(false);
                 let class_function = if source.is_instance(&classmethod).unwrap_or(false) {
                     source.getattr("__func__").ok()
                 } else if value.is_instance(&classmethod).unwrap_or(false) {
@@ -859,7 +866,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 } else {
                     None
                 };
-                if static_value.is_none() || class_function.is_some() {
+                if !is_static || class_function.is_some() {
                     let Some(owner_name) = class
                         .getattr("__name__")
                         .ok()
