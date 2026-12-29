@@ -989,6 +989,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 }
             }
         }
+        self.module.merge_doctests(&self.module_body);
     }
 
     fn find_extra_fixtures(&mut self, is_conftest: bool) {

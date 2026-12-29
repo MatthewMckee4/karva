@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use camino::Utf8PathBuf;
 use karva_python_semantic::ModulePath;
 use pyo3::prelude::*;
+use ruff_python_ast::{Expr, Stmt};
 use ruff_source_file::{SourceFile, SourceFileBuilder};
 
 use crate::discovery::DiscoveredTestFunction;
@@ -111,8 +114,28 @@ impl DiscoveredModule {
             && self.rejected_fixtures.is_empty()
     }
 
-    pub(super) fn shrink(&mut self) {
-        self.test_functions
-            .sort_by_key(|function| function.source_range().start());
+    /// The collector already emits each class as a block. Only doctests are
+    /// appended separately. Merge them using the collecting class's position,
+    /// since inherited methods can point into another class or file.
+    pub(in crate::discovery) fn merge_doctests(&mut self, body: &[Stmt]) {
+        let positions = body
+            .iter()
+            .filter_map(|statement| match statement {
+                Stmt::ClassDef(class) => Some((class.name.as_str(), class.range.start())),
+                Stmt::Assign(assign) => match assign.targets.as_slice() {
+                    [Expr::Name(name)] => Some((name.id.as_str(), assign.range.start())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        self.test_functions.sort_by_key(|function| {
+            if let Some((class, _)) = function.name().function_name().split_once("::") {
+                // Imported classes precede local definitions in collection order.
+                positions.get(class).copied().unwrap_or_default()
+            } else {
+                function.source_range().start()
+            }
+        });
     }
 }

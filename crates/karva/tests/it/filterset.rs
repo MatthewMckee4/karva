@@ -1351,8 +1351,8 @@ class TestImported(Base): pass
     ----- stdout -----
         Starting 5 tests across 1 worker
             PASS [TIME] plugin::TestPlugin::test_shared
-            PASS [TIME] test_classes::TestImported::test_shared
             PASS [TIME] test_classes::TestInherited::test_shared
+            PASS [TIME] test_classes::TestImported::test_shared
     ────────────
          Summary [TIME] 5 tests run: 3 passed, 2 skipped
 

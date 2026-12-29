@@ -1850,3 +1850,79 @@ def test_function(): pass
     ----- stderr -----
     ");
 }
+
+#[test]
+fn inherited_methods_keep_class_lifetimes_disjoint() {
+    let context = TestContext::with_file(
+        "test_classes.py",
+        r"
+events = []
+
+class TestBase:
+    @classmethod
+    def setup_class(cls):
+        assert not events or events[-1] == 'released'
+        events.append(cls.__name__)
+
+    def test_first(self):
+        assert events[-1] == type(self).__name__
+
+    def test_second(self):
+        assert events[-1] == type(self).__name__
+
+    @classmethod
+    def teardown_class(cls):
+        events.append('released')
+
+class TestZulu(TestBase):
+    pass
+
+def documented():
+    '''
+    >>> 1 + 1
+    2
+    '''
+
+def test_between_classes():
+    assert events == ['TestBase', 'released', 'TestZulu', 'released']
+
+class TestAlpha(TestBase):
+    pass
+",
+    );
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 7 tests across 1 worker
+            PASS [TIME] test_classes::TestBase::test_first
+            PASS [TIME] test_classes::TestBase::test_second
+            PASS [TIME] test_classes::TestZulu::test_first
+            PASS [TIME] test_classes::TestZulu::test_second
+            PASS [TIME] test_classes::test_between_classes
+            PASS [TIME] test_classes::TestAlpha::test_first
+            PASS [TIME] test_classes::TestAlpha::test_second
+    ────────────
+         Summary [TIME] 7 tests run: 7 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+    assert_cmd_snapshot!(context.command_no_parallel().arg("--doctest-modules"), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 8 tests across 1 worker
+            PASS [TIME] test_classes::TestBase::test_first
+            PASS [TIME] test_classes::TestBase::test_second
+            PASS [TIME] test_classes::TestZulu::test_first
+            PASS [TIME] test_classes::TestZulu::test_second
+            PASS [TIME] test_classes::doctest:documented
+            PASS [TIME] test_classes::test_between_classes
+            PASS [TIME] test_classes::TestAlpha::test_first
+            PASS [TIME] test_classes::TestAlpha::test_second
+    ────────────
+         Summary [TIME] 8 tests run: 8 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
