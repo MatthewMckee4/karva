@@ -16,6 +16,7 @@ use karva_python_semantic::ModulePath;
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
 
 mod compatibility;
+mod conditions;
 mod constants;
 mod imports;
 mod models;
@@ -192,7 +193,7 @@ pub fn collect_file(
     let Some(parsed) = parsed else {
         return Ok(None);
     };
-    let module_body = parsed.into_suite();
+    let module_body = conditions::resolve(parsed.into_suite(), settings.python_version);
     let imports = imported_definitions(path, cwd, &module_body, settings);
 
     Ok(Some(collect_source_from_body(
@@ -230,7 +231,7 @@ pub fn collect_file_for_scheduling(
         return Ok(None);
     };
     let is_valid = parsed.has_valid_syntax();
-    let body = parsed.into_suite();
+    let body = conditions::resolve(parsed.into_suite(), settings.python_version);
     let imports = imported_definitions(path, cwd, &body, settings);
 
     let module_path = ModulePath::new(path, cwd).expect("module path was checked above");
@@ -390,7 +391,7 @@ fn collect_source_with_module_path(
         source_text,
         settings,
         function_names,
-        parsed.into_suite().into_boxed_slice(),
+        conditions::resolve(parsed.into_suite(), settings.python_version).into_boxed_slice(),
         &ImportedDefinitions::default(),
     ))
 }
@@ -684,7 +685,11 @@ fn imported_definitions(
             if !imported.has_valid_syntax() {
                 continue;
             }
-            imported_body = Some((imported.into_suite(), candidate, imported_source));
+            imported_body = Some((
+                conditions::resolve(imported.into_suite(), settings.python_version),
+                candidate,
+                imported_source,
+            ));
             break;
         }
         let Some((imported_body, candidate_path, imported_source)) = imported_body else {
@@ -1136,6 +1141,81 @@ mod tests {
     use ruff_python_ast::PythonVersion;
 
     use super::*;
+
+    #[test]
+    fn version_guards_select_the_same_definitions_in_both_collection_phases() {
+        let (_dir, root, path) = python_file(
+            "test_versions.py",
+            indoc! {r"
+                import six
+                import sys as runtime
+
+                if six.PY3:
+                    def test_b(active): pass
+                    def test_u(): pass
+                else:
+                    def test_b(inactive): pass
+                    def test_u(): pass
+                    def test_legacy(): pass
+
+                class TestValidation:
+                    if runtime.version_info >= (3, 0):
+                        def test_bytes(self): pass
+                    if runtime.version_info <= (3, 12):
+                        def test_old(self): pass
+                    elif runtime.version_info > (3, 12):
+                        def test_current(self): pass
+                    else:
+                        def test_other(self): pass
+            "},
+        );
+        let full = collect_file(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("collect");
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("schedule");
+        let expected = ["test_b", "test_u", "test_bytes", "test_current"];
+        assert_eq!(function_names(&full.test_function_defs), expected);
+        assert_eq!(function_names(&scheduled.test_function_defs), expected);
+        assert_eq!(
+            full.test_function_defs[0].parameters.args[0]
+                .parameter
+                .name
+                .as_str(),
+            "active"
+        );
+    }
+
+    #[test]
+    fn unknown_and_shadowed_guards_do_not_select_either_branch() {
+        let (_dir, root, path) = python_file(
+            "test_unknown.py",
+            indoc! {r"
+                import six
+                import sys
+                if False:
+                    def test_inactive(): pass
+                elif probe():
+                    def test_unknown(): pass
+                else:
+                    def test_fallback(): pass
+                class TestExample:
+                    sys = custom
+                    if sys.version_info >= (3, 0):
+                        def test_shadowed(self): pass
+                six.PY3 = False
+                if six.PY3:
+                    def test_modified(): pass
+                if sys.version_info >= (3, 0):
+                    def test_active(): pass
+            "},
+        );
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("collect");
+        assert_eq!(function_names(&module.test_function_defs), ["test_active"]);
+    }
 
     fn settings() -> CollectionSettings<'static> {
         CollectionSettings {
