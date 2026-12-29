@@ -14,8 +14,10 @@ license.workspace = true
 karva_python_semantic = { workspace = true }
 
 camino = { workspace = true }
+encoding_rs = { workspace = true }
 fs-err = { workspace = true }
 glob = { workspace = true }
+regex = { workspace = true }
 ruff_python_ast = { workspace = true }
 ruff_python_parser = { workspace = true }
 ruff_python_stdlib = { workspace = true }

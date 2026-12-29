@@ -3,8 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use fs_err as fs;
-use karva_collector::{CollectedModule, CollectedPackage};
+use karva_collector::{CollectedModule, CollectedPackage, read_python_source};
 use karva_project::path::{TestPath, TestPathFunction};
 use karva_python_semantic::ModulePath;
 use pyo3::prelude::*;
@@ -211,7 +210,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         let py_module = py.import(plugin_name)?;
         let file_name = py_module.getattr("__file__")?.extract::<String>()?;
         let file_path = Utf8Path::new(&file_name);
-        let source_text = fs::read_to_string(file_path)?;
+        let source_text = read_python_source(file_path)?;
         let module_path =
             ModulePath::new_with_name(file_path.to_path_buf(), plugin_name.to_owned());
         let mut module = DiscoveredModule::new_with_source(module_path, source_text);
@@ -411,7 +410,7 @@ fn discover_framework_fixtures(
         return None;
     };
 
-    let source_text = match fs::read_to_string(utf8_path) {
+    let source_text = match read_python_source(utf8_path) {
         Ok(text) => text,
         Err(err) => {
             tracing::warn!("Failed to read `karva._builtins` source at {utf8_path}: {err}");
