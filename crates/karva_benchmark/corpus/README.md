@@ -38,7 +38,7 @@ summary and a JSON artifact with the finding codes and full diagnostics.
 ## Trusted runtime pilot
 
 The runtime workflow runs weekly, on manual dispatch and on changes to the
-pilot. It resolves the three Git projects in `runtime_projects.toml` through
+pilot. It resolves the Git projects in `runtime_projects.toml` through
 `karva-benchmark list-compatibility-projects` and prepares them with the
 benchmark runner.
 
