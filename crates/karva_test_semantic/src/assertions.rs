@@ -1723,6 +1723,9 @@ pub fn install(py: Python<'_>, root: &Utf8Path) -> PyResult<()> {
     {
         existing.cast::<AssertionFinder>()?.borrow().roots.clone()
     } else {
+        // The finder needs this module, so importing it for the first time from
+        // inside the finder would recurse.
+        py.import("importlib.machinery")?;
         let roots = Arc::new(RwLock::new(BTreeSet::new()));
         let finder = Py::new(
             py,

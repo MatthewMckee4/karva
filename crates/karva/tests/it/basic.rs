@@ -4048,7 +4048,7 @@ import sys
 import karva
 
 assert set(karva.__all__) <= set(dir(karva))
-for module in ("_builtins", "_approx", "_fixtures.recwarn", "_benchmark"):
+for module in ("_builtins", "_approx", "_fixtures.monkeypatch", "_fixtures.recwarn", "_benchmark"):
     assert f"karva.{module}" not in sys.modules
 
 from karva import MockEnv, approx, deprecated_call, warns
