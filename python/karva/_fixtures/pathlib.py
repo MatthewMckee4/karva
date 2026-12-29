@@ -8,6 +8,8 @@ is not.
 The following adaptations were made:
 
 - ``PytestWarning`` is replaced with ``UserWarning``.
+- ``maybe_delete_a_numbered_dir`` leaves the old path alone once it has renamed
+  the directory.
 - Imports of unused pytest helpers (``assert_never``, ``skip``) are dropped.
 - ``_ignore_error``, ``_IGNORED_ERRORS``, ``_IGNORED_WINERRORS`` are dropped:
   they are copied from CPython's ``pathlib`` for pytest's symlink-scan code
@@ -238,6 +240,9 @@ def maybe_delete_a_numbered_dir(path: Path) -> None:
 
         garbage = parent.joinpath(f"garbage-{uuid.uuid4()}")
         path.rename(garbage)
+        # The lock moved too. A new worker may already have reused the old path, and
+        # removing its lock would let another worker delete its directory.
+        lock_path = None
         rm_rf(garbage)
     except OSError:
         return
