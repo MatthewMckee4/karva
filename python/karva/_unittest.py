@@ -1,4 +1,4 @@
-"""Adapt synchronous unittest lifecycles to Karva's worker scopes."""
+"""Adapt unittest lifecycles to Karva's worker scopes."""
 
 import inspect
 import unittest
@@ -10,8 +10,9 @@ from typing import Any
 
 def validate(cls: type[unittest.TestCase], name: str) -> None:
     """Reject custom runners and methods that would never execute."""
-    if any(base.__module__ == "unittest.async_case" for base in cls.__mro__):
-        raise TypeError(f"unsupported async unittest class: {cls.__name__}")
+    # Avoid importing asyncio for synchronous suites.
+    isolated = any(base.__module__ == "unittest.async_case" for base in cls.__mro__)
+    runner = unittest.IsolatedAsyncioTestCase if isolated else unittest.TestCase
     for attr in (
         "run",
         "__call__",
@@ -22,12 +23,16 @@ def validate(cls: type[unittest.TestCase], name: str) -> None:
         "_callTearDown",
         "_callCleanup",
     ):
-        if getattr(cls, attr) is not getattr(unittest.TestCase, attr):
+        if getattr(cls, attr) is not getattr(runner, attr):
             raise TypeError(f"unsupported unittest override: {cls.__name__}.{attr}")
-    for attr in (name, "setUp", "tearDown", "setUpClass", "tearDownClass"):
+    hooks = ("asyncSetUp", "asyncTearDown") if isolated else ()
+    for attr in (name, "setUp", "tearDown", "setUpClass", "tearDownClass", *hooks):
         method = inspect.unwrap(getattr(cls, attr))
         if (
-            inspect.iscoroutinefunction(method)
+            (
+                inspect.iscoroutinefunction(method)
+                and not (isolated and (attr == name or attr in hooks))
+            )
             or inspect.isasyncgenfunction(method)
             or inspect.isgeneratorfunction(method)
         ):

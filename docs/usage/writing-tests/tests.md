@@ -107,10 +107,13 @@ shadowing and `__test__ = False`.
 
 ## unittest classes
 
-You can mix synchronous `unittest.TestCase` subclasses with pytest tests.
+You can mix `unittest.TestCase` subclasses with pytest tests.
 The class can have any name. Karva collects methods starting with `test`
 and runs each on a fresh instance through `TestCase.run`. Use `setUp`,
 `tearDown` and `addCleanup` as usual. Test methods take no fixture arguments.
+
+For async tests, subclass `unittest.IsolatedAsyncioTestCase`. Use `asyncSetUp`
+and `asyncTearDown` for setup and teardown that need to await a coroutine.
 
 Karva keeps the module on one worker for module and class hooks and cleanups.
 Subtest failures appear together under the parent method. An unexpected
@@ -119,8 +122,8 @@ success with `@unittest.expectedFailure` fails the test.
 Karva also collects inherited methods from module-level assignments such as
 `Backend = Case.make("backend")` when it can find the `@classmethod` in source
 and its last statement returns `type(name, bases, namespace)`. The result must
-be a subclass of `Case`. Dynamically added methods, async cases and custom
-runners are unsupported.
+be a subclass of `Case`. Dynamically added methods and custom runners
+are unsupported.
 
 ## Project and path discovery
 
