@@ -2315,3 +2315,69 @@ fn missing_fixture_provider_reports_import_error() {
     ----- stderr -----
     ");
 }
+
+#[test]
+fn pytest_addopts_supplies_wrapped_fixture() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\naddopts = ['-ra', '-p', 'helpers.provider']\n",
+        ),
+        ("helpers/__init__.py", ""),
+        (
+            "helpers/provider.py",
+            "import pytest\n@pytest.fixture\ndef value(): return 'base'\n",
+        ),
+        (
+            "test_wrapper.py",
+            indoc! {r#"
+            import pytest
+
+            @pytest.fixture
+            def value(value):
+                return value + "-wrapped"
+
+            def test_value(value):
+                assert value == "base-wrapped"
+        "#},
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_wrapper::test_value(value='base-wrapped')
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn pytest_addopts_reports_missing_provider() {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest]\naddopts = ['-p', 'absent_package.provider']\n",
+        ),
+        ("test_example.py", "def test_example(): pass"),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_example::test_example
+
+    diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `absent_package.provider`: ModuleNotFoundError: No module named 'absent_package'
+
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

@@ -517,6 +517,22 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case("[tool.pytest]\naddopts = ['-p', 'helpers.first', '-phelpers.second']", None, vec!["helpers.first", "helpers.second"])]
+    #[case("[tool.pytest.ini_options]\naddopts = '-k \"a -p ignored.plugin\" -p helpers.plugin'", None, vec!["helpers.plugin"])]
+    #[case("[tool.pytest]\naddopts = ['-p', 'pytester', '-p', 'disabled.plugin', '-pno:disabled.plugin', '--', '-p', 'ignored.plugin']", None, vec![])]
+    #[case("[tool.pytest]\naddopts = ['-p', 'ignored.plugin']", Some("[profile.default.test]\nfixture-providers = []"), vec![])]
+    fn pytest_addopts_fixture_providers(
+        #[case] pyproject: &str,
+        #[case] karva: Option<&str>,
+        #[case] expected: Vec<&str>,
+    ) {
+        assert_eq!(
+            discovery_settings(pyproject, karva, None).fixture_providers,
+            expected
+        );
+    }
+
     fn discovery_settings(
         pyproject: &str,
         karva: Option<&str>,

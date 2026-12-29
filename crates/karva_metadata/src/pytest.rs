@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use ruff_python_stdlib::identifiers::is_identifier;
 use serde::{Deserialize, Serialize};
 
 use crate::options::{Config, DEFAULT_PROFILE, TestOptions};
@@ -14,6 +15,9 @@ pub struct PytestOptions {
 
     /// Prefixes and globs for test class names.
     python_classes: Option<PytestList>,
+
+    /// Command-line arguments supplied by the project.
+    addopts: Option<PytestList>,
 
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
@@ -33,6 +37,9 @@ struct PytestIniOptions {
 
     /// Prefixes and globs for test class names.
     python_classes: Option<PytestList>,
+
+    /// Command-line arguments supplied by the project.
+    addopts: Option<PytestList>,
 
     /// An explicit collection scope signals that pytest controls discovery.
     testpaths: Option<PytestList>,
@@ -110,6 +117,55 @@ impl PytestOptions {
                     }
                 });
             }
+        }
+    }
+
+    /// Only dotted module names identify providers unambiguously. Bare names
+    /// can refer to pytest builtins or entry points unrelated to import names.
+    pub(super) fn apply_fixture_providers(&self, config: &mut Config) {
+        let Some(addopts) = self
+            .addopts
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.addopts.as_ref())
+        else {
+            return;
+        };
+        let words;
+        let args = match addopts {
+            PytestList::String(line) => {
+                words = shlex::split(line).unwrap_or_default();
+                &words
+            }
+            PytestList::List(args) => args,
+        };
+        let mut providers = Vec::new();
+        let mut args = args
+            .iter()
+            .map(String::as_str)
+            .take_while(|arg| *arg != "--");
+        while let Some(arg) = args.next() {
+            let plugin = match arg.strip_prefix("-p") {
+                Some("") => args.next(),
+                Some(name) => Some(name.trim_start_matches('=')),
+                None => continue,
+            };
+            let Some(plugin) = plugin else { break };
+            if let Some(disabled) = plugin.strip_prefix("no:") {
+                providers.retain(|name| name != disabled);
+            } else if plugin.contains('.') && plugin.split('.').all(is_identifier) {
+                providers.push(plugin.to_owned());
+            }
+        }
+        if !providers.is_empty() {
+            let options = config
+                .profile
+                .entry(DEFAULT_PROFILE.to_owned())
+                .or_default();
+            options
+                .test
+                .get_or_insert_default()
+                .fixture_providers
+                .get_or_insert(providers);
         }
     }
 
