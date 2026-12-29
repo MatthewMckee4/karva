@@ -129,8 +129,8 @@ pub(super) fn read_worker(
             }
             WireMessage::Event(event) => event,
             WireMessage::Hello { .. } => bail!("Karva worker sent more than one handshake"),
-            WireMessage::TestSelection(_) => {
-                bail!("Karva worker sent a test selection to its controller")
+            WireMessage::TestSelection(_) | WireMessage::ReleaseTests(_) => {
+                bail!("Karva worker sent a controller message to its controller")
             }
         };
         match event.as_ref() {
@@ -142,6 +142,8 @@ pub(super) fn read_worker(
                 checkpoint.ensure_idle(worker_id)?;
             }
             WorkerEvent::TestSlow
+            | WorkerEvent::FirstTestReady
+            | WorkerEvent::TestsReleased(_)
             | WorkerEvent::InlineSnapshotUpdate { .. }
             | WorkerEvent::RunDiagnostic(_)
             | WorkerEvent::Warning(_) => {}

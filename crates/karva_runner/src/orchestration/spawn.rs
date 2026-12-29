@@ -17,6 +17,8 @@ use super::supervision::WorkerSupervisor;
 use super::worker::WorkerResources;
 
 /// Spawns one supervisor-owned child for each non-empty partition.
+///
+/// With `growth_limit`, the only partition can later be shared with new workers.
 pub(super) fn spawn_workers(
     spawn: &WorkerSpawn,
     partitions: Vec<Partition>,
@@ -24,6 +26,7 @@ pub(super) fn spawn_workers(
     forward_stdout: bool,
     test_capacity: usize,
     result_retention: TestResultRetention,
+    growth_limit: Option<usize>,
 ) -> Result<WorkerSupervisor> {
     let mut supervisor = WorkerSupervisor::with_test_capacity(test_capacity, result_retention);
 
@@ -38,20 +41,27 @@ pub(super) fn spawn_workers(
             controller,
             worker_id,
             partition,
+            growth_limit.is_some(),
             forward_stdout,
         )?;
+        if let Some(limit) = growth_limit {
+            supervisor.watch_growth(worker_id, limit);
+        }
     }
 
     Ok(supervisor)
 }
 
 /// Registers worker selection before spawning its process and stream forwarders.
+///
+/// Only a `releasable` worker can later be asked to give up tests.
 pub(super) fn spawn_worker(
     supervisor: &mut WorkerSupervisor,
     spawn: &WorkerSpawn,
     controller: &mut ControllerServer,
     worker_id: usize,
     partition: Partition,
+    releasable: bool,
     forward_stdout: bool,
 ) -> Result<()> {
     let test_count = partition.test_count();
@@ -63,6 +73,7 @@ pub(super) fn spawn_worker(
                 .coverage_enabled
                 .then(|| spawn.artifacts.coverage_data_file(worker_id)),
             tests: partition.worker_test_selectors(),
+            releasable,
             resume_skip: partition.resume_skip().to_vec(),
             resume_attempts: partition.resume_attempts().to_vec(),
         },

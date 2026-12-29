@@ -8,6 +8,7 @@ use karva_diagnostic::Diagnostic;
 use karva_python_semantic::ParameterCase;
 use pyo3::prelude::*;
 
+use crate::TestClaims;
 use crate::diagnostic::fixture_resolution_diagnostic;
 use crate::discovery::DiscoveredTestFunction;
 use crate::extensions::fixtures::{FixtureDependency, FixtureId, FixturePlan, FixtureScope};
@@ -93,6 +94,8 @@ pub(super) struct TestVariantIterator<'a> {
     param_args: ParameterPlanIterator,
     /// Selected parameter indices in controller scheduling order.
     case_filter: Option<std::vec::IntoIter<usize>>,
+    /// Skips selected cases that another worker took over.
+    claims: Option<&'a TestClaims>,
     pending_cases: std::ops::Range<usize>,
     fixture_case_count: usize,
     /// Index of the next item in the full parametrize expansion.
@@ -288,7 +291,11 @@ impl PendingTestPlan {
 
 impl<'a> TestVariantIterator<'a> {
     /// Consumes one compiled plan into concrete test variants.
-    pub(super) fn new(test: &'a DiscoveredTestFunction, plan: CompiledTestPlan) -> Self {
+    pub(super) fn new(
+        test: &'a DiscoveredTestFunction,
+        plan: CompiledTestPlan,
+        claims: Option<&'a TestClaims>,
+    ) -> Self {
         Self {
             fixture_error: plan.fixture_error,
             test,
@@ -298,6 +305,7 @@ impl<'a> TestVariantIterator<'a> {
             } else {
                 test.cases.indices.clone().map(Vec::into_iter)
             },
+            claims,
             pending_cases: 0..0,
             fixture_case_count: plan.fixture_case_count,
             next_case_index: 0,
@@ -319,7 +327,7 @@ impl<'a> Iterator for TestVariantIterator<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         let (case_index, param_args) = if self.case_filter.is_some() {
             if self.pending_cases.is_empty() {
-                let index = self.case_filter.as_mut()?.next()?;
+                let index = self.next_claimed_case()?;
                 self.pending_cases = self.case_range(index);
             }
             let index = self.pending_cases.next()?;
@@ -346,6 +354,16 @@ impl<'a> Iterator for TestVariantIterator<'a> {
 }
 
 impl<'a> TestVariantIterator<'a> {
+    /// Advances to the next selected case that this worker still owns.
+    fn next_claimed_case(&mut self) -> Option<usize> {
+        let name = self.test.name();
+        self.case_filter.as_mut()?.find(|&case| {
+            self.claims.is_none_or(|claims| {
+                claims.claim_case(name.module_path().path(), name.function_name(), case)
+            })
+        })
+    }
+
     pub(super) fn case_range(&self, index: usize) -> std::ops::Range<usize> {
         let start = index.saturating_mul(self.fixture_case_count);
         start..start.saturating_add(self.fixture_case_count)

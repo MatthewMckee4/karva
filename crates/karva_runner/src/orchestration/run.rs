@@ -27,8 +27,8 @@ use super::supervision::WaitOutcome;
 use super::worker::Worker;
 use crate::binary::find_karva_worker_binary;
 use crate::partition::{
-    Partition, StaticFilter, TestOrdering, partition_tests, prune_excluded_modules,
-    scheduled_test_count, select_tests, worthwhile_workers,
+    CompletedTestIndex, Partition, StaticFilter, TestOrdering, may_be_quick, partition_tests,
+    prune_excluded_modules, scheduled_test_count, select_tests, worthwhile_workers,
 };
 use crate::shutdown::shutdown_receiver;
 use crate::worker_args::{WorkerSpawn, worker_configuration};
@@ -63,6 +63,19 @@ pub fn run_mutation_tests(
         Some(mutation),
         Some(shutdown),
     )
+}
+
+/// Tells the user that a suite turned out slow enough for more workers.
+fn write_added_workers(printer: Printer, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let mut stdout = printer.stream_for_test_result().lock();
+    let label = format!("{:>12}", "Adding").green().bold();
+    let workers = if count == 1 { "worker" } else { "workers" };
+    if let Err(err) = writeln!(stdout, "{label} {} {workers}", count.to_string().bold()) {
+        tracing::warn!(target: "karva_runner::orchestration", "failed to write worker count: {err}");
+    }
 }
 
 fn run_tests(
@@ -144,7 +157,16 @@ fn run_tests(
     } else {
         Vec::new()
     };
+    // On the first run of a small suite, one worker finds out whether it needs more.
+    let growth_limit = (matches!(config.num_workers, WorkerCount::UpTo(_))
+        && !matches!(config.test_ordering, TestOrdering::SeededShuffle(_))
+        && !config.failed_first.is_failed_first()
+        && num_workers > 1
+        && previous_durations.is_empty()
+        && may_be_quick(&selected))
+    .then_some(num_workers);
     let num_workers = match config.num_workers {
+        WorkerCount::UpTo(_) if growth_limit.is_some() => 1,
         // A seed must reproduce the same assignment whatever ran before it.
         WorkerCount::UpTo(_) if !matches!(config.test_ordering, TestOrdering::SeededShuffle(_)) => {
             worthwhile_workers(&selected, num_workers)
@@ -246,7 +268,7 @@ fn run_tests(
         controller_endpoint: controller.endpoint(),
         run_hash: &run_hash,
         args,
-        num_workers,
+        num_workers: growth_limit.unwrap_or(num_workers),
         profile: config.profile.as_deref().unwrap_or("default"),
         worker_binary: &worker_binary,
         coverage_enabled: !project.settings().coverage().sources.is_empty(),
@@ -270,7 +292,9 @@ fn run_tests(
         forward_stdout,
         scheduled_cases + pruned.len(),
         config.result_retention,
+        growth_limit,
     )?;
+    let mut pending_shares = Vec::new();
 
     for test in &pruned {
         worker_manager.register_pruned_test(test);
@@ -297,6 +321,7 @@ fn run_tests(
                     tracing::info!(target: "karva_runner::orchestration", "Failure budget exhausted — stopping remaining workers");
                     break WaitOutcome::FailFast;
                 }
+                let growth_limit = worker_manager.stop_growth();
                 for pending in recovery.into_replacements() {
                     spawn_worker(
                         &mut worker_manager,
@@ -304,6 +329,52 @@ fn run_tests(
                         &mut controller,
                         next_worker_id,
                         pending,
+                        growth_limit.is_some(),
+                        forward_stdout,
+                    )?;
+                    if let Some(limit) = growth_limit {
+                        worker_manager.watch_growth(next_worker_id, limit);
+                    }
+                    next_worker_id += 1;
+                }
+            }
+            WaitOutcome::NeedsWorkers { worker_id, workers } => {
+                let completed = worker_manager.completed_test_keys();
+                let completed = CompletedTestIndex::new(&completed);
+                let Some(partition) = worker_manager.partition_mut(worker_id) else {
+                    continue;
+                };
+                let unfinished = partition.unfinished(&completed);
+                pending_shares = partition.shares_for_new_workers(
+                    &unfinished,
+                    &completed,
+                    workers,
+                    &previous_durations,
+                    config.test_ordering,
+                );
+                if let Err(error) = controller.request_release(worker_id, pending_shares.concat()) {
+                    // The worker still owns every test, and its exit is handled as usual.
+                    tracing::warn!(target: "karva_runner::orchestration", "Failed to share tests of worker {worker_id}: {error:#}");
+                }
+            }
+            WaitOutcome::TestsReleased {
+                worker_id,
+                positions,
+            } => {
+                let shares = std::mem::take(&mut pending_shares);
+                let partitions = worker_manager
+                    .partition_mut(worker_id)
+                    .map(|partition| partition.hand_over(&shares, &positions))
+                    .unwrap_or_default();
+                write_added_workers(printer, partitions.len());
+                for partition in partitions {
+                    spawn_worker(
+                        &mut worker_manager,
+                        &spawn,
+                        &mut controller,
+                        next_worker_id,
+                        partition,
+                        false,
                         forward_stdout,
                     )?;
                     next_worker_id += 1;
@@ -325,6 +396,7 @@ fn run_tests(
                         &mut controller,
                         next_worker_id,
                         partition,
+                        false,
                         forward_stdout,
                     )?;
                     next_worker_id += 1;

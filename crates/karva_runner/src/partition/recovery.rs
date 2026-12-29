@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use karva_python_semantic::TestCacheKey;
 
-use super::Partition;
+use super::{Partition, ScheduledTest};
 
 /// Recovery decision for a worker exit without an active test checkpoint.
 #[derive(Debug)]
@@ -98,6 +98,15 @@ impl<'a> CompletedTestIndex<'a> {
     /// Whether this exact static selector or plain function has completed.
     fn contains(&self, cache_key: &TestCacheKey) -> bool {
         self.exact.contains(cache_key)
+    }
+
+    /// Whether a scheduled test, or any case it expanded into, has completed.
+    pub(super) fn has_result(&self, test: &ScheduledTest) -> bool {
+        let function = test.identity.function_root.as_ref();
+        test.case_index.map_or_else(
+            || self.by_function.contains_key(function),
+            |case| self.by_group.contains_key(&(function, case)),
+        ) || self.exact.contains(&test.cache_key())
     }
 
     /// Results committed for one function, including runtime-expanded cases.

@@ -39,6 +39,7 @@ fn selection(test_paths: Vec<String>) -> WorkerSelection {
         resume_attempts: Vec::new(),
         tests: selectors(test_paths),
         resume_skip: Vec::new(),
+        releasable: false,
     }
 }
 
@@ -57,7 +58,7 @@ fn retains_attributed_worker_checkpoint_after_disconnect() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         assert_eq!(selection.tests, selectors(vec!["mod::test"]));
         let test_name = QualifiedTestName::new(QualifiedFunctionName::new(
@@ -93,7 +94,7 @@ fn compressed_cases_preserve_results_and_refined_crash_identity() {
         .expect("register worker");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
+        let (client, _, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         let function = QualifiedFunctionName::new(
             "test_example".to_string(),
             ModulePath::new_with_name("test.py", "tests.tést".to_string()),
@@ -147,7 +148,7 @@ fn closing_worker_connection_publishes_its_active_checkpoint() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
+        let (client, _, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         let test_name = QualifiedTestName::new(QualifiedFunctionName::new(
             "test".to_string(),
             ModulePath::new_with_name("mod.py", "mod".to_string()),
@@ -192,6 +193,7 @@ fn closing_worker_connection_interrupts_a_blocked_selection_write() {
                 resume_attempts: Vec::new(),
                 tests: selectors(vec![path; 1_000_000]),
                 resume_skip: Vec::new(),
+                releasable: false,
             },
         )
         .expect("register worker selection");
@@ -248,7 +250,7 @@ fn closing_finished_reader_does_not_mark_queued_disconnect_as_forced() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
+        let (client, _, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         let test_name = QualifiedTestName::new(QualifiedFunctionName::new(
             "test".to_string(),
             ModulePath::new_with_name("mod.py", "mod".to_string()),
@@ -481,7 +483,7 @@ fn completion_closes_connection_after_terminal_event() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         assert_eq!(selection.tests, TestSelectors::default());
         client.complete().expect("complete worker");
@@ -507,7 +509,7 @@ fn maximum_worker_id_is_not_treated_as_an_unauthenticated_reader() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, _) = WorkerClient::connect(&address, "run-id", usize::MAX)
+        let (client, _, _) = WorkerClient::connect(&address, "run-id", usize::MAX)
             .expect("connect maximum-id worker");
         client.complete().expect("complete worker");
     });
@@ -536,12 +538,13 @@ fn transfers_resume_skip_cases() {
                 resume_attempts: Vec::new(),
                 tests: selectors(vec!["mod::test"]),
                 resume_skip: vec![TestCacheKey::function_name("mod::test[1]")],
+                releasable: false,
             },
         )
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         assert_eq!(
             selection.resume_skip,
@@ -612,7 +615,7 @@ fn transfers_large_worker_selection(#[values(50_000, 1_000_000)] path_count: usi
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 0).expect("connect worker");
         let test_paths = selection.tests.functions();
         assert_eq!(test_paths.len(), path_count);
@@ -644,7 +647,7 @@ fn buffered_event_reaches_controller_before_worker_completes() {
     let address = server.endpoint();
     let (event_received, wait_for_event) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         assert_eq!(selection.tests, TestSelectors::default());
         client
@@ -719,7 +722,7 @@ fn transfers_worker_configuration_after_authentication() {
         .expect("register worker configuration");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, selection) =
+        let (client, selection, _) =
             WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         assert_eq!(
             selection.coverage_data_file.as_deref(),
@@ -762,7 +765,7 @@ fn waiting_ends_when_a_worker_disconnects_but_not_for_its_events() {
         .expect("register worker selection");
     let address = server.endpoint();
     let worker = thread::spawn(move || {
-        let (client, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
+        let (client, _, _) = WorkerClient::connect(&address, "run-id", 7).expect("connect worker");
         client
             .send_event(WorkerEvent::TestSlow)
             .expect("send event");

@@ -102,6 +102,7 @@ impl<'runner, 'context, 'settings, 'test, 'py>
         self.begin_pending_coverage_setup();
         let output_capture = self.start_output_capture();
         let first_attempt = self.prepare_attempt(output_capture);
+        self.package_runner.report_first_test_ready();
         let settings = if initial_name_is_exact {
             self.settings(
                 &first_attempt.fixtures.function_arguments,

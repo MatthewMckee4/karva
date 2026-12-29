@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::{env, io, process};
+use std::{env, io, process, thread};
 
 use anyhow::Context as _;
 use camino::Utf8PathBuf;
@@ -11,14 +11,16 @@ use karva_cli::ExitStatus;
 use karva_diagnostic::{
     DiagnosticFormat, DisplayDiagnosticConfig, TestCaseReporter, render_diagnostic,
 };
-use karva_ipc::{ControllerEndpoint, WorkerClient, WorkerConfiguration, WorkerEvent};
+use karva_ipc::{
+    ControllerEndpoint, ReleaseRequests, WorkerClient, WorkerConfiguration, WorkerEvent,
+};
 use karva_logging::{Printer, set_colored_override, setup_tracing};
 use karva_metadata::filter::FiltersetSet;
 use karva_metadata::{OutputFormat, ProjectSettings};
 use karva_project::path::TestPath;
 use karva_python_semantic::{current_python_version, enable_faulthandler};
 use karva_static::WorkerEnvVars;
-use karva_test_semantic::SelectedFunction;
+use karva_test_semantic::{SelectedFunction, TestClaims};
 
 use crate::reporter::WorkerReporter;
 
@@ -65,7 +67,8 @@ fn run() -> anyhow::Result<ExitStatus> {
         .context("karva-worker requires KARVA_WORKER_ID from its controller")?
         .parse()
         .context("karva-worker requires KARVA_WORKER_ID to be an unsigned integer")?;
-    let (client, selection) = WorkerClient::connect(&controller_endpoint, &run_id, worker_id)?;
+    let (client, selection, release_requests) =
+        WorkerClient::connect(&controller_endpoint, &run_id, worker_id)?;
     let configuration = selection.configuration;
     let verbosity = configuration.verbosity;
     set_colored_override(configuration.color);
@@ -130,7 +133,13 @@ fn run() -> anyhow::Result<ExitStatus> {
             path: TestPath::new(&function.selector),
             counted_cases: function.counted_cases,
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let claims = selection
+        .releasable
+        .then(|| Arc::new(TestClaims::new(&functions, selection.tests.tests())));
+    if let Some(claims) = &claims {
+        serve_release_requests(release_requests, Arc::clone(claims), client.clone())?;
+    }
     let reporter = WorkerReporter::new(
         TestCaseReporter::new(printer),
         client.clone(),
@@ -165,11 +174,15 @@ fn run() -> anyhow::Result<ExitStatus> {
         inline_update_sink,
         functions,
         tests: selection.tests.tests(),
+        claims: claims.as_deref(),
         resume_skip: &resume_skip,
         resume_attempts: &resume_attempts,
         coverage: coverage.as_ref(),
         verbose: !verbosity.is_default(),
     });
+    if let Some(claims) = claims {
+        claims.close();
+    }
     if let Some(mutation) = mutation {
         if !mutation.used()? {
             let diagnostic = karva_diagnostic::Diagnostic::new(
@@ -197,6 +210,31 @@ fn run() -> anyhow::Result<ExitStatus> {
     client.complete()?;
 
     Ok(ExitStatus::Success)
+}
+
+/// Answers requests to hand tests over, without waiting for the running test.
+fn serve_release_requests(
+    requests: ReleaseRequests,
+    claims: Arc<TestClaims>,
+    client: WorkerClient,
+) -> anyhow::Result<()> {
+    thread::Builder::new()
+        .name("karva-test-release".to_string())
+        .spawn(move || {
+            for requested in requests {
+                let delivery = claims.release(&requested, |released| {
+                    client
+                        .send_event(WorkerEvent::TestsReleased(released))
+                        .and_then(|()| client.flush())
+                });
+                // A failed connection also stops the runner, which reports it.
+                if !matches!(delivery, Some(Ok(()))) {
+                    break;
+                }
+            }
+        })
+        .context("failed to start the Karva test release thread")?;
+    Ok(())
 }
 
 /// Get the current working directory as a UTF-8 path.

@@ -29,6 +29,25 @@ pub struct WorkerClient {
     connection: Arc<WorkerConnection>,
 }
 
+/// Controller requests to hand tests over, received while the worker runs.
+///
+/// Each item blocks until the next request, and iteration ends with the connection.
+pub struct ReleaseRequests {
+    messages: Messages<ControllerStream>,
+}
+
+impl Iterator for ReleaseRequests {
+    /// Positions in the worker's assignment.
+    type Item = Vec<usize>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.messages.next()? {
+            Ok(WireMessage::ReleaseTests(positions)) => Some(positions),
+            Ok(_) | Err(_) => None,
+        }
+    }
+}
+
 /// Serialized transport and its periodic delivery worker.
 struct WorkerConnection {
     /// Buffered event stream protected against concurrent reporters.
@@ -52,7 +71,7 @@ impl WorkerClient {
         endpoint: &ControllerEndpoint,
         run_id: &str,
         worker_id: usize,
-    ) -> Result<(Self, WorkerSelection)> {
+    ) -> Result<(Self, WorkerSelection, ReleaseRequests)> {
         let stream = ControllerStream::connect(endpoint)?;
         stream.set_nodelay(true)?;
         stream.reserve_burst();
@@ -72,8 +91,9 @@ impl WorkerClient {
             },
             true,
         )?;
-        let selection = read_test_selection(reader)?;
-        Ok((client, selection))
+        let mut messages = Messages::new(reader);
+        let selection = read_test_selection(&mut messages)?;
+        Ok((client, selection, ReleaseRequests { messages }))
     }
 
     /// Queues one ordinary runtime state change.
@@ -183,8 +203,7 @@ impl WorkerClient {
 }
 
 /// Reads the controller's single startup response after worker authentication.
-fn read_test_selection(stream: ControllerStream) -> Result<WorkerSelection> {
-    let mut messages = Messages::new(stream);
+fn read_test_selection(messages: &mut Messages<ControllerStream>) -> Result<WorkerSelection> {
     let Some(message) = messages.next() else {
         bail!(
             "Karva controller connection closed before sending worker configuration and test paths"
@@ -195,6 +214,7 @@ fn read_test_selection(stream: ControllerStream) -> Result<WorkerSelection> {
         WireMessage::Hello { .. }
         | WireMessage::TestCheckpoint { .. }
         | WireMessage::TestPassed { .. }
+        | WireMessage::ReleaseTests(_)
         | WireMessage::Event(_) => {
             bail!("Karva controller sent an invalid worker startup message")
         }

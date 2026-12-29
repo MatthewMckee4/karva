@@ -252,7 +252,7 @@ pub fn partition_tests(
     (partitions, benchmarks)
 }
 
-/// Suite time another worker must save before starting it pays off, in microseconds.
+/// Suite time another worker must save before starting it pays off.
 ///
 /// With `n` workers a suite takes about `total / n + n * cost`, which is lowest at
 /// `sqrt(total / cost)`.
@@ -260,7 +260,7 @@ pub fn partition_tests(
 // Suites with under 50 ms of recorded tests were fastest with one or two workers,
 // those with 120-300 ms with four, and those with 440 ms to 1.1 s with eight. A cost
 // of 10 ms gives 1-2, 3-5 and 7-10.
-const WORKER_COST_MICROS: u128 = 10_000;
+pub const WORKER_COST: Duration = Duration::from_millis(10);
 
 /// Returns how many workers, up to `limit`, recorded durations suggest using.
 ///
@@ -281,8 +281,24 @@ pub fn worthwhile_workers(test_infos: &[TestInfo], limit: usize) -> usize {
 
     // `n` workers beat `n + 1` until the total reaches `n * (n + 1)` costs.
     (1..limit)
-        .find(|&workers| total < (workers * (workers + 1)) as u128 * WORKER_COST_MICROS)
+        .find(|&workers| total < (workers * (workers + 1)) as u128 * WORKER_COST.as_micros())
         .unwrap_or(limit)
+}
+
+/// Most test functions for which a suite without duration history starts with one worker.
+// Receipt: on 14 cores, first runs of 62 released test suites were compared with pytest.
+// Starting every worker lost only in suites of up to 104 test functions, and won in all
+// 19 with 125 or more.
+const SMALL_SUITE_TESTS: usize = 120;
+
+/// Whether the first run of these tests may finish soonest with few workers.
+///
+/// Suites with benchmarks are excluded because those need a worker of their own.
+pub fn may_be_quick(test_infos: &[TestInfo]) -> bool {
+    let runnable = || test_infos.iter().filter(|test| !test.identity.excluded);
+    let functions: HashSet<_> = runnable().map(|test| Arc::as_ptr(&test.identity)).collect();
+
+    functions.len() <= SMALL_SUITE_TESTS && !runnable().any(|test| test.identity.benchmark)
 }
 
 /// Assign shuffled tests by stable identity-derived worker index.

@@ -46,6 +46,12 @@ pub(super) struct EventDispatcher {
     /// Earlier attempts awaiting a final result from a replacement interpreter.
     timeout_history: HashMap<TestCacheKey, TimeoutHistory>,
 
+    /// Whether the worker whose tests may be shared has set up its first one.
+    first_test_ready: bool,
+
+    /// Tests a worker gave up on request, until the controller reassigns them.
+    released_tests: Option<(usize, Vec<usize>)>,
+
     /// Inline snapshot values written after every worker has stopped.
     inline_updates: InlineUpdates,
 }
@@ -138,6 +144,8 @@ impl EventDispatcher {
             result_retention,
             timed_out_workers: HashMap::new(),
             timeout_history: HashMap::new(),
+            first_test_ready: false,
+            released_tests: None,
             inline_updates: InlineUpdates::default(),
         }
     }
@@ -216,6 +224,10 @@ impl EventDispatcher {
             WorkerEvent::RunDiagnostic(diagnostic) => {
                 self.results.add_rendered_run_diagnostic(diagnostic);
             }
+            WorkerEvent::FirstTestReady => self.first_test_ready = true,
+            WorkerEvent::TestsReleased(tests) => {
+                self.released_tests = Some((worker_id, tests));
+            }
             WorkerEvent::WorkerFinished => {
                 self.completed_workers.insert(worker_id, Instant::now());
             }
@@ -241,6 +253,26 @@ impl EventDispatcher {
     /// Deferred synthetic crash results are intentionally absent.
     pub(super) fn completed_test_keys(&self) -> HashSet<TestCacheKey> {
         self.results.durations.keys().collect()
+    }
+
+    /// Whether the worker whose tests may be shared has set up its first test.
+    pub(super) fn first_test_ready(&self) -> bool {
+        self.first_test_ready
+    }
+
+    /// Forgets the startup progress of a worker that has been replaced.
+    pub(super) fn reset_startup_progress(&mut self) {
+        self.first_test_ready = false;
+    }
+
+    /// Whether a worker gave up tests that are not reassigned yet.
+    pub(super) fn has_released_tests(&self) -> bool {
+        self.released_tests.is_some()
+    }
+
+    /// Takes the tests a worker gave up since the last call.
+    pub(super) fn take_released_tests(&mut self) -> Option<(usize, Vec<usize>)> {
+        self.released_tests.take()
     }
 
     /// Whether a native deadline handler reported this worker exit in advance.

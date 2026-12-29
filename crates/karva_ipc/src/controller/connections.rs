@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use crossbeam_channel::Sender;
 
 use super::{Incoming, WorkerConnectionClose};
-use crate::protocol::WorkerSelection;
+use crate::protocol::{WireMessage, WorkerSelection};
 use crate::transport::{ControllerEndpoint, ControllerListener};
 use connection_reader::ControllerReader;
 
@@ -132,6 +132,18 @@ impl ControllerConnections {
             *selection = RegisteredWorkerSelection::Retired;
         }
         Ok(())
+    }
+
+    /// Asks a connected worker to give up tests it has not started.
+    pub(super) fn request_release(&mut self, worker_id: usize, tests: Vec<usize>) -> Result<()> {
+        match self
+            .readers
+            .iter_mut()
+            .find(|reader| reader.has_worker_id(worker_id))
+        {
+            Some(reader) => reader.send(&WireMessage::ReleaseTests(tests)),
+            None => Ok(()),
+        }
     }
 
     /// Number of complete event frames read from one authenticated worker.

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 mod config;
 mod dispatcher;
+mod growth;
 mod inline_updates;
 mod output;
 mod planning;

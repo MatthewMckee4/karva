@@ -128,6 +128,16 @@ impl Worker {
         self.assignment.partition
     }
 
+    /// Borrows the assignment to list its tests or hand some to other workers.
+    pub(super) fn partition(&self) -> &Partition {
+        &self.assignment.partition
+    }
+
+    /// Borrows the assignment so released tests can be removed from it.
+    pub(super) fn partition_mut(&mut self) -> &mut Partition {
+        &mut self.assignment.partition
+    }
+
     /// Borrows the child while process state is inspected or its group is signalled.
     #[cfg(unix)]
     pub(super) fn child(&self) -> &WorkerChild {

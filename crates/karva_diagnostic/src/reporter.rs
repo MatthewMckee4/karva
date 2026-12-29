@@ -79,6 +79,9 @@ pub trait Reporter: Send + Sync {
 
     /// Commits buffered test results before broader-scope teardown can terminate execution.
     fn flush_test_results(&self) {}
+
+    /// Reports that the first test's setup is done, while other workers may take over tests.
+    fn report_first_test_ready(&self) {}
 }
 
 fn show_for_status_level(level: StatusLevel, kind: &IndividualTestResultKind) -> bool {
