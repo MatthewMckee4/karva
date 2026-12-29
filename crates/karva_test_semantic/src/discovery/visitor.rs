@@ -4,8 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use camino::{Utf8Path, Utf8PathBuf};
-use fs_err as fs;
-use karva_collector::{CollectedDoctest, DoctestTarget};
+use karva_collector::{CollectedDoctest, DoctestTarget, read_python_source};
 use karva_python_semantic::ModulePath;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
@@ -63,7 +62,7 @@ impl FixtureProviders {
         path: &Utf8Path,
         python_version: PythonVersion,
     ) -> io::Result<Option<&FixtureProvider>> {
-        let source_text = fs::read_to_string(path)?;
+        let source_text = read_python_source(path)?;
 
         let is_current = self
             .0
@@ -989,6 +988,7 @@ impl FunctionDefinitionVisitor<'_, '_, '_, '_> {
                 }
             }
         }
+        self.module.merge_doctests(&self.module_body);
     }
 
     fn find_extra_fixtures(&mut self, is_conftest: bool) {
