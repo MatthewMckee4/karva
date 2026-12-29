@@ -553,6 +553,43 @@ def test_basetemp(tmp_path_factory):
     ");
 }
 
+/// A worker can create a directory at the path of one that is being deleted.
+#[test]
+fn test_tmp_path_cleanup_keeps_lock_of_reused_directory() {
+    let context = TestContext::with_file(
+        "test.py",
+        r"
+from karva._fixtures import pathlib
+
+def test_reused_directory_stays_locked(tmp_path, monkeypatch):
+    path = tmp_path / 'karva-0'
+    path.mkdir()
+
+    def reuse_path(garbage):
+        assert garbage != path
+        path.mkdir()
+        pathlib.create_cleanup_lock(path)
+
+    monkeypatch.setattr(pathlib, 'rm_rf', reuse_path)
+    pathlib.maybe_delete_a_numbered_dir(path)
+
+    assert pathlib.get_lock_path(path).is_file()
+",
+    );
+
+    assert_cmd_snapshot!(context.command(), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test::test_reused_directory_stays_locked(tmp_path, monkeypatch)
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
 #[test]
 fn test_tmp_path_factory_shared_across_tests() {
     let context = TestContext::with_file(
