@@ -35,7 +35,7 @@ impl SequenceConstants {
 }
 
 /// Collect only single-assignment literals that survive the whole module scan.
-pub(super) fn module_constants<'a, T>(
+pub fn module_constants<'a, T>(
     module_body: &'a [Stmt],
     extract: impl Fn(&'a Expr) -> Option<T>,
 ) -> HashMap<Name, T> {
