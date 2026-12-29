@@ -21,6 +21,7 @@ pub(super) fn collect_tests(project: &Project, num_workers: usize) -> Result<Col
 
     let collector =
         ParallelCollector::new(project.cwd(), collection_settings(project), num_workers)
+            .with_ignored_paths(project.metadata().pytest_ignored_paths())
             .with_python_files(project.settings().test().python_files.as_deref())?;
     let collection_start_time = std::time::Instant::now();
     let collected = collector.collect_all(test_paths)?;

@@ -160,3 +160,85 @@ fn native_patterns_override_pytest() {
     ----- stderr -----
     ");
 }
+
+#[rstest]
+fn pytest_ignore_paths(
+    #[values(".", "tests")] root: &str,
+    #[values(
+        "[tool.pytest]\naddopts = ['--ignore=docs_src', '--ignore', 'tests/bad dir', '--ignore=tests/test_bad.py']",
+        "[tool.pytest.ini_options]\naddopts = \"--ignore docs_src --ignore='tests/bad dir' --ignore ./tests/test_bad.py\""
+    )]
+    config: &str,
+) {
+    let context = TestContext::with_files([
+        ("pyproject.toml", config),
+        ("docs_src/test_example.py", "def test_example(): pass"),
+        (
+            "docs_src/test_fail.py",
+            "raise RuntimeError('excluded directory')\ndef test_fail(): pass",
+        ),
+        (
+            "tests/bad dir/test_fail.py",
+            "raise RuntimeError('excluded nested directory')\ndef test_fail(): pass",
+        ),
+        (
+            "tests/test_bad.py",
+            "raise RuntimeError('excluded file')\ndef test_bad(): pass",
+        ),
+        (
+            "tests/test_import.py",
+            "from docs_src.test_example import test_example",
+        ),
+        ("tests/docs_src/test_local.py", "def test_local(): pass"),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel().arg(root), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] tests.test_import::test_example
+            PASS [TIME] tests.docs_src.test_local::test_local
+    ────────────
+         Summary [TIME] 2 tests run: 2 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[rstest]
+fn pytest_ignore_opt_out(#[values("--pytest-discovery=false", "tests/test_bad.py")] arg: &str) {
+    let context = TestContext::with_files([
+        (
+            "pyproject.toml",
+            "[tool.pytest]\naddopts = ['--ignore=tests/test_bad.py']",
+        ),
+        ("tests/test_bad.py", "def test_bad(): assert False"),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel().arg(arg), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            FAIL [TIME] tests.test_bad::test_bad
+
+    failures:
+
+    tests.test_bad::test_bad:
+
+    error[test-failure]: Test `test_bad` failed
+     --> tests/test_bad.py:1:5
+      |
+    1 | def test_bad(): assert False
+      |     ^^^^^^^^
+    info: Test failed here
+     --> tests/test_bad.py:1:1
+      |
+    1 | def test_bad(): assert False
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+    ────────────
+         Summary [TIME] 1 test run: 0 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}

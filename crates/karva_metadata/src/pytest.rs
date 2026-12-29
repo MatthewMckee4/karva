@@ -1,5 +1,6 @@
 //! Imports supported pytest project settings as fallbacks for Karva configuration.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use ruff_python_stdlib::identifiers::is_identifier;
@@ -60,9 +61,44 @@ enum PytestList {
 }
 
 impl PytestOptions {
+    /// Native arrays already contain individual arguments. Only strings need shell splitting.
+    fn addopts(&self) -> Cow<'_, [String]> {
+        match self
+            .addopts
+            .as_ref()
+            .or_else(|| self.ini_options.as_ref()?.addopts.as_ref())
+        {
+            Some(PytestList::List(args)) => Cow::Borrowed(args),
+            Some(PytestList::String(line)) => Cow::Owned(shlex::split(line).unwrap_or_default()),
+            None => Cow::Borrowed(&[]),
+        }
+    }
+
+    /// Extract literal exclusions without interpreting paths as glob patterns.
+    fn ignored_paths(&self) -> Vec<String> {
+        let args = self.addopts();
+        let mut args = args
+            .iter()
+            .map(String::as_str)
+            .take_while(|arg| *arg != "--")
+            .peekable();
+        let mut paths = Vec::new();
+        while let Some(arg) = args.next() {
+            let path = if arg == "--ignore" {
+                args.next_if(|value| !value.starts_with('-'))
+            } else {
+                arg.strip_prefix("--ignore=")
+            };
+            if let Some(path) = path.filter(|path| !path.is_empty()) {
+                paths.push(path.to_owned());
+            }
+        }
+        paths
+    }
+
     /// Pytest collects explicitly named files even outside its filename patterns.
     /// Keep broad discovery if applying the defaults could hide such a file.
-    pub(super) fn has_directory_testpaths(&self) -> bool {
+    pub(super) fn discovery_exclusions(&self) -> Option<Vec<String>> {
         fn directories_only<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
             let mut paths = paths
                 .map(str::trim)
@@ -76,15 +112,17 @@ impl PytestOptions {
                 })
         }
 
-        match self
+        let ignored = self.ignored_paths();
+        let infer = match self
             .testpaths
             .as_ref()
             .or_else(|| self.ini_options.as_ref()?.testpaths.as_ref())
         {
             Some(PytestList::String(paths)) => directories_only(paths.split_whitespace()),
             Some(PytestList::List(paths)) => directories_only(paths.iter().map(String::as_str)),
-            None => false,
-        }
+            None => !ignored.is_empty(),
+        };
+        infer.then_some(ignored)
     }
 
     /// Explicit patterns take precedence over either discovery default.
@@ -123,21 +161,7 @@ impl PytestOptions {
     /// Only dotted module names identify providers unambiguously. Bare names
     /// can refer to pytest builtins or entry points unrelated to import names.
     pub(super) fn apply_fixture_providers(&self, config: &mut Config) {
-        let Some(addopts) = self
-            .addopts
-            .as_ref()
-            .or_else(|| self.ini_options.as_ref()?.addopts.as_ref())
-        else {
-            return;
-        };
-        let words;
-        let args = match addopts {
-            PytestList::String(line) => {
-                words = shlex::split(line).unwrap_or_default();
-                &words
-            }
-            PytestList::List(args) => args,
-        };
+        let args = self.addopts();
         let mut providers = Vec::new();
         let mut args = args
             .iter()

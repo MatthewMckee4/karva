@@ -77,13 +77,12 @@ pub struct CoveragePyReportOptions {
 
 impl PyProject {
     /// Only infer pytest defaults for projects without native Karva configuration.
-    pub(super) fn infer_pytest_discovery(&self) -> bool {
-        self.karva().is_none()
-            && self
-                .tool
-                .as_ref()
-                .and_then(|tool| tool.pytest.as_ref())
-                .is_some_and(PytestOptions::has_directory_testpaths)
+    pub(super) fn pytest_discovery_exclusions(&self) -> Option<Vec<String>> {
+        let tool = self.tool.as_ref()?;
+        if tool.karva.is_some() {
+            return None;
+        }
+        tool.pytest.as_ref()?.discovery_exclusions()
     }
 
     pub(super) fn into_karva_config(self) -> Config {

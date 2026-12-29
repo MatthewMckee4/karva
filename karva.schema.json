@@ -840,7 +840,7 @@
           ]
         },
         "collect-imported-tests": {
-          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `true` when Karva infers pytest discovery from directory-only\n`testpaths`, and `false` otherwise. Overrides pytest's `collect_imported_tests`.",
+          "description": "Collect project-local test functions and classes explicitly imported with `from ... import ...`.\n\nDefaults to `true` when Karva infers pytest discovery and `false` otherwise.\nOverrides pytest's `collect_imported_tests`.",
           "type": [
             "boolean",
             "null"
@@ -931,7 +931,7 @@
           ]
         },
         "pytest-discovery": {
-          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured. Enabled by default\nwhen pytest `testpaths` in `pyproject.toml` names only directories and there is\nno `karva.toml` or `[tool.karva]` section.",
+          "description": "Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery\nwhen no explicit filename patterns are configured. Enabled by default\nwithout `karva.toml` or `[tool.karva]` when pytest `testpaths` names only\ndirectories, or when `testpaths` is absent and `addopts` includes a literal\n`--ignore` path. Inferred discovery skips those paths during directory walks.",
           "type": [
             "boolean",
             "null"

@@ -1086,8 +1086,8 @@ Invoke benchmark callables once without warmup, calibration, or sampling.
 
 Collect project-local test functions and classes explicitly imported with `from ... import ...`.
 
-Defaults to `true` when Karva infers pytest discovery from directory-only
-`testpaths`, and `false` otherwise. Overrides pytest's `collect_imported_tests`.
+Defaults to `true` when Karva infers pytest discovery and `false` otherwise.
+Overrides pytest's `collect_imported_tests`.
 
 **Default value**: `false`
 
@@ -1390,8 +1390,9 @@ passes silently when filters were given. Use `fail` to always fail,
 
 Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
 when no explicit filename patterns are configured. Enabled by default
-when pytest `testpaths` in `pyproject.toml` names only directories and there is
-no `karva.toml` or `[tool.karva]` section.
+without `karva.toml` or `[tool.karva]` when pytest `testpaths` names only
+directories, or when `testpaths` is absent and `addopts` includes a literal
+`--ignore` path. Inferred discovery skips those paths during directory walks.
 
 **Default value**: `false`
 

@@ -109,8 +109,8 @@ pub struct ProjectMetadata {
     /// Parsed file-level configuration before profile selection.
     config: Config,
 
-    /// Apply discovery defaults only after checking for an invocation opt-out.
-    infer_pytest_discovery: bool,
+    /// Some (even if empty) when pytest settings imply directory discovery.
+    pytest_discovery_exclusions: Option<Vec<String>>,
 
     /// Project-wide registered custom tags retained after profile resolution.
     tags: BTreeMap<String, String>,
@@ -126,7 +126,7 @@ impl ProjectMetadata {
             root,
             python_version,
             config: Config::default(),
-            infer_pytest_discovery: false,
+            pytest_discovery_exclusions: None,
             tags: BTreeMap::new(),
             options: Options::default(),
         }
@@ -153,7 +153,7 @@ impl ProjectMetadata {
             root: cwd.to_path_buf(),
             python_version,
             config,
-            infer_pytest_discovery: false,
+            pytest_discovery_exclusions: None,
             tags: BTreeMap::new(),
             options: Options::default(),
         })
@@ -166,7 +166,7 @@ impl ProjectMetadata {
         python_version: PythonVersion,
     ) -> Self {
         Self {
-            infer_pytest_discovery: pyproject.infer_pytest_discovery(),
+            pytest_discovery_exclusions: pyproject.pytest_discovery_exclusions(),
             ..Self::from_config(pyproject.into_karva_config(), root, python_version)
         }
     }
@@ -177,7 +177,7 @@ impl ProjectMetadata {
             root,
             python_version,
             config,
-            infer_pytest_discovery: false,
+            pytest_discovery_exclusions: None,
             tags: BTreeMap::new(),
             options: Options::default(),
         }
@@ -291,6 +291,13 @@ impl ProjectMetadata {
         }
     }
 
+    /// Literal paths skipped during directory discovery, relative to the project root.
+    pub fn pytest_ignored_paths(&self) -> &[String] {
+        self.pytest_discovery_exclusions
+            .as_deref()
+            .unwrap_or_default()
+    }
+
     pub fn python_version(&self) -> PythonVersion {
         self.python_version
     }
@@ -313,10 +320,12 @@ impl ProjectMetadata {
         let config = std::mem::take(&mut self.config);
         self.tags = config.tags.clone();
         self.options = overrides.apply_to(config)?;
-        if self.infer_pytest_discovery {
+        if self.pytest_discovery_exclusions.is_some() {
             let test = self.options.test.get_or_insert_default();
             if *test.pytest_discovery.get_or_insert(true) {
                 test.collect_imported_tests.get_or_insert(true);
+            } else {
+                self.pytest_discovery_exclusions = None;
             }
         }
         Ok(())
@@ -533,6 +542,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pytest_addopts_combines_providers_and_discovery() {
+        let root = Utf8Path::new("/workspace");
+        let mut fs = InMemoryFileSystem::default();
+        fs.directory(root);
+        fs.file(
+            &root.join("pyproject.toml"),
+            r#"[tool.pytest.ini_options]
+addopts = '-p helpers.plugin --ignore "generated tests"'
+"#,
+        );
+        let mut metadata = ProjectMetadata::discover_with(root, PythonVersion::default(), &fs)
+            .expect("valid project");
+        metadata
+            .apply_overrides(&ProjectOptionsOverrides::new(None, Options::default()))
+            .expect("default profile");
+        assert_eq!(metadata.pytest_ignored_paths(), ["generated tests"]);
+        assert_eq!(
+            metadata.options.to_settings().test.fixture_providers,
+            ["helpers.plugin"]
+        );
+    }
+
     fn discovery_settings(
         pyproject: &str,
         karva: Option<&str>,
@@ -601,6 +633,36 @@ mod tests {
     #[case("[tool.pytest]\ntestpaths = ['tests']", Some(""), None, false)]
     #[case(
         "[tool.pytest]\nminversion = '9.0'\naddopts = ['--ignore=docs_src']",
+        None,
+        None,
+        true
+    )]
+    #[case(
+        "[tool.pytest]\naddopts = ['--ignore=docs_src']",
+        None,
+        Some(false),
+        false
+    )]
+    #[case(
+        "[tool.pytest]\naddopts = ['--ignore=docs_src']",
+        Some(""),
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest]\naddopts = ['--ignore=docs_src']\ncollect_imported_tests = false",
+        None,
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest]\naddopts = ['--ignore-glob=docs*', '--ignore=', '--ignore', '-q', '--', '--ignore=x']",
+        None,
+        None,
+        false
+    )]
+    #[case(
+        "[tool.pytest]\naddopts = ['--ignore=x']\ntestpaths = ['checks.py']",
         None,
         None,
         false

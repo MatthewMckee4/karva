@@ -451,8 +451,9 @@ pub struct TestOptions {
 
     /// Use pytest's `test_*.py` and `*_test.py` defaults for directory discovery
     /// when no explicit filename patterns are configured. Enabled by default
-    /// when pytest `testpaths` in `pyproject.toml` names only directories and there is
-    /// no `karva.toml` or `[tool.karva]` section.
+    /// without `karva.toml` or `[tool.karva]` when pytest `testpaths` names only
+    /// directories, or when `testpaths` is absent and `addopts` includes a literal
+    /// `--ignore` path. Inferred discovery skips those paths during directory walks.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = "false",
@@ -476,8 +477,8 @@ pub struct TestOptions {
 
     /// Collect project-local test functions and classes explicitly imported with `from ... import ...`.
     ///
-    /// Defaults to `true` when Karva infers pytest discovery from directory-only
-    /// `testpaths`, and `false` otherwise. Overrides pytest's `collect_imported_tests`.
+    /// Defaults to `true` when Karva infers pytest discovery and `false` otherwise.
+    /// Overrides pytest's `collect_imported_tests`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[option(
         default = r"false",
