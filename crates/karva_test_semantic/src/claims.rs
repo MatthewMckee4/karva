@@ -116,20 +116,20 @@ impl TestClaims {
     }
 
     /// Claims every open test of a file.
-    pub(crate) fn claim_file(&self, path: &Utf8Path) {
+    pub(super) fn claim_file(&self, path: &Utf8Path) {
         if let Some(functions) = self.functions.get(path) {
             self.claim(functions.values().flatten());
         }
     }
 
     /// Claims every open case of a function, returning whether this worker runs any.
-    pub(crate) fn claim_function(&self, path: &Utf8Path, name: &str) -> bool {
+    pub(super) fn claim_function(&self, path: &Utf8Path, name: &str) -> bool {
         self.cases(path, name)
             .is_none_or(|cases| self.claim(cases.iter()))
     }
 
     /// Claims the first open case of a function, returning whether this worker runs any.
-    pub(crate) fn claim_first_case(&self, path: &Utf8Path, name: &str) -> bool {
+    pub(super) fn claim_first_case(&self, path: &Utf8Path, name: &str) -> bool {
         let Some(cases) = self.cases(path, name) else {
             return true;
         };
@@ -145,7 +145,7 @@ impl TestClaims {
     }
 
     /// Claims one case of a function, returning whether this worker runs it.
-    pub(crate) fn claim_case(&self, path: &Utf8Path, name: &str, case: usize) -> bool {
+    pub(super) fn claim_case(&self, path: &Utf8Path, name: &str, case: usize) -> bool {
         self.cases(path, name).is_none_or(|cases| {
             let start = cases.partition_point(|assigned| assigned.case < Some(case));
             self.claim(
