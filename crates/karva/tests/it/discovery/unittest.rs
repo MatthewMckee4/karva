@@ -291,8 +291,17 @@ fn qualified_isolated_async_cases() {
         (
             "cases/helpers.py",
             r"
+from functools import wraps
 from unittest import IsolatedAsyncioTestCase
+
+def async_wrapper(method):
+    @wraps(method)
+    async def wrapped(self):
+        await method(self)
+    return wrapped
+
 class Base(IsolatedAsyncioTestCase):
+    @async_wrapper
     async def asyncSetUp(self):
         self.ready = True
 ",
@@ -346,6 +355,18 @@ fn unsupported_protocols() {
         "test_cases.py",
         r"
 import unittest
+from functools import wraps
+
+def sync_wrapper(method):
+    @wraps(method)
+    def wrapped(self):
+        return method(self)
+    return wrapped
+
+class Wrapped(unittest.IsolatedAsyncioTestCase):
+    @sync_wrapper
+    async def test_wrapped(self):
+        self.fail('must not silently pass')
 
 class Async(unittest.TestCase):
     async def test_async(self):
@@ -368,8 +389,10 @@ class Isolated(unittest.IsolatedAsyncioTestCase):
     success: false
     exit_code: 1
     ----- stdout -----
-        Starting 3 tests across 1 worker
+        Starting 4 tests across 1 worker
     diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_cases`: synchronous wrapper around async unittest method: Wrapped.test_wrapped
 
     error[failed-to-import-module]: Failed to import python module `test_cases`: unsupported async or generator unittest method: Async.test_async
 

@@ -114,6 +114,8 @@ and runs each on a fresh instance through `TestCase.run`. Use `setUp`,
 
 For async tests, subclass `unittest.IsolatedAsyncioTestCase`. Use `asyncSetUp`
 and `asyncTearDown` for setup and teardown that need to await a coroutine.
+Decorators on async methods should return an `async def` wrapper so unittest
+awaits the method.
 
 Karva keeps the module on one worker for module and class hooks and cleanups.
 Subtest failures appear together under the parent method. An unexpected

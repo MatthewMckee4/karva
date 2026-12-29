@@ -27,14 +27,19 @@ def validate(cls: type[unittest.TestCase], name: str) -> None:
             raise TypeError(f"unsupported unittest override: {cls.__name__}.{attr}")
     hooks = ("asyncSetUp", "asyncTearDown") if isolated else ()
     for attr in (name, "setUp", "tearDown", "setUpClass", "tearDownClass", *hooks):
-        method = inspect.unwrap(getattr(cls, attr))
-        if (
-            (
-                inspect.iscoroutinefunction(method)
-                and not (isolated and (attr == name or attr in hooks))
+        method = getattr(cls, attr)
+        original = inspect.unwrap(method)
+        # unittest decides whether to await the outer callable. A synchronous
+        # wrapper can otherwise discard the coroutine and report success.
+        is_async = inspect.iscoroutinefunction(method)
+        if inspect.iscoroutinefunction(original) and not is_async:
+            raise TypeError(
+                "synchronous wrapper around async unittest method: "
+                f"{cls.__name__}.{attr}"
             )
-            or inspect.isasyncgenfunction(method)
-            or inspect.isgeneratorfunction(method)
+        if (is_async and not (isolated and (attr == name or attr in hooks))) or any(
+            inspect.isasyncgenfunction(func) or inspect.isgeneratorfunction(func)
+            for func in (method, original)
         ):
             raise TypeError(
                 f"unsupported async or generator unittest method: {cls.__name__}.{attr}"
