@@ -1491,7 +1491,6 @@ version = "0.0.0"
 dependencies = [
  "camino",
  "dunce",
- "fs-err",
  "indoc",
  "karva_collector",
  "karva_coverage_runtime",

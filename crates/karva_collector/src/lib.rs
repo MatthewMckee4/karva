@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use fs_err as fs;
 use glob::Pattern;
 use ruff_python_ast::visitor::{Visitor, walk_expr, walk_parameter, walk_stmt};
 use ruff_python_ast::{Expr, Parameter, PythonVersion, Stmt, StmtClassDef, StmtFunctionDef};
@@ -21,6 +20,7 @@ mod constants;
 mod imports;
 mod models;
 mod parametrize;
+mod source;
 mod static_results;
 
 pub use compatibility::{CompatibilityFinding, PytestCompatibility};
@@ -30,6 +30,7 @@ pub use models::{
     CollectedDoctest, CollectedModule, CollectedPackage, DoctestTarget, ModuleType, Selectors,
 };
 pub use parametrize::count_parametrize_cases_with_bindings;
+pub use source::read_python_source;
 pub use static_results::NameEvidence;
 use static_results::{StaticExpansion, StaticResults};
 
@@ -183,7 +184,7 @@ pub fn collect_file(
         return Ok(None);
     }
 
-    let source_text = fs::read_to_string(path).map_err(|source| CollectionError::ReadSource {
+    let source_text = read_python_source(path).map_err(|source| CollectionError::ReadSource {
         path: path.clone(),
         source,
     })?;
@@ -221,7 +222,7 @@ pub fn collect_file_for_scheduling(
         return Ok(None);
     }
 
-    let source_text = fs::read_to_string(path).map_err(|source| CollectionError::ReadSource {
+    let source_text = read_python_source(path).map_err(|source| CollectionError::ReadSource {
         path: path.clone(),
         source,
     })?;
@@ -673,7 +674,7 @@ fn imported_definitions(
             root = current.parent();
         }
         for candidate in candidates {
-            let Ok(imported_source) = fs::read_to_string(&candidate) else {
+            let Ok(imported_source) = read_python_source(&candidate) else {
                 continue;
             };
             let options =
@@ -1135,6 +1136,7 @@ fn is_test_function_to_collect(name: &str, explicit_names: &HashSet<&str>, prefi
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use std::fs;
 
     use camino::Utf8PathBuf;
     use rstest::rstest;
@@ -1251,6 +1253,22 @@ mod tests {
         let module = ruff_python_parser::parse_module(source).expect("valid source");
 
         assert_eq!(uses_benchmark(&module.into_suite()), expected);
+    }
+
+    #[rstest]
+    #[case(b"# -*- coding: big5 -*-\ndef test_\xa4\xa4(): pass\n", "test_中")]
+    #[case(b"# coding: latin-1\ndef test_\xdf(): pass\n", "test_ß")]
+    fn collects_encoded_source_in_both_phases(#[case] source: &[u8], #[case] expected: &str) {
+        let (_temp_dir, root, path) = python_file("test_encoded.py", "");
+        fs::write(&path, source).expect("write encoded module");
+        let full = collect_file(&path, &root, &settings(), &[])
+            .expect("collect")
+            .expect("module");
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &[])
+            .expect("schedule")
+            .expect("module");
+        assert_eq!(function_names(&full.test_function_defs), [expected]);
+        assert_eq!(function_names(&scheduled.test_function_defs), [expected]);
     }
 
     #[test]
