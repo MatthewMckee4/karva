@@ -88,7 +88,7 @@ impl CapturedStdin {
 
 /// Process-global Python stream redirection for one test attempt.
 ///
-/// Captured streams allocate a temporary file only when a descriptor is requested.
+/// Streams stay in memory until code requests a binary buffer or file descriptor.
 /// Callers must consume the value with [`Self::finish`] to restore both streams.
 pub struct PythonOutputCapture {
     sys: Py<PyModule>,
@@ -363,11 +363,18 @@ class CapturedOutput:
         if self._reader is not None:
             self.close()
 
+    @property
+    def buffer(self):
+        return self._file_stream().buffer
+
     def fileno(self):
+        return self._file_stream().fileno()
+
+    def _file_stream(self):
         with self._lock:
             if self._reader is None:
                 self._rollover()
-            return self._stream.fileno()
+            return self._stream
 
     def _rollover(self):
         text = self._stream.getvalue()
