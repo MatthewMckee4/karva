@@ -526,6 +526,45 @@ mod tests {
         );
     }
 
+    #[rstest]
+    #[case("[tool.pytest]\naddopts = ['-p', 'helpers.first', '-phelpers.second']", None, vec!["helpers.first", "helpers.second"])]
+    #[case("[tool.pytest.ini_options]\naddopts = '-k \"a -p ignored.plugin\" -p helpers.plugin'", None, vec!["helpers.plugin"])]
+    #[case("[tool.pytest]\naddopts = ['-p', 'pytester', '-p', 'disabled.plugin', '-pno:disabled.plugin', '--', '-p', 'ignored.plugin']", None, vec![])]
+    #[case("[tool.pytest]\naddopts = ['-p', 'ignored.plugin']", Some("[profile.default.test]\nfixture-providers = []"), vec![])]
+    fn pytest_addopts_fixture_providers(
+        #[case] pyproject: &str,
+        #[case] karva: Option<&str>,
+        #[case] expected: Vec<&str>,
+    ) {
+        assert_eq!(
+            discovery_settings(pyproject, karva, None).fixture_providers,
+            expected
+        );
+    }
+
+    #[test]
+    fn pytest_addopts_combines_providers_and_discovery() {
+        let root = Utf8Path::new("/workspace");
+        let mut fs = InMemoryFileSystem::default();
+        fs.directory(root);
+        fs.file(
+            &root.join("pyproject.toml"),
+            r#"[tool.pytest.ini_options]
+addopts = '-p helpers.plugin --ignore "generated tests"'
+"#,
+        );
+        let mut metadata = ProjectMetadata::discover_with(root, PythonVersion::default(), &fs)
+            .expect("valid project");
+        metadata
+            .apply_overrides(&ProjectOptionsOverrides::new(None, Options::default()))
+            .expect("default profile");
+        assert_eq!(metadata.pytest_ignored_paths(), ["generated tests"]);
+        assert_eq!(
+            metadata.options.to_settings().test.fixture_providers,
+            ["helpers.plugin"]
+        );
+    }
+
     fn discovery_settings(
         pyproject: &str,
         karva: Option<&str>,
