@@ -115,7 +115,7 @@ impl DiscoveredTestFunction {
                     .unwrap_or_default(),
             );
         }
-        if stmt_function_def.is_async {
+        if stmt_function_def.is_async && !method.as_ref().is_some_and(|method| method.unittest) {
             tags.enable_anyio(
                 py,
                 stmt_function_def
@@ -257,7 +257,8 @@ impl DiscoveredTestFunction {
     }
 
     pub(crate) fn is_async(&self) -> bool {
-        self.definition.is_async()
+        // IsolatedAsyncioTestCase.run owns the event loop behind a synchronous adapter.
+        !self.is_unittest() && self.definition.is_async()
     }
 
     pub(crate) fn is_unittest(&self) -> bool {

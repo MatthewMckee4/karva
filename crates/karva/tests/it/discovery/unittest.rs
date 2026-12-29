@@ -285,11 +285,88 @@ def test_cleanup():
 }
 
 #[test]
+fn qualified_isolated_async_cases() {
+    let context = TestContext::with_files([
+        ("cases/__init__.py", ""),
+        (
+            "cases/helpers.py",
+            r"
+from functools import wraps
+from unittest import IsolatedAsyncioTestCase
+
+def async_wrapper(method):
+    @wraps(method)
+    async def wrapped(self):
+        await method(self)
+    return wrapped
+
+class Base(IsolatedAsyncioTestCase):
+    @async_wrapper
+    async def asyncSetUp(self):
+        self.ready = True
+",
+        ),
+        (
+            "cases/test_async.py",
+            r"
+from . import helpers
+class AsyncCases(helpers.Base):
+    async def test_pass(self):
+        self.assertTrue(self.ready)
+    async def test_fail(self):
+        self.fail('async failure')
+",
+        ),
+    ]);
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] cases.test_async::AsyncCases::test_pass
+            FAIL [TIME] cases.test_async::AsyncCases::test_fail
+
+    failures:
+
+    cases.test_async::AsyncCases::test_fail:
+
+    error[test-failure]: Test `AsyncCases::test_fail` failed
+     --> cases/test_async.py:6:15
+      |
+    6 |     async def test_fail(self):
+      |               ^^^^^^^^^
+    info: Test failed here
+     --> cases/test_async.py:7:9
+      |
+    7 |         self.fail('async failure')
+      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+    info: async failure
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn unsupported_protocols() {
     let context = TestContext::with_file(
         "test_cases.py",
         r"
 import unittest
+from functools import wraps
+
+def sync_wrapper(method):
+    @wraps(method)
+    def wrapped(self):
+        return method(self)
+    return wrapped
+
+class Wrapped(unittest.IsolatedAsyncioTestCase):
+    @sync_wrapper
+    async def test_wrapped(self):
+        self.fail('must not silently pass')
 
 class Async(unittest.TestCase):
     async def test_async(self):
@@ -302,7 +379,9 @@ class Custom(unittest.TestCase):
         self.fail()
 
 class Isolated(unittest.IsolatedAsyncioTestCase):
-    async def test_async(self):
+    async def setUp(self):
+        self.fail()
+    async def test_never(self):
         self.fail()
 ",
     );
@@ -310,12 +389,14 @@ class Isolated(unittest.IsolatedAsyncioTestCase):
     success: false
     exit_code: 1
     ----- stdout -----
-        Starting 3 tests across 1 worker
+        Starting 4 tests across 1 worker
     diagnostics:
+
+    error[failed-to-import-module]: Failed to import python module `test_cases`: synchronous wrapper around async unittest method: Wrapped.test_wrapped
 
     error[failed-to-import-module]: Failed to import python module `test_cases`: unsupported async or generator unittest method: Async.test_async
 
-    error[failed-to-import-module]: Failed to import python module `test_cases`: unsupported async unittest class: Isolated
+    error[failed-to-import-module]: Failed to import python module `test_cases`: unsupported async or generator unittest method: Isolated.setUp
 
     error[failed-to-import-module]: Failed to import python module `test_cases`: unsupported unittest override: Custom.run
 
