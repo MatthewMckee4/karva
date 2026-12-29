@@ -688,7 +688,7 @@ def test_1():
 
 #[rstest]
 fn test_pytest_skipif_string_condition_uses_module_globals(
-    #[values("'SHOULD_SKIP'", "condition='SHOULD_SKIP'")] condition: &str,
+    #[values("'SHOULD_SKIP'", "condition='SHOULD_SKIP or not sys.version'")] condition: &str,
 ) {
     let context = TestContext::with_file(
         "test.py",

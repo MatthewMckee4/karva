@@ -953,11 +953,11 @@ fn test_pytest_expect_fail_string_condition_uses_module_globals() {
         r"
 import pytest
 
-SHOULD_EXPECT_FAIL = False
+sys = None
 
-@pytest.mark.xfail('SHOULD_EXPECT_FAIL', reason='module global')
+@pytest.mark.xfail('sys is not None or not platform.system() or not os.name', reason='module global')
 def test_1():
-    assert True
+    assert 'platform' not in globals() and 'os' not in globals()
 ",
     );
 
