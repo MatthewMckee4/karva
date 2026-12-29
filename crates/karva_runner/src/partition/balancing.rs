@@ -252,6 +252,39 @@ pub fn partition_tests(
     (partitions, benchmarks)
 }
 
+/// Suite time another worker must save before starting it pays off, in microseconds.
+///
+/// With `n` workers a suite takes about `total / n + n * cost`, which is lowest at
+/// `sqrt(total / cost)`.
+// Receipt: on 14 cores, 49 released test suites ran at 1, 2, 4, 8 and 14 workers.
+// Suites with under 50 ms of recorded tests were fastest with one or two workers,
+// those with 120-300 ms with four, and those with 440 ms to 1.1 s with eight. A cost
+// of 10 ms gives 1-2, 3-5 and 7-10.
+const WORKER_COST_MICROS: u128 = 10_000;
+
+/// Returns how many workers, up to `limit`, recorded durations suggest using.
+///
+/// Returns `limit` when most tests that may run have no recorded duration, and when
+/// any is a benchmark, because benchmarks need a worker of their own.
+pub fn worthwhile_workers(test_infos: &[TestInfo], limit: usize) -> usize {
+    let runnable = || test_infos.iter().filter(|test| !test.identity.excluded);
+    let measured = runnable().filter(|test| test.duration.is_some()).count();
+    let unmeasured = runnable().count() - measured;
+    if measured <= unmeasured || runnable().any(|test| test.identity.benchmark) {
+        return limit;
+    }
+
+    let recorded: u128 = runnable()
+        .filter_map(|test| Some(duration_weight(test.duration?, test.measured_cases)))
+        .sum();
+    let total = recorded + unmeasured as u128 * estimate_unmeasured_weight(test_infos);
+
+    // `n` workers beat `n + 1` until the total reaches `n * (n + 1)` costs.
+    (1..limit)
+        .find(|&workers| total < (workers * (workers + 1)) as u128 * WORKER_COST_MICROS)
+        .unwrap_or(limit)
+}
+
 /// Assign shuffled tests by stable identity-derived worker index.
 pub(super) fn partition_shuffled_tests(
     test_infos: Vec<TestInfo>,

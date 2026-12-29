@@ -17,7 +17,7 @@ use karva_metadata::MaxFail;
 use karva_metadata::filter::FiltersetSet;
 use karva_project::Project;
 
-use super::config::{ParallelTestConfig, RunOutput};
+use super::config::{ParallelTestConfig, RunOutput, WorkerCount};
 use super::planning::{
     collect_tests, collection_settings, last_failed_set, previous_durations, write_last_failed,
 };
@@ -27,8 +27,8 @@ use super::supervision::WaitOutcome;
 use super::worker::Worker;
 use crate::binary::find_karva_worker_binary;
 use crate::partition::{
-    Partition, StaticFilter, partition_tests, prune_excluded_modules, scheduled_test_count,
-    select_tests,
+    Partition, StaticFilter, TestOrdering, partition_tests, prune_excluded_modules,
+    scheduled_test_count, select_tests, worthwhile_workers,
 };
 use crate::shutdown::shutdown_receiver;
 use crate::worker_args::{WorkerSpawn, worker_configuration};
@@ -95,22 +95,20 @@ fn run_tests(
 
     let filter =
         FiltersetSet::new(&args.filter_expressions).context("invalid `--filter` expression")?;
-    let collected = collect_tests(project, config.num_workers)?;
+    let collected = collect_tests(project, config.num_workers.limit())?;
 
     let total_tests = scheduled_test_count(&collected);
     let max_useful_workers = total_tests.max(1);
-    let num_workers = config.num_workers.min(max_useful_workers);
+    let num_workers = config.num_workers.limit().min(max_useful_workers);
 
-    if num_workers < config.num_workers {
+    if num_workers < config.num_workers.limit() {
         tracing::info!(target: "karva_runner::orchestration",
             total_tests,
-            requested_workers = config.num_workers,
+            requested_workers = config.num_workers.limit(),
             capped_workers = num_workers,
             "Capped worker count to avoid underutilized workers"
         );
     }
-
-    tracing::debug!(target: "karva_runner::orchestration", num_workers, "Partitioning tests");
 
     let cache_dir = project.cwd().join(CACHE_DIR);
 
@@ -146,6 +144,15 @@ fn run_tests(
     } else {
         Vec::new()
     };
+    let num_workers = match config.num_workers {
+        // A seed must reproduce the same assignment whatever ran before it.
+        WorkerCount::UpTo(_) if !matches!(config.test_ordering, TestOrdering::SeededShuffle(_)) => {
+            worthwhile_workers(&selected, num_workers)
+        }
+        WorkerCount::Requested(_) | WorkerCount::UpTo(_) => num_workers,
+    };
+    tracing::debug!(target: "karva_runner::orchestration", num_workers, "Partitioning tests");
+
     let (partitions, mut benchmark_partition) = partition_tests(
         selected,
         num_workers,
@@ -368,6 +375,10 @@ fn run_tests(
         write_last_failed(&cache_dir, &results.failed_tests);
         // Partial runs retain other history.
         previous_durations.update(&results.durations);
+        // Tests excluded by a filter are also reported as skipped.
+        if args.filter_expressions.is_empty() && args.run_ignored.is_none() {
+            previous_durations.record_skipped(&results.durations);
+        }
         if let Err(err) = write_durations(&cache_dir, &previous_durations) {
             tracing::warn!(target: "karva_runner::orchestration", "Failed to write test durations to cache: {err}");
         }

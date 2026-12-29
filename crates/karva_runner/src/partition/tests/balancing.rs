@@ -6,8 +6,11 @@ use rstest::rstest;
 
 use karva_python_semantic::{TestCacheKey, TestDurations};
 
-use super::super::{Partition, TestOrdering, scheduled_test_count};
-use super::helpers::{collected_package, collected_package_with_files, partition_collected_tests};
+use super::super::{Partition, TestOrdering, scheduled_test_count, worthwhile_workers};
+use super::helpers::{
+    collected_package, collected_package_with_files, partition_collected_tests,
+    test_info_with_duration,
+};
 use crate::orchestration::{FailurePriority, LastFailedSelection};
 
 #[test]
@@ -721,4 +724,47 @@ fn untimed_failures_do_not_count_as_average_tests(
         .collect::<Vec<_>>();
     counts.sort_unstable();
     assert_eq!(counts, expected);
+}
+
+#[rstest]
+#[case::below_one_worker_cost(100, 100, 1)]
+#[case::moderate(1_000, 120, 4)]
+#[case::large(1_000, 975, 10)]
+#[case::beyond_the_limit(1_000, 60_000, 14)]
+fn worthwhile_workers_follow_the_recorded_total(
+    #[case] tests: usize,
+    #[case] average_micros: u64,
+    #[case] expected: usize,
+) {
+    let tests: Vec<_> = (0..tests)
+        .map(|index| {
+            test_info_with_duration(
+                &format!("test_a::test_{index}"),
+                Some(Duration::from_micros(average_micros)),
+            )
+        })
+        .collect();
+
+    assert_eq!(worthwhile_workers(&tests, 14), expected);
+}
+
+#[rstest]
+#[case::no_history(0, 10, 8)]
+#[case::half_measured(5, 5, 8)]
+#[case::mostly_measured(9, 1, 1)]
+fn worthwhile_workers_need_history_for_most_tests(
+    #[case] measured: usize,
+    #[case] unmeasured: usize,
+    #[case] expected: usize,
+) {
+    let tests: Vec<_> = (0..measured + unmeasured)
+        .map(|index| {
+            test_info_with_duration(
+                &format!("test_a::test_{index}"),
+                (index < measured).then_some(Duration::from_micros(10)),
+            )
+        })
+        .collect();
+
+    assert_eq!(worthwhile_workers(&tests, 8), expected);
 }

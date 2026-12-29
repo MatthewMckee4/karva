@@ -18,6 +18,7 @@ mod worker;
 
 pub use config::{
     FailurePriority, LastFailedSelection, ParallelTestConfig, RunOutput, TestResultRetention,
+    WorkerCount,
 };
 pub use run::{run_mutation_tests, run_parallel_tests};
 

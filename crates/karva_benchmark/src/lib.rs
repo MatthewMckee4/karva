@@ -493,9 +493,11 @@ pub fn prepare_benchmark_project_environment(config: &BenchmarkProject) -> Resul
 /// Executes one silent benchmark iteration and validates success.
 pub fn try_run_project(project: &Project) -> Result<RunOutput> {
     let config = karva_runner::ParallelTestConfig {
-        num_workers: max_parallelism()
-            .context("Failed to determine benchmark worker count")?
-            .get(),
+        num_workers: karva_runner::WorkerCount::Requested(
+            max_parallelism()
+                .context("Failed to determine benchmark worker count")?
+                .get(),
+        ),
         no_cache: true,
         create_ctrlc_handler: false,
         last_failed: karva_runner::LastFailedSelection::All,

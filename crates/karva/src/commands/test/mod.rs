@@ -21,6 +21,7 @@ use karva_metadata::{CovReport, NoTestsMode, ProjectMetadata, ProjectOptionsOver
 use karva_project::Project;
 use karva_project::path::absolute;
 use karva_python_semantic::{TestDurations, current_python_version};
+use karva_runner::WorkerCount;
 
 use crate::ExitStatus;
 use crate::commands::coverage::combine_worker_coverage;
@@ -63,13 +64,15 @@ pub fn test(args: TestCommand) -> Result<ExitStatus> {
     let no_cache = args.no_cache.unwrap_or(false);
     let random_seed_selection = args.random_seed();
     let num_workers = if args.no_parallel.unwrap_or(false) || args.no_capture {
-        1
+        WorkerCount::Requested(1)
     } else if let Some(num_workers) = args.num_workers {
-        num_workers.get()
+        WorkerCount::Requested(num_workers.get())
     } else {
-        karva_static::max_parallelism()
-            .context("Failed to determine default worker count")?
-            .get()
+        WorkerCount::UpTo(
+            karva_static::max_parallelism()
+                .context("Failed to determine default worker count")?
+                .get(),
+        )
     };
 
     let profile = args.profile.clone();
