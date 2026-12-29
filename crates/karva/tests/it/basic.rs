@@ -1824,7 +1824,7 @@ def test_4(): pass
 
     assert_eq!(
         start_line(&context, &[]),
-        "Starting 4 tests across 4 workers"
+        "Starting 4 tests across 1 worker"
     );
     assert_cmd_snapshot!(
         context
@@ -1867,7 +1867,7 @@ def test_4(): pass
     );
     assert_eq!(
         start_line(&context, &["--no-cache"]),
-        "Starting 4 tests across 4 workers"
+        "Starting 4 tests across 1 worker"
     );
 }
 

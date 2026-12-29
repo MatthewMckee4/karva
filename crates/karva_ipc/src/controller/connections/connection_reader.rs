@@ -1,7 +1,7 @@
 //! One accepted controller connection and its reader-thread controls.
 
 use std::collections::HashMap;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -14,6 +14,7 @@ use super::super::Incoming;
 use super::super::checkpoint::{CheckpointState, WorkerCheckpoint};
 use super::super::reader::{InterruptibleReader, read_worker};
 use super::RegisteredWorkerSelection;
+use crate::protocol::WireMessage;
 use crate::transport::ControllerStream;
 
 /// Reader thread and shared progress state for one worker connection.
@@ -121,6 +122,18 @@ impl ControllerReader {
             .lock()
             .map_err(|_| anyhow::anyhow!("Karva worker {worker_id} checkpoint lock poisoned"))?
             .take())
+    }
+
+    /// Writes one message to the worker after its selection has been sent.
+    pub(super) fn send(&mut self, message: &WireMessage) -> Result<()> {
+        let Some(stream) = &mut self.stream else {
+            return Ok(());
+        };
+        let mut frame = serde_json::to_vec(message).context("failed to serialize message")?;
+        frame.push(b'\n');
+        stream
+            .write_all(&frame)
+            .context("failed to write to Karva worker connection")
     }
 
     /// Interrupts this reader, tolerating a stream already closed by its peer.

@@ -5,6 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 mod assertions;
+mod claims;
 pub(crate) mod collection;
 mod context;
 pub(crate) mod diagnostic;
@@ -19,6 +20,7 @@ mod unhandled_exceptions;
 mod utils;
 mod warnings;
 
+pub use claims::TestClaims;
 pub(crate) use context::{Context, RunState};
 pub use karva_coverage_runtime::CoverageConfig;
 pub use python::init_module;
@@ -74,6 +76,9 @@ pub struct RunRequest<'a> {
     /// Position in `functions`, and the case to run or `None` for every case,
     /// in execution order.
     pub tests: &'a [(usize, Option<usize>)],
+
+    /// Ownership of `tests` when other workers may take some over during the run.
+    pub claims: Option<&'a TestClaims>,
 
     /// Cases already committed by an earlier worker generation and therefore
     /// safe to omit during crash recovery.

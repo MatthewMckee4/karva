@@ -10,6 +10,7 @@ use karva_logging::time::format_duration;
 use karva_metadata::MaxFail;
 
 use super::super::dispatcher::{CrashCheckpoint, CrashedWorker, EventDispatcher};
+use super::super::growth::Growth;
 use super::super::output::termination_description;
 use super::super::process_control;
 use super::super::worker::Worker;
@@ -18,6 +19,7 @@ use super::super::{
     WORKER_TRANSITION_POLL_INTERVAL,
 };
 use super::WorkerSupervisor;
+use crate::partition::CompletedTestIndex;
 
 /// How `wait_for_completion` exited.
 #[derive(Debug)]
@@ -36,6 +38,24 @@ pub(in crate::orchestration) enum WaitOutcome {
 
     /// One or more workers exited unexpectedly.
     WorkersCrashed(Vec<CrashedWorker>),
+
+    /// The only worker is slow enough to share its tests between `workers`.
+    NeedsWorkers {
+        /// Worker holding every test.
+        worker_id: usize,
+
+        /// Total workers the run should have.
+        workers: usize,
+    },
+
+    /// A worker gave up the tests at these positions in its assignment.
+    TestsReleased {
+        /// Worker that no longer runs them.
+        worker_id: usize,
+
+        /// Positions in that worker's assignment.
+        positions: Vec<usize>,
+    },
 }
 
 impl WorkerSupervisor {
@@ -85,6 +105,10 @@ impl WorkerSupervisor {
                         if controller_connected {
                             connection_close = server.close_worker_connection(worker.id())?;
                             self.dispatcher.dispatch_pending(server)?;
+                            if self.dispatcher.has_released_tests() {
+                                running.push(worker);
+                                continue;
+                            }
                         }
                         worker.mark_forced_disconnect();
                     }
@@ -213,8 +237,31 @@ impl WorkerSupervisor {
         None
     }
 
-    /// Polls quickly while any worker is connecting or exiting.
+    /// Checks whether the only worker needs help.
+    fn growth_outcome(&mut self) -> Option<WaitOutcome> {
+        if !self.dispatcher.first_test_ready() {
+            return None;
+        }
+        let growth = self.growth.as_mut()?;
+        let worker_id = growth.worker_id();
+        let worker = self
+            .workers
+            .iter()
+            .find(|worker| worker.id() == worker_id)?;
+        let workers = growth.workers_needed(Instant::now(), || {
+            let completed = self.dispatcher.completed_test_keys();
+            let tests = worker.partition();
+            let unfinished = tests.unfinished(&CompletedTestIndex::new(&completed)).len();
+            (tests.test_count() - unfinished, unfinished)
+        })?;
+        Some(WaitOutcome::NeedsWorkers { worker_id, workers })
+    }
+
+    /// Polls quickly while any worker is connecting, exiting, or releasing tests.
     fn poll_interval(&self, server: &ControllerServer) -> Result<Duration> {
+        if self.growth.as_ref().is_some_and(Growth::is_waiting) {
+            return Ok(WORKER_TRANSITION_POLL_INTERVAL);
+        }
         for worker in &self.workers {
             if server.worker_disconnected(worker.id()) || !server.worker_started(worker.id())? {
                 return Ok(WORKER_TRANSITION_POLL_INTERVAL);
@@ -263,6 +310,15 @@ impl WorkerSupervisor {
 
         loop {
             self.dispatcher.dispatch_pending(server)?;
+            // Reassign released tests before their worker can be reaped, so that
+            // neither completion nor crash recovery sees them as its own.
+            if let Some((worker_id, positions)) = self.dispatcher.take_released_tests() {
+                self.growth = None;
+                return Ok(WaitOutcome::TestsReleased {
+                    worker_id,
+                    positions,
+                });
+            }
             let crashed = self.reap_finished(server)?;
             if !crashed.is_empty() {
                 return Ok(WaitOutcome::WorkersCrashed(crashed));
@@ -289,6 +345,10 @@ impl WorkerSupervisor {
             }
 
             if let Some(outcome) = self.stop_outcome(shutdown_rx, max_fail, deadline) {
+                return Ok(outcome);
+            }
+
+            if let Some(outcome) = self.growth_outcome() {
                 return Ok(outcome);
             }
 

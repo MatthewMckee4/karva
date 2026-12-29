@@ -12,6 +12,7 @@ use karva_python_semantic::{QualifiedTestName, TestCacheKey};
 
 use super::config::TestResultRetention;
 use super::dispatcher::EventDispatcher;
+use super::growth::Growth;
 use super::worker::Worker;
 use crate::partition::Partition;
 
@@ -23,6 +24,9 @@ pub(super) use polling::WaitOutcome;
 pub(super) struct WorkerSupervisor {
     /// Child generations that have not completed process and stream cleanup.
     workers: Vec<Worker>,
+
+    /// Present while the run has one worker that may need help.
+    growth: Option<Growth>,
 
     /// Serialized event state shared with crash recovery and cancellation.
     dispatcher: EventDispatcher,
@@ -57,6 +61,25 @@ impl WorkerSupervisor {
     /// Returns exact completed-case membership for replacement-worker filtering.
     pub(super) fn completed_test_keys(&self) -> HashSet<TestCacheKey> {
         self.dispatcher.completed_test_keys()
+    }
+
+    /// Starts deciding whether `worker_id`, which holds every test, needs help.
+    pub(super) fn watch_growth(&mut self, worker_id: usize, limit: usize) {
+        self.dispatcher.reset_startup_progress();
+        self.growth = Some(Growth::new(worker_id, limit));
+    }
+
+    /// Stops deciding, returning the worker limit if no worker has been added.
+    pub(super) fn stop_growth(&mut self) -> Option<usize> {
+        self.growth.take().map(|growth| growth.limit())
+    }
+
+    /// Borrows the assignment of a live worker.
+    pub(super) fn partition_mut(&mut self, worker_id: usize) -> Option<&mut Partition> {
+        self.workers
+            .iter_mut()
+            .find(|worker| worker.id() == worker_id)
+            .map(Worker::partition_mut)
     }
 
     /// Removes a failed generation from the set allowed to send current events.
@@ -131,6 +154,7 @@ impl WorkerSupervisor {
     ) -> Self {
         Self {
             workers: Vec::new(),
+            growth: None,
             dispatcher: EventDispatcher::with_test_capacity(test_capacity, result_retention),
         }
     }

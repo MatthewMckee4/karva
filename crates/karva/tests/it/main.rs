@@ -20,6 +20,7 @@ mod exception_groups;
 mod extensions;
 mod failed_first;
 mod filterset;
+mod first_run;
 mod junit;
 mod last_failed;
 mod migrate;

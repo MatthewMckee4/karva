@@ -5,9 +5,10 @@ share an interpreter; tests in different workers do not.
 
 ## Worker count
 
-Karva uses up to one worker per CPU core. Once it has recorded how long your
-tests take, it starts fewer workers for quick suites, because each one costs
-about 10 ms. Set an exact number with `-n` / `--num-workers`:
+Karva uses up to one worker per CPU core, and fewer for quick suites, because
+each one costs about 10 ms. The first run of a suite with up to 120 test functions
+starts with one worker and adds the rest if the tests turn out to be slow. Later
+runs choose the count from recorded test durations. Set an exact number with `-n` / `--num-workers`:
 
 ```bash
 uv run karva test -n 4
@@ -22,11 +23,11 @@ uv run karva test --no-parallel
 
 Karva caps the worker count at the number of independently schedulable tests
 to avoid idle workers. An explicit `-n` is otherwise used as given. The startup
-line shows the applied count.
+line shows how many workers start, and an `Adding` line shows how many join later.
 
-The first run, `--no-cache`, `--shuffle` and suites with benchmarks do not use
-recorded durations to choose the count. Set `KARVA_MAX_PARALLELISM` to lower the
-default limit.
+`--no-cache` runs behave like first runs. `--shuffle`, `--failed-first` on a first
+run, and suites with benchmarks always start every worker. Set
+`KARVA_MAX_PARALLELISM` to lower the default limit.
 
 ## Parametrized tests
 

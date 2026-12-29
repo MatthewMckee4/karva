@@ -62,6 +62,13 @@ pub enum WorkerEvent {
     /// Diagnostic describing the run rather than one test.
     RunDiagnostic(RenderedDiagnostic),
 
+    /// First test of a worker that can still release tests has finished its setup.
+    FirstTestReady,
+
+    /// Answer to [`WireMessage::ReleaseTests`]: positions in this worker's assignment
+    /// that it has not started and now never will.
+    TestsReleased(Vec<usize>),
+
     /// Worker completed normally after sending every result.
     WorkerFinished,
 }
@@ -131,6 +138,9 @@ pub enum WireMessage {
         duration: Duration,
     },
 
+    /// Asks a worker to give up those of these assignment positions it has not started.
+    ReleaseTests(Vec<usize>),
+
     /// Runtime event sent from a worker to its controller.
     Event(Box<WorkerEvent>),
 }
@@ -179,6 +189,9 @@ pub struct WorkerSelection {
 
     /// Exact test selectors in execution order, shared with controller recovery state.
     pub tests: TestSelectors,
+
+    /// Whether the controller may ask for some of `tests` back during the run.
+    pub releasable: bool,
 
     /// Runtime-expanded cases already completed by an earlier generation.
     pub resume_skip: Vec<TestCacheKey>,

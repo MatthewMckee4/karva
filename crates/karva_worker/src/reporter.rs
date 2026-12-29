@@ -103,6 +103,10 @@ impl Reporter for WorkerReporter {
         self.send(WorkerEvent::TestSlow);
     }
 
+    fn report_first_test_ready(&self) {
+        self.send(WorkerEvent::FirstTestReady);
+    }
+
     fn report_test_started(&self, test_name: &QualifiedTestName) {
         self.record_send_result(self.client.checkpoint(test_name));
     }

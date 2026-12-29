@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use karva_coverage_runtime::CoverageSession;
-use karva_python_semantic::{QualifiedFunctionName, QualifiedTestName};
+use karva_python_semantic::{ParameterCase, QualifiedFunctionName, QualifiedTestName};
 use pyo3::prelude::*;
 
 use crate::diagnostic::invalid_parametrize_diagnostic;
@@ -16,7 +16,9 @@ use crate::extensions::fixtures::FixtureScope;
 use crate::output_capture::{PythonStdinCapture, StdinCapture};
 use crate::runner::fixture_resolver::{FixturePlanCompiler, indirect_fixture_definition};
 use crate::runner::scoped_storage::ScopeKey;
-use crate::runner::test_iterator::{CompiledTestPlan, PendingTestPlan, TestVariantIterator};
+use crate::runner::test_iterator::{
+    CompiledTestPlan, PendingTestPlan, TestVariant, TestVariantIterator,
+};
 use crate::unhandled_exceptions::UnhandledExceptionCapture;
 use crate::{Context, RunState};
 use fixture::FixtureRuntime;
@@ -50,6 +52,8 @@ struct TestContext<'a> {
     rounds: usize,
     /// Local combinations consumed before switching to the next test.
     batch: usize,
+    /// Whether a shared fixture's values decide the order of this test's cases.
+    interleaved: bool,
 }
 
 /// Tracks selected-test counts and start order for scope cleanup.
@@ -121,6 +125,8 @@ pub struct PackageRunner<'context, 'settings> {
     coverage: Option<&'context CoverageSession>,
     /// Worker-wide capture whose attempt attribution follows this runner.
     exception_capture: &'context UnhandledExceptionCapture,
+    /// Whether the controller knows that shared setup is done.
+    first_test_reported: bool,
     /// Failed variants observed so far, used to enforce `max-fail`.
     failed_count: u32,
 
@@ -147,6 +153,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             fixtures: Rc::default(),
             coverage,
             exception_capture,
+            first_test_reported: false,
             failed_count: 0,
             active_module: None,
             indirect_fixtures: HashSet::new(),
@@ -162,6 +169,58 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             .test()
             .max_fail
             .is_exceeded_by(self.failed_count)
+    }
+
+    /// Claims all of a test's cases, returning whether this worker reports any.
+    fn claim_test(&self, test: &DiscoveredTestFunction) -> bool {
+        self.context.claims().is_none_or(|claims| {
+            let name = test.name();
+            claims.claim_function(name.module_path().path(), name.function_name())
+        })
+    }
+
+    /// Claims what must run here once `context` starts, returning whether anything must.
+    ///
+    /// Cases run in order can still be handed over one by one. Tests that share a
+    /// `unittest` module or take turns with a shared fixture stay together.
+    fn start_test(&self, context: &TestContext<'_>) -> bool {
+        let Some(claims) = self.context.claims() else {
+            return true;
+        };
+        let path = context.module.path();
+        if context.module.unittest_module.is_some() {
+            claims.claim_file(path);
+        }
+        if !context.interleaved && context.test.cases.indices.is_some() {
+            claims.claim_first_case(path, context.test.name().function_name())
+        } else {
+            self.claim_test(context.test)
+        }
+    }
+
+    /// Tells the controller once that setup shared by every worker is done.
+    fn report_first_test_ready(&mut self) {
+        if self.context.claims().is_some() && !self.first_test_reported {
+            self.first_test_reported = true;
+            self.context.reporter().report_first_test_ready();
+        }
+    }
+
+    /// Whether this worker kept a case after claiming its whole function.
+    fn owns_case(&self, context: &TestContext<'_>, variant: &TestVariant<'_>) -> bool {
+        let (Some(claims), Some(case), Some(_)) = (
+            self.context.claims(),
+            variant.case,
+            &context.test.cases.indices,
+        ) else {
+            return true;
+        };
+        let (ParameterCase::Index(case) | ParameterCase::Fixture([case, _])) = case;
+        claims.claim_case(
+            context.module.path(),
+            context.test.name().function_name(),
+            case,
+        )
     }
 
     /// Adds one failed variant to `max-fail` accounting.
@@ -185,6 +244,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
     /// Registers one shared module error against tests not blocked by `max-fail`.
     fn register_error_module_tests(&mut self, module: &DiscoveredModule, error: &TestError) {
         for test in module.test_functions() {
+            if !self.claim_test(test) {
+                continue;
+            }
             self.register_error_test(test, error.clone());
             if self.max_fail_reached() {
                 return;
@@ -241,6 +303,9 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                             .get_or_insert_with(|| compiler.fixture_parameter_names(test))
                             .contains(name)
                 }) {
+                    if !self.claim_test(test) {
+                        continue;
+                    }
                     let diagnostic = invalid_parametrize_diagnostic(
                         test.source_file().clone(),
                         statement,
@@ -447,6 +512,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     order: contexts.len(),
                     rounds: 1,
                     batch: 1,
+                    interleaved: false,
                 });
             }
         }
@@ -489,6 +555,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     order: ordered.len(),
                     rounds: 1,
                     batch: 1,
+                    interleaved: false,
                 });
             }
         }
@@ -501,14 +568,20 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         context: &TestContext<'a>,
         test_plans: &mut CompiledTestPlans,
         variant_iterators: &mut VariantIterators<'a>,
-    ) -> bool {
+    ) -> bool
+    where
+        'settings: 'a,
+    {
         let test = context.test;
         let key = (context.module.path().clone(), test.name().to_string());
         if !variant_iterators.contains_key(&key) {
             let Some(test_plan) = test_plans.remove(&key) else {
                 return false;
             };
-            variant_iterators.insert(key.clone(), TestVariantIterator::new(test, test_plan));
+            variant_iterators.insert(
+                key.clone(),
+                TestVariantIterator::new(test, test_plan, self.context.claims()),
+            );
         }
         let Some(iterator) = variant_iterators.get_mut(&key) else {
             return false;
@@ -530,22 +603,17 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
             }
             return ran && passed;
         }
-        let variant = iterator.next();
-        let Some(variant) = variant else {
-            return false;
-        };
-        let mut passed = self.execute_test_variant(py, variant);
-        self.record_outcome(passed);
-
-        if self.max_fail_reached() {
-            return passed;
-        }
-        let remaining = if context.rounds > 1 {
-            context.batch - 1
+        let batch = if context.rounds > 1 {
+            context.batch
         } else {
             usize::MAX
         };
-        for variant in iterator.take(remaining) {
+        let mut passed = true;
+        for variant in iterator.take(batch) {
+            // Interleaved cases are generated for every value, including released ones.
+            if context.interleaved && !self.owns_case(context, &variant) {
+                continue;
+            }
             let variant_passed = self.execute_test_variant(py, variant);
             self.record_outcome(variant_passed);
             passed &= variant_passed;
@@ -641,6 +709,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                         .or_insert(context.order);
                     context.rounds = schedule.rounds();
                     context.batch = schedule.batch;
+                    context.interleaved = true;
                 }
             }
             if !first.is_empty() {
@@ -791,6 +860,12 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
         let mut active_package = None;
         let mut has_defaults = false;
         for (context, last_round) in schedule {
+            if !self.start_test(context) {
+                if last_round {
+                    self.cleanup_finished_scopes(py, context, &mut scopes);
+                }
+                continue;
+            }
             let mut package_error = None;
             let mut package_chain = context.parents.clone();
             package_chain.push(context.package);
@@ -863,6 +938,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                 }
             }
             let test_passed = if let Some(error) = error {
+                self.claim_test(context.test);
                 self.register_error_test(context.test, error);
                 false
             } else if let Some(outcome) = scopes.blocked.get(module).or_else(|| {
@@ -872,6 +948,7 @@ impl<'context, 'settings> PackageRunner<'context, 'settings> {
                     .and_then(|class| scopes.blocked.get(class))
             }) {
                 let skipped = matches!(outcome, TestExecutionOutcome::Skipped { .. });
+                self.claim_test(context.test);
                 self.context.register_test_case_result(
                     &QualifiedTestName::new(context.test.name().clone()),
                     outcome.clone(),

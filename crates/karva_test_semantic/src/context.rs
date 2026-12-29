@@ -10,7 +10,7 @@ use karva_metadata::ProjectSettings;
 use karva_python_semantic::{ModulePath, QualifiedFunctionName, QualifiedTestName, TestCacheKey};
 use ruff_python_ast::PythonVersion;
 
-use crate::{InlineUpdateSink, RunRequest};
+use crate::{InlineUpdateSink, RunRequest, TestClaims};
 
 /// Immutable configuration and reporting services shared by one test run.
 pub struct Context<'a> {
@@ -28,6 +28,9 @@ pub struct Context<'a> {
 
     /// Delivery for inline snapshot updates.
     inline_update_sink: InlineUpdateSink,
+
+    /// Tests other workers may take over, or `None` when this worker runs all of its own.
+    claims: Option<&'a TestClaims>,
 
     /// Cases already committed by an earlier worker generation.
     resume_skip: &'a BTreeSet<TestCacheKey>,
@@ -55,6 +58,7 @@ impl<'a> Context<'a> {
             python_version: request.python_version,
             reporter: request.reporter,
             inline_update_sink: request.inline_update_sink.clone(),
+            claims: request.claims,
             resume_skip: request.resume_skip,
             resume_attempts: request.resume_attempts,
             verbose: request.verbose,
@@ -71,6 +75,10 @@ impl<'a> Context<'a> {
 
     pub(super) fn is_verbose(&self) -> bool {
         self.verbose
+    }
+
+    pub(super) fn claims(&self) -> Option<&'a TestClaims> {
+        self.claims
     }
 
     /// Whether crash recovery already committed this exact case.

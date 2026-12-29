@@ -203,6 +203,14 @@ impl ControllerServer {
         Ok(())
     }
 
+    /// Asks a connected worker to give up tests it has not started.
+    ///
+    /// The worker answers with [`WorkerEvent::TestsReleased`], or not at all when it
+    /// finishes first. Only call this once the worker has sent an event.
+    pub fn request_release(&mut self, worker_id: usize, tests: Vec<usize>) -> Result<()> {
+        self.connections.request_release(worker_id, tests)
+    }
+
     /// Number of complete event frames read from one authenticated worker.
     pub fn worker_event_count(&self, worker_id: usize) -> usize {
         self.connections.worker_event_count(worker_id)

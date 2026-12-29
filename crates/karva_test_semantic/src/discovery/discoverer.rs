@@ -182,11 +182,19 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
         }
 
         for collected_module in modules.into_values() {
+            let issues = self.issues.len();
+            let path = collected_module.path.path().clone();
             discovered_package.add_direct_module(self.convert_module(
                 py,
                 collected_module,
                 case_filter,
             ));
+            // Another worker importing this file would report the same problems.
+            if self.issues.len() > issues
+                && let Some(claims) = self.context.claims()
+            {
+                claims.claim_file(&path);
+            }
         }
 
         for collected_subpackage in packages.into_values() {
