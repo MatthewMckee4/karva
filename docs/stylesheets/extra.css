@@ -1,25 +1,24 @@
 :root > * {
-  --karva-pale: #f7f7eb;
-  --karva-sage: #929778;
-  --karva-nav: #303822;
+  --karva-pale: #f8f9fc;
+  --karva-muted: #838ca3;
+  --karva-nav: #202126;
   --karva-line: color-mix(in srgb, var(--md-default-fg-color) 16%, transparent);
-  --md-primary-fg-color: #51691c;
-  --md-primary-fg-color--light: var(--karva-sage);
+  --md-primary-fg-color: #43598f;
+  --md-primary-fg-color--light: var(--karva-muted);
   --md-primary-fg-color--dark: var(--karva-nav);
   --md-accent-fg-color: var(--md-primary-fg-color);
   --md-accent-fg-color--transparent: color-mix(in srgb, var(--md-accent-fg-color) 12%, transparent);
   --md-typeset-a-color: var(--md-primary-fg-color);
   --md-default-bg-color: var(--karva-pale);
-  --md-default-fg-color: #252d1d;
-  --md-default-fg-color--light: #5a624b;
-  --md-code-bg-color: #e9ebd9;
+  --md-default-fg-color: #282a30;
+  --md-default-fg-color--light: #575e71;
+  --md-code-bg-color: #eaedf5;
   --md-code-fg-color: var(--md-default-fg-color);
 }
 
 [data-md-color-scheme="slate"] {
   --karva-pale: #eff2f8;
-  --karva-nav: #202126;
-  --karva-sage: #7d8599;
+  --karva-muted: #7d8599;
   --md-default-bg-color: #282a30;
   --md-default-fg-color: var(--karva-pale);
   --md-default-fg-color--light: #c2c5d0;
@@ -91,9 +90,9 @@
 
 .md-typeset .admonition {
   border: 0;
-  border-left: 0.22rem solid var(--karva-sage);
+  border-left: 0.22rem solid var(--karva-muted);
   border-radius: 0.25rem;
-  background: color-mix(in srgb, var(--karva-sage) 13%, transparent);
+  background: color-mix(in srgb, var(--karva-muted) 13%, transparent);
   box-shadow: none;
 }
 
@@ -147,7 +146,7 @@
 }
 
 .md-typeset table:not([class]) th {
-  background: color-mix(in srgb, var(--karva-sage) 16%, transparent);
+  background: color-mix(in srgb, var(--karva-muted) 16%, transparent);
 }
 
 :focus-visible {
@@ -271,7 +270,7 @@
   width: 100%;
   min-width: 0;
   height: 0.55rem;
-  --bar: var(--karva-sage);
+  --bar: var(--karva-muted);
   appearance: none;
   border: 0;
   border-radius: 0.15rem;
