@@ -72,6 +72,11 @@ providers replace the configured list. The first provider defining a name wins.
 Local fixtures take precedence and can request the same name to wrap a provider
 fixture.
 
+Karva also reads explicit `-p` options in `addopts` under `[tool.pytest]` or
+`[tool.pytest.ini_options]` in `pyproject.toml`. Use dotted module names such
+as `["-p", "helpers.fixtures"]`. Karva ignores bare plugin names such as
+`pytester`. Setting `fixture-providers` overrides this list, even when empty.
+
 Karva imports the named modules in test workers. It also reads `pytest_plugins`
 from `conftest.py`. It does not automatically load installed pytest entry points
 or run plugin hooks.

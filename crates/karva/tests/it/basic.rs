@@ -796,6 +796,69 @@ fn test_failed_output_is_captured() {
 }
 
 #[test]
+fn test_captured_output_exposes_binary_buffers() {
+    let context = TestContext::with_file(
+        "test.py",
+        r#"
+import os
+import sys
+
+def test_buffers():
+    for stream in (sys.stdout, sys.stderr):
+        stream.write("é")
+        binary = stream.buffer
+        assert binary.write(b" bytes") == 6
+        assert stream.getvalue() == "é bytes"
+        assert binary is stream.buffer
+        assert binary.fileno() == stream.fileno()
+        os.write(stream.fileno(), b" fd")
+        assert stream.getvalue() == "é bytes fd"
+
+def test_failure():
+    sys.stdout.buffer.write(b"binary stdout\n")
+    print("text stdout")
+    sys.stderr.buffer.write(b"binary stderr\xff\n")
+    assert False
+        "#,
+    );
+
+    assert_cmd_snapshot!(context.command_no_parallel(), @"
+    success: false
+    exit_code: 1
+    ----- stdout -----
+        Starting 2 tests across 1 worker
+            PASS [TIME] test::test_buffers
+            FAIL [TIME] test::test_failure
+
+    failures:
+
+    test::test_failure:
+
+    error[test-failure]: Test `test_failure` failed
+      --> test.py:16:5
+       |
+    16 | def test_failure():
+       |     ^^^^^^^^^^^^
+    info: Test failed here
+      --> test.py:20:5
+       |
+    20 |     assert False
+       |     ^^^^^^^^^^^^
+
+    captured stdout:
+    binary stdout
+    text stdout
+    captured stderr:
+    binary stderr�
+
+    ────────────
+         Summary [TIME] 2 tests run: 1 passed, 1 failed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
 fn test_captured_output_exposes_file_descriptors() {
     let context = TestContext::with_file(
         "test.py",

@@ -183,3 +183,60 @@ fn standalone_conftests_keep_project_relative_names() {
     ----- stderr -----
     ");
 }
+
+#[test]
+fn explicit_pythonpath_order_survives_package_imports() {
+    let context = TestContext::with_files([
+        ("widget/__init__.py", ""),
+        ("installed/widget/__init__.py", ""),
+        ("installed/widget/backend.py", "VALUE = 42\n"),
+        ("suite/widget/__init__.py", ""),
+        ("suite/tests/__init__.py", ""),
+        (
+            "suite/tests/test_widget.py",
+            "from widget.backend import VALUE\n\ndef test_backend():\n    assert VALUE == 42\n",
+        ),
+    ]);
+    let root = context.root();
+    let python_path = std::env::join_paths([root.join("installed"), root.join("suite"), root])
+        .expect("valid Python path");
+
+    assert_cmd_snapshot!(context.command_no_parallel().env("PYTHONPATH", python_path), @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] suite.tests.test_widget::test_backend
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    ");
+}
+
+#[test]
+fn missing_project_root_still_takes_precedence() {
+    let context = TestContext::with_files([
+        ("widget/__init__.py", "VALUE = 'local'\n"),
+        ("installed/widget/__init__.py", "VALUE = 'installed'\n"),
+        (
+            "test_widget.py",
+            "from widget import VALUE\n\ndef test_local():\n    assert VALUE == 'local'\n",
+        ),
+    ]);
+
+    assert_cmd_snapshot!(
+        context.command_no_parallel().env("PYTHONPATH", context.root().join("installed")),
+        @"
+    success: true
+    exit_code: 0
+    ----- stdout -----
+        Starting 1 test across 1 worker
+            PASS [TIME] test_widget::test_local
+    ────────────
+         Summary [TIME] 1 test run: 1 passed, 0 skipped
+
+    ----- stderr -----
+    "
+    );
+}

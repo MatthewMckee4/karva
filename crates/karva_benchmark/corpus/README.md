@@ -10,7 +10,7 @@ From the repository root, choose a new directory and run:
 uv run --no-project crates/karva_benchmark/corpus/prepare.py target/pytest-sources attrs packaging
 ```
 
-Omit the project names to prepare all releases. Each project gets numbered
+Omit the project names to prepare the 382 scheduled releases. Each project gets numbered
 files and a `paths.json` mapping back to the archive. The loader checks the
 archive SHA-256 and reads regular files matching `test*.py`, `*_test.py` and
 `conftest.py`. It discards directories and links, so this sample cannot
@@ -28,6 +28,32 @@ and their archive digests so results remain comparable when rankings change.
 To update a pin, check the source release URL and SHA-256 against PyPI, verify
 that it still includes pytest tests, and record corpus changes in #1715.
 
+## Extended static survey
+
+To prepare all 1,000 releases locally, run:
+
+```sh
+uv run --no-project crates/karva_benchmark/corpus/prepare.py --extended target/pytest-extended
+```
+
+Append project names to download a subset. The scheduled workflow still reads
+only `projects.csv`. The extra releases are for static checks only.
+
+`extended.csv` records every candidate from rank 701 through 2,160 in the
+same December ranking, in order, stopping at the 618th additional match.
+The ranking's `last_update` was `2026-12-01 06:58:41` and its JSON SHA-256 was
+`aa25502d9b517d22dd49b39b37cb41be5c15c5f2094080d27d834990b9d97452`.
+Use the recorded names and versions to replay selection after the ranking or
+PyPI's latest releases change.
+
+For each project we used the current release from PyPI's JSON API on 28 December 2026.
+We took the first non-yanked source `.tar.gz` of at most 4,000,000 bytes
+(`no-sdist` if none qualified). We verified the size and SHA-256 before reading
+regular test files with the loader above. We skipped files that CPython 3.15
+could not parse. An absolute `import` or `from` targeting `pytest` or one of
+its submodules anywhere in the syntax tree counted as a match (`included`).
+The loader skips both `no-import` and `no-sdist` rows.
+
 ## Scheduled static survey
 
 The `Pytest Compatibility Corpus` workflow prepares every pinned release and
@@ -38,7 +64,7 @@ summary and a JSON artifact with the finding codes and full diagnostics.
 ## Trusted runtime pilot
 
 The runtime workflow runs weekly, on manual dispatch and on changes to the
-pilot. It resolves the three Git projects in `runtime_projects.toml` through
+pilot. It resolves the Git projects in `runtime_projects.toml` through
 `karva-benchmark list-compatibility-projects` and prepares them with the
 benchmark runner.
 

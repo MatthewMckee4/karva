@@ -344,17 +344,11 @@ fn import_standalone<'py>(
         return Ok(existing);
     }
 
-    let sys_path = sys.getattr("path")?;
-    let path_already_present = sys_path
-        .call_method1("__contains__", (import_root.as_str(),))?
-        .extract::<bool>()?;
-    if !path_already_present {
-        sys_path.call_method1("insert", (0, import_root.as_str()))?;
-    }
+    let inserted = super::ensure_import_root(py, import_root)?;
     let imported = match py.import(import_name) {
         Ok(imported) => imported,
         Err(error) => {
-            if !path_already_present {
+            if let Some(sys_path) = inserted {
                 sys_path.call_method1("remove", (import_root.as_str(),))?;
             }
             return Err(error);
@@ -362,7 +356,7 @@ fn import_standalone<'py>(
     };
     let imported_file = imported.getattr("__file__")?.extract::<String>()?;
     if Path::new(&imported_file) != module_path.as_std_path() {
-        if !path_already_present {
+        if let Some(sys_path) = inserted {
             sys_path.call_method1("remove", (import_root.as_str(),))?;
         }
         return Err(pyo3::exceptions::PyImportError::new_err(format!(
@@ -404,11 +398,11 @@ fn import_package_relative<'py>(
     let expected_file = import_root.join(package_name).join("__init__.py");
     existing_module_at_path(&modules, package_name, &expected_file, "Package")?;
 
-    let sys_path = sys.getattr("path")?;
-    sys_path.call_method1("insert", (0, import_root.as_str()))?;
+    let inserted = super::ensure_import_root(py, import_root)?;
     let imported = py.import(import_name);
-    let removed = sys_path.call_method1("remove", (import_root.as_str(),));
-    removed?;
+    if let Some(sys_path) = inserted {
+        sys_path.call_method1("remove", (import_root.as_str(),))?;
+    }
     let imported = imported?;
     let imported_file = imported.getattr("__file__")?.extract::<String>()?;
     if Path::new(&imported_file) != module_path.as_std_path() {

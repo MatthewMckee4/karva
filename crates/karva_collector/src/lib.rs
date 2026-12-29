@@ -16,6 +16,7 @@ use karva_python_semantic::ModulePath;
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
 
 mod compatibility;
+mod conditions;
 mod constants;
 mod imports;
 mod models;
@@ -192,7 +193,7 @@ pub fn collect_file(
     let Some(parsed) = parsed else {
         return Ok(None);
     };
-    let module_body = parsed.into_suite();
+    let module_body = conditions::resolve(parsed.into_suite(), settings.python_version);
     let imports = imported_definitions(path, cwd, &module_body, settings);
 
     Ok(Some(collect_source_from_body(
@@ -230,7 +231,7 @@ pub fn collect_file_for_scheduling(
         return Ok(None);
     };
     let is_valid = parsed.has_valid_syntax();
-    let body = parsed.into_suite();
+    let body = conditions::resolve(parsed.into_suite(), settings.python_version);
     let imports = imported_definitions(path, cwd, &body, settings);
 
     let module_path = ModulePath::new(path, cwd).expect("module path was checked above");
@@ -392,7 +393,7 @@ fn collect_source_with_module_path(
         source_text,
         settings,
         function_names,
-        parsed.into_suite().into_boxed_slice(),
+        conditions::resolve(parsed.into_suite(), settings.python_version).into_boxed_slice(),
         &ImportedDefinitions::default(),
     ))
 }
@@ -692,7 +693,11 @@ fn imported_definitions(
             if !imported.has_valid_syntax() {
                 continue;
             }
-            imported_body = Some((imported.into_suite(), candidate, imported_source));
+            imported_body = Some((
+                conditions::resolve(imported.into_suite(), settings.python_version),
+                candidate,
+                imported_source,
+            ));
             break;
         }
         let Some((imported_body, candidate_path, imported_source)) = imported_body else {
@@ -794,6 +799,9 @@ struct BaseModule {
     classes: HashMap<String, StmtClassDef>,
     unittest: HashSet<String>,
     imports: HashMap<TextSize, Utf8PathBuf>,
+
+    /// Directly imported bases, keyed by use site so later rebinding cannot change them.
+    named: HashMap<TextSize, (Utf8PathBuf, String)>,
 }
 
 impl QualifiedBases {
@@ -802,11 +810,7 @@ impl QualifiedBases {
         let mut pending: Vec<_> = self
             .roots
             .values()
-            .chain(
-                self.modules
-                    .values()
-                    .flat_map(|module| module.imports.values()),
-            )
+            .chain(self.modules.values().flat_map(BaseModule::dependencies))
             .cloned()
             .collect();
         while let Some(candidate) = pending.pop() {
@@ -826,15 +830,22 @@ impl QualifiedBases {
             let body = parsed.into_suite();
             let source = SourceFileBuilder::new(candidate.as_str(), source).finish();
             let module = BaseModule::new(&candidate, cwd, body, source);
-            pending.extend(module.imports.values().cloned());
+            pending.extend(module.dependencies().cloned());
             self.modules.insert(candidate, module);
         }
     }
 }
 
 impl BaseModule {
+    fn dependencies(&self) -> impl Iterator<Item = &Utf8PathBuf> {
+        self.imports
+            .values()
+            .chain(self.named.values().map(|(path, _)| path))
+    }
+
     fn new(candidate: &Utf8Path, cwd: &Utf8Path, body: Vec<Stmt>, source: SourceFile) -> Self {
         let imports = base_modules(candidate, cwd, &body);
+        let named = named_bases(candidate, cwd, &body);
 
         let unittest = unittest_aliases(&body)
             .into_iter()
@@ -852,8 +863,44 @@ impl BaseModule {
             classes,
             unittest,
             imports,
+            named,
         }
     }
+}
+
+/// Follow direct imports in the defining module, never a same-named class in the caller.
+fn named_bases(
+    path: &Utf8Path,
+    cwd: &Utf8Path,
+    body: &[Stmt],
+) -> HashMap<TextSize, (Utf8PathBuf, String)> {
+    let mut active = HashMap::new();
+    let mut bases = HashMap::new();
+    for statement in body {
+        if let Stmt::ClassDef(class) = statement {
+            for base in class.bases() {
+                if let Expr::Name(name) = base
+                    && let Some((import, original)) = active.get(name.id.as_str()).copied()
+                    && let Some(file) = path
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|root| root.starts_with(cwd))
+                        .flat_map(|root| project_import_paths(root, path, import))
+                        .find(|file| file.is_file())
+                {
+                    bases.insert(base.start(), (file, String::from(original)));
+                }
+            }
+        }
+        remove_shadowed(&mut active, statement);
+        if let Stmt::ImportFrom(import) = statement {
+            for alias in &import.names {
+                let binding = alias.asname.as_ref().unwrap_or(&alias.name);
+                active.insert(binding.to_string(), (import, alias.name.as_str()));
+            }
+        }
+    }
+    bases
 }
 
 /// Resolve only modules used as class bases, without importing Python code.
@@ -1132,7 +1179,15 @@ fn class_hierarchy<'a>(
                             || options.unittest.contains(name.id.as_str()),
                             |module| module.unittest.contains(name.id.as_str()),
                         );
-                    (name.id.as_str(), module)
+                    if let Some((path, original)) = module.and_then(|m| m.named.get(&base.start()))
+                    {
+                        let Some(target) = qualified.modules.get(path) else {
+                            continue;
+                        };
+                        (original.as_str(), Some(target))
+                    } else {
+                        (name.id.as_str(), module)
+                    }
                 }
                 Expr::Attribute(attr) => {
                     unittest |= is_case_name(attr.attr.as_str());
@@ -1422,6 +1477,81 @@ mod tests {
     use ruff_python_ast::PythonVersion;
 
     use super::*;
+
+    #[test]
+    fn version_guards_select_the_same_definitions_in_both_collection_phases() {
+        let (_dir, root, path) = python_file(
+            "test_versions.py",
+            indoc! {r"
+                import six
+                import sys as runtime
+
+                if six.PY3:
+                    def test_b(active): pass
+                    def test_u(): pass
+                else:
+                    def test_b(inactive): pass
+                    def test_u(): pass
+                    def test_legacy(): pass
+
+                class TestValidation:
+                    if runtime.version_info >= (3, 0):
+                        def test_bytes(self): pass
+                    if runtime.version_info <= (3, 12):
+                        def test_old(self): pass
+                    elif runtime.version_info > (3, 12):
+                        def test_current(self): pass
+                    else:
+                        def test_other(self): pass
+            "},
+        );
+        let full = collect_file(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("collect");
+        let scheduled = collect_file_for_scheduling(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("schedule");
+        let expected = ["test_b", "test_u", "test_bytes", "test_current"];
+        assert_eq!(function_names(&full.test_function_defs), expected);
+        assert_eq!(function_names(&scheduled.test_function_defs), expected);
+        assert_eq!(
+            full.test_function_defs[0].parameters.args[0]
+                .parameter
+                .name
+                .as_str(),
+            "active"
+        );
+    }
+
+    #[test]
+    fn unknown_and_shadowed_guards_do_not_select_either_branch() {
+        let (_dir, root, path) = python_file(
+            "test_unknown.py",
+            indoc! {r"
+                import six
+                import sys
+                if False:
+                    def test_inactive(): pass
+                elif probe():
+                    def test_unknown(): pass
+                else:
+                    def test_fallback(): pass
+                class TestExample:
+                    sys = custom
+                    if sys.version_info >= (3, 0):
+                        def test_shadowed(self): pass
+                six.PY3 = False
+                if six.PY3:
+                    def test_modified(): pass
+                if sys.version_info >= (3, 0):
+                    def test_active(): pass
+            "},
+        );
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("read")
+            .expect("collect");
+        assert_eq!(function_names(&module.test_function_defs), ["test_active"]);
+    }
 
     fn settings() -> CollectionSettings<'static> {
         CollectionSettings {
@@ -2148,6 +2278,42 @@ class Thing:
         );
 
         assert!(module.is_none());
+    }
+
+    #[rstest]
+    fn imported_class_inherits_from_its_own_import(#[values(false, true)] scheduling: bool) {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let root = Utf8PathBuf::from_path_buf(dir.path().to_owned()).expect("UTF-8 path");
+        fs::write(
+            root.join("base.py"),
+            "class Base:\n    def test_inherited(self): pass\n",
+        )
+        .expect("base");
+        fs::write(
+            root.join("middle.py"),
+            "from base import Base as Parent\nclass TestMiddle(Parent): pass\n",
+        )
+        .expect("middle");
+        let path = root.join("test_child.py");
+        fs::write(
+            &path,
+            "from middle import TestMiddle\nclass Parent:\n    def test_wrong(self): pass\n",
+        )
+        .expect("child");
+        let mut settings = settings();
+        settings.collect_imported_tests = true;
+        let collect = if scheduling {
+            collect_file_for_scheduling
+        } else {
+            collect_file
+        };
+        let module = collect(&path, &root, &settings, &[])
+            .expect("collect")
+            .expect("module");
+        assert_eq!(
+            function_names(&module.test_function_defs),
+            ["test_inherited"]
+        );
     }
 
     #[test]

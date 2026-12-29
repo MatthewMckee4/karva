@@ -108,9 +108,15 @@ fn evaluate_pytest_condition(expression: &str, globals: &Bound<'_, PyDict>) -> P
     let expression = CString::new(expression).map_err(|_| {
         PyValueError::new_err("pytest mark string condition cannot contain a null byte")
     })?;
-    globals
-        .py()
-        .eval(expression.as_c_str(), Some(globals), None)?
+    // Evaluate in a fresh namespace so module bindings win without leaking defaults.
+    let py = globals.py();
+    let namespace = globals.copy()?;
+    for name in ["os", "sys", "platform"] {
+        if !namespace.contains(name)? {
+            namespace.set_item(name, py.import(name)?)?;
+        }
+    }
+    py.eval(expression.as_c_str(), Some(&namespace), None)?
         .is_truthy()
 }
 

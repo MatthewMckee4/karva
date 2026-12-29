@@ -38,7 +38,15 @@ def download(project):
     if not url.startswith("https://files.pythonhosted.org/"):
         raise ValueError(f"Invalid archive URL for {name}")
     with urlopen(url) as response:
-        archive = response.read()
+        if "bytes" in project:
+            expected = int(project["bytes"])
+            archive = response.read(expected + 1)
+            if len(archive) != expected:
+                raise ValueError(
+                    f"Expected {expected} bytes for {name}, received {len(archive)}"
+                )
+        else:
+            archive = response.read()
     if hashlib.sha256(archive).hexdigest() != project["sha256"]:
         raise ValueError(f"Unexpected SHA-256 for {name}")
     return archive
@@ -59,14 +67,28 @@ def prepare(project, destination):
     return len(paths)
 
 
+def inventory(*, extended=False):
+    """Leave scheduled runs on the original sample unless explicitly extended."""
+    with Path(__file__).with_name("projects.csv").open(newline="") as stream:
+        projects = {row["project"]: row for row in csv.DictReader(stream)}
+    if extended:
+        with Path(__file__).with_name("extended.csv").open(newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row["result"] == "included":
+                    projects[row["project"]] = row
+    return projects
+
+
 def main():
     """Download the selected releases into a new directory."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--extended", action="store_true", help="Include the additional PyPI releases"
+    )
     parser.add_argument("destination", type=Path)
     parser.add_argument("projects", nargs="*")
     args = parser.parse_args()
-    with Path(__file__).with_name("projects.csv").open(newline="") as stream:
-        projects = {row["project"]: row for row in csv.DictReader(stream)}
+    projects = inventory(extended=args.extended)
     selected = args.projects or list(projects)
     if unknown := set(selected) - projects.keys():
         parser.error(f"Unknown projects: {sorted(unknown)}")
