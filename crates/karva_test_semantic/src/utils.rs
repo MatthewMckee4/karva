@@ -1,6 +1,5 @@
 use std::fmt::Write;
 
-use camino::Utf8Path;
 use karva_static::WorkerEnvVars;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::ffi::PyObject;
@@ -556,14 +555,6 @@ impl BuiltinReprPrefix {
         self.text.push_str(shortened.repr().ok()?.to_str().ok()?);
         Some(())
     }
-}
-
-/// Adds a directory path to Python's sys.path at the specified index.
-pub fn add_to_sys_path(py: Python<'_>, path: &Utf8Path, index: isize) -> PyResult<()> {
-    let sys_module = py.import("sys")?;
-    let sys_path = sys_module.getattr("path")?;
-    sys_path.call_method1("insert", (index, path.to_string()))?;
-    Ok(())
 }
 
 /// Renders borrowed Python arguments in signature order without cloning values.
