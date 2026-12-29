@@ -1,4 +1,4 @@
-//! Module-level literal sequences whose length cannot change before decorators run.
+//! Conservative analysis of module-level constants used during static collection.
 
 use std::collections::HashMap;
 
@@ -25,55 +25,61 @@ pub struct SequenceConstants(HashMap<Name, usize>);
 
 impl SequenceConstants {
     pub(super) fn new(module_body: &[Stmt]) -> Self {
-        let mut candidates = HashMap::new();
-        for statement in module_body {
-            let Some((name, value)) = simple_assignment(statement) else {
-                continue;
-            };
-            if let Some(length) = literal_sequence_len(value) {
-                candidates.insert(
-                    name.clone(),
-                    Candidate {
-                        length,
-                        resizable: value.is_list_expr(),
-                        bindings: 0,
-                    },
-                );
-            }
-        }
-        if candidates.is_empty() {
-            return Self::default();
-        }
-
-        let mut bindings = DecoratorBindings::default();
-        let mut dynamic = false;
-        for statement in module_body {
-            let mut uses = ConstantUses {
-                candidates: &mut candidates,
-                bindings: bindings.latest(),
-                dynamic: false,
-            };
-            uses.visit_stmt(statement);
-            dynamic |= uses.dynamic;
-            if dynamic {
-                return Self::default();
-            }
-            bindings.update(statement);
-        }
-
-        Self(
-            candidates
-                .into_iter()
-                .filter(|(_, candidate)| candidate.bindings == 1)
-                .map(|(name, candidate)| (name, candidate.length))
-                .collect(),
-        )
+        Self(module_constants(module_body, literal_sequence_len))
     }
 
     /// Returns the length of a qualifying constant.
     pub(super) fn length(&self, name: &str) -> Option<usize> {
         self.0.get(name).copied()
     }
+}
+
+/// Collect only single-assignment literals that survive the whole module scan.
+pub(super) fn module_constants<'a, T>(
+    module_body: &'a [Stmt],
+    extract: impl Fn(&'a Expr) -> Option<T>,
+) -> HashMap<Name, T> {
+    let mut candidates = HashMap::new();
+    for statement in module_body {
+        let Some((name, value)) = simple_assignment(statement) else {
+            continue;
+        };
+        if let Some(constant) = extract(value) {
+            candidates.insert(
+                name.clone(),
+                Candidate {
+                    constant,
+                    resizable: value.is_list_expr(),
+                    bindings: 0,
+                },
+            );
+        }
+    }
+    if candidates.is_empty() {
+        return HashMap::new();
+    }
+
+    let mut bindings = DecoratorBindings::default();
+    let mut dynamic = false;
+    for statement in module_body {
+        let mut uses = ConstantUses {
+            candidates: &mut candidates,
+            bindings: bindings.latest(),
+            dynamic: false,
+        };
+        uses.visit_stmt(statement);
+        dynamic |= uses.dynamic;
+        if dynamic {
+            return HashMap::new();
+        }
+        bindings.update(statement);
+    }
+
+    candidates
+        .into_iter()
+        .filter(|(_, candidate)| candidate.bindings == 1)
+        .map(|(name, candidate)| (name, candidate.constant))
+        .collect()
 }
 
 /// Returns the name and value of `NAME = value` or `NAME: annotation = value`.
@@ -94,8 +100,8 @@ fn simple_assignment(statement: &Stmt) -> Option<(&Name, &Expr)> {
     Some((&name.id, value))
 }
 
-struct Candidate {
-    length: usize,
+struct Candidate<T> {
+    constant: T,
 
     /// Whether code holding a reference could change the length.
     resizable: bool,
@@ -105,15 +111,15 @@ struct Candidate {
 }
 
 /// Removes candidates the visited code could rebind or resize.
-struct ConstantUses<'a> {
-    candidates: &'a mut HashMap<Name, Candidate>,
+struct ConstantUses<'a, T> {
+    candidates: &'a mut HashMap<Name, Candidate<T>>,
     bindings: VisibleBindings<'a>,
 
     /// Whether code can reach module names without spelling them.
     dynamic: bool,
 }
 
-impl ConstantUses<'_> {
+impl<T> ConstantUses<'_, T> {
     fn bind(&mut self, name: &str) {
         if let Some(candidate) = self.candidates.get_mut(name) {
             candidate.bindings += 1;
@@ -131,7 +137,7 @@ impl ConstantUses<'_> {
     }
 }
 
-impl<'a> Visitor<'a> for ConstantUses<'_> {
+impl<'a, T> Visitor<'a> for ConstantUses<'_, T> {
     fn visit_stmt(&mut self, statement: &'a Stmt) {
         match statement {
             Stmt::FunctionDef(function) => self.bind(&function.name),
@@ -221,7 +227,16 @@ impl<'a> Visitor<'a> for ConstantUses<'_> {
         if alias.name.as_str() == "*" {
             self.dynamic = true;
         }
-        let name = alias.asname.as_ref().unwrap_or(&alias.name);
+        // An unaliased dotted import binds its first component.
+        let name = alias.asname.as_ref().map_or_else(
+            || {
+                alias
+                    .name
+                    .split_once('.')
+                    .map_or(alias.name.as_str(), |(root, _)| root)
+            },
+            |name| name.as_str(),
+        );
         self.bind(name);
         walk_alias(self, alias);
     }

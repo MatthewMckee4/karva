@@ -1,14 +1,18 @@
 //! Static checks for pytest features that Karva does not yet support.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
+use ruff_python_ast::name::Name;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
 use ruff_python_ast::{Expr, ExprCall, Number, PythonVersion, Stmt, StmtFunctionDef, UnaryOp};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_source_file::LineIndex;
 use ruff_text_size::{Ranged, TextRange, TextSize};
+
+use crate::constants::module_constants;
 
 /// One source-level compatibility finding.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -126,14 +130,15 @@ impl PytestCompatibility {
             return;
         };
 
+        let strings = OptionStrings::new(module.suite());
         self.declarations.extend(
-            option_declarations(module.suite())
+            collect_declarations(&strings)
                 .into_iter()
                 .map(|d| (path.to_owned(), lines.line_index(d.start).get(), d)),
         );
         let mut bindings = DecoratorBindings::default();
         for statement in module.suite() {
-            inspect_statement(path, &bindings, &lines, statement, false, self);
+            inspect_statement(path, &bindings, &lines, statement, false, &strings, self);
             bindings.update(statement);
         }
     }
@@ -228,9 +233,39 @@ fn declared_default(call: &ExprCall) -> Option<OptionDefault> {
 
 /// Extract defaults without importing the file or invoking the hook.
 pub fn option_declarations(body: &[Stmt]) -> Vec<OptionDeclaration> {
+    collect_declarations(&OptionStrings::new(body))
+}
+
+/// Only scan for rebindings when an option name actually references a constant.
+struct OptionStrings<'a> {
+    body: &'a [Stmt],
+    constants: OnceCell<HashMap<Name, &'a str>>,
+}
+
+impl<'a> OptionStrings<'a> {
+    fn new(body: &'a [Stmt]) -> Self {
+        Self {
+            body,
+            constants: OnceCell::new(),
+        }
+    }
+
+    fn resolve<'b>(&'b self, expr: &'b Expr) -> Option<&'b str> {
+        if let Expr::Name(name) = expr {
+            self.constants
+                .get_or_init(|| module_constants(self.body, literal))
+                .get(&name.id)
+                .copied()
+        } else {
+            literal(expr)
+        }
+    }
+}
+
+fn collect_declarations(strings: &OptionStrings<'_>) -> Vec<OptionDeclaration> {
     let mut declarations = Vec::new();
 
-    for stmt in body {
+    for stmt in strings.body {
         let Stmt::FunctionDef(hook) = stmt else {
             continue;
         };
@@ -253,13 +288,17 @@ pub fn option_declarations(body: &[Stmt]) -> Vec<OptionDeclaration> {
             {
                 continue;
             }
-            let mut flags = call.arguments.args.iter().filter_map(literal);
+            let mut flags = call
+                .arguments
+                .args
+                .iter()
+                .filter_map(|arg| strings.resolve(arg));
             let mut names = flags.clone().map(str::to_owned).collect::<BTreeSet<_>>();
-            let static_arguments = call.arguments.args.iter().all(|arg| literal(arg).is_some())
+            let static_arguments = flags.clone().count() == call.arguments.args.len()
                 && call.arguments.keywords.iter().all(|kw| kw.arg.is_some());
             // pytest uses the first long flag, falling back to the first short flag.
             let destination = if let Some(dest) = call.arguments.find_keyword("dest") {
-                literal(&dest.value).map(str::to_owned)
+                strings.resolve(&dest.value).map(str::to_owned)
             } else if static_arguments {
                 flags
                     .clone()
@@ -306,6 +345,7 @@ fn inspect_statement(
     lines: &LineIndex,
     statement: &Stmt,
     in_class: bool,
+    strings: &OptionStrings<'_>,
     report: &mut PytestCompatibility,
 ) {
     match statement {
@@ -313,7 +353,7 @@ fn inspect_statement(
             let mut local = bindings.clone();
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
-                    inspect_statement(path, &local, lines, member, true, report);
+                    inspect_statement(path, &local, lines, member, true, strings, report);
                     if matches!(method.name.as_str(), "__init__" | "__new__") {
                         report.findings.insert(finding(
                             path,
@@ -372,6 +412,7 @@ fn inspect_statement(
                 && (function.name.starts_with("test") || fixture)
             {
                 RequestVisitor {
+                    strings,
                     path,
                     lines,
                     report,
@@ -484,13 +525,14 @@ fn finding(
     }
 }
 
-struct RequestVisitor<'a> {
+struct RequestVisitor<'a, 'module> {
+    strings: &'a OptionStrings<'module>,
     path: &'a Utf8Path,
     lines: &'a LineIndex,
     report: &'a mut PytestCompatibility,
 }
 
-impl<'a> Visitor<'a> for RequestVisitor<'a> {
+impl<'a> Visitor<'a> for RequestVisitor<'a, '_> {
     fn visit_expr(&mut self, expression: &'a Expr) {
         if let Expr::Call(call) = expression
             && let Expr::Attribute(method) = call.func.as_ref()
@@ -508,7 +550,7 @@ impl<'a> Visitor<'a> for RequestVisitor<'a> {
             && let Some(name) = call
                 .arguments
                 .find_argument_value("name", 0)
-                .and_then(literal)
+                .and_then(|expr| self.strings.resolve(expr))
         {
             let read = finding(
                 self.path,
@@ -577,6 +619,9 @@ fn supported_attribute(owner: &str, attr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+    use ruff_python_parser::parse_module;
+
     use super::*;
 
     fn check_pytest_file(
@@ -643,13 +688,14 @@ def client(request):
         let mut findings = check_pytest_file(
             Utf8Path::new("conftest.py"),
             r#"
+IMAGES: str = "--images"
 def pytest_addoption(parser):
-    parser.addoption("-I", "--images", action="store_true")
+    parser.addoption("-I", IMAGES, action="store_true")
     parser.addoption("--first", dest="shared", default=1)
     parser.addoption("--second", dest="shared", default=2)
 
 def test_images(pytestconfig):
-    pytestconfig.getoption("-I")
+    pytestconfig.getoption(IMAGES)
     pytestconfig.getoption("--first")
     pytestconfig.getoption("unknown")
 "#,
@@ -662,6 +708,26 @@ def test_images(pytestconfig):
         assert!(!findings[1].is_guidance);
         assert!(findings[1].action.contains("KARVA_PYTEST_OPTIONS"));
         assert!(!findings[2].is_guidance);
+    }
+
+    #[rstest]
+    fn rejects_rebound_option_constants(
+        #[values(
+            "FLAG = '--other'",
+            "if enabled: FLAG = '--other'",
+            "del FLAG",
+            "import FLAG.submodule",
+            "from flags import *",
+            "globals()[key] = '--other'",
+            "def change():\n    global FLAG\n    FLAG = '--other'"
+        )]
+        rebinding: &str,
+    ) {
+        let source = format!(
+            "FLAG = '--flag'\ndef pytest_addoption(parser):\n    parser.addoption(FLAG, action='store_true')\n{rebinding}\n"
+        );
+        let body = parse_module(&source).expect("valid source").into_suite();
+        assert!(option_defaults(&option_declarations(&body)).is_empty());
     }
 
     #[test]

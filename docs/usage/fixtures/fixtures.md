@@ -215,7 +215,8 @@ Marker and node mutation remain unsupported.
 
 Both `request.config.getoption` and `pytestconfig.getoption` read defaults from
 direct `parser.addoption` calls in local and parent `conftest.py` files.
-Karva recognizes flags and their destination names, including explicit `dest`.
+Flags and destination names can be string literals or module constants assigned
+once to a string literal. Karva also recognizes explicit `dest`.
 It uses literal strings, numbers, booleans and `None`. Without an explicit
 default, `store_true` gives `False` and `store_false` gives `True`.
 

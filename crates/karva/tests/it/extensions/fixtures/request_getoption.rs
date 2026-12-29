@@ -169,6 +169,8 @@ fn request_getoption_local_defaults() {
 
         def test_defaults(pytestconfig, request):
             assert pytestconfig is request.config
+            assert pytestconfig.getoption("--skip-exe") is False
+            assert request.config.getoption("only_exe") is False
             assert pytestconfig.getoption("--test-images") is False
             assert request.config.getoption("test_images", True) is False
             assert pytestconfig.getoption("-I") is False
@@ -178,7 +180,7 @@ fn request_getoption_local_defaults() {
             assert request.config.getoption("count") == 3
             assert pytestconfig.getoption("empty", True) is None
             assert pytestconfig.getoption("override") is True
-            for name in ("engine", "missing", "dynamic", "--one", "--two", "shared"):
+            for name in ("engine", "missing", "dynamic", "--old", "--new", "--one", "--two", "shared"):
                 with pytest.raises(ValueError, match="no option named"):
                     request.config.getoption(name)
         "#,
@@ -186,7 +188,14 @@ fn request_getoption_local_defaults() {
     context.write_file(
         "conftest.py",
         r#"
+        SKIP_EXE = "--skip-exe"
+        ONLY_EXE = "--only-exe"
+        REBOUND = "--old"
+
         def pytest_addoption(parser):
+            parser.addoption(SKIP_EXE, action="store_true")
+            parser.addoption(ONLY_EXE, action="store_true")
+            parser.addoption(REBOUND, action="store_true")
             parser.addoption("-I", "--test-images", action="store_true")
             parser.addoption("--color", action="store_false")
             parser.addoption("--engine", dest="browser", default="webkit")
@@ -197,6 +206,8 @@ fn request_getoption_local_defaults() {
             parser.addoption("--one", dest="shared", default=True)
             parser.addoption("--two", dest="shared", default=False)
             raise AssertionError("hook must never run")
+
+        REBOUND = "--new"
         "#,
     );
     let mut command = context.command_no_parallel();

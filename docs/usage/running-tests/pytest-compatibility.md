@@ -25,7 +25,7 @@ The checker also warns about other pytest hooks, unsupported test class
 constructors and unsupported `request` attributes. It reports syntax and UTF-8
 errors and continues checking the remaining files.
 
-For literal `request.config.getoption` and `pytestconfig.getoption` calls, the checker points to matching
+For `request.config.getoption` and `pytestconfig.getoption` calls with literal or constant names, the checker points to matching
 `parser.addoption` declarations in scanned parent or local conftests and possible
 plugin modules. Include these files in the scan. Karva reads
 [unambiguous local defaults](../fixtures/fixtures.md#the-request-fixture)
