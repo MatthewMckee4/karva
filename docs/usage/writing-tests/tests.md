@@ -130,6 +130,10 @@ directory as the project root. If no Karva configuration exists, it uses the
 nearest plain `pyproject.toml`, or the current directory when neither exists.
 Discovery does not cross a `.git` boundary.
 
+Karva prepends the project root to `sys.path` only if it is missing. To test
+an installed package when a local copy has the same name, include both the
+installation directory and the project root in `PYTHONPATH`, in that order.
+
 Test files outside Python packages (directories without `__init__.py`) use
 pytest-compatible standalone imports: Karva adds the file's
 directory to `sys.path` and imports the file by basename. Selectors retain

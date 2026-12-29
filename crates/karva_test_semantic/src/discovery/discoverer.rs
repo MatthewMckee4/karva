@@ -21,7 +21,6 @@ use crate::discovery::{
 };
 use crate::extensions::fixtures::{DiscoveredFixture, RejectedFixture};
 use crate::extensions::tags::validation::unknown_tags;
-use crate::utils::add_to_sys_path;
 use crate::{Context, SelectedFunction};
 
 /// Maps `(file path, function name)` to the parametrize indices the worker
@@ -67,7 +66,7 @@ impl<'ctx, 'a> StandardDiscoverer<'ctx, 'a> {
     ) -> DiscoveryOutput {
         let cwd = self.context.cwd();
 
-        if add_to_sys_path(py, cwd, 0).is_err() {
+        if super::ensure_import_root(py, cwd).is_err() {
             return DiscoveryOutput {
                 package: DiscoveredPackage::new(cwd.to_path_buf()),
                 issues: self.issues,
