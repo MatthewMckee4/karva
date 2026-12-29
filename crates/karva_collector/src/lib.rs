@@ -1085,8 +1085,8 @@ fn collect_class_methods(
     }
 }
 
-/// Emit ancestors before children. Visit rightmost bases first so a leftmost
-/// sibling wins a collision, and emit a shared ancestor only once.
+/// Resolve each definition once in its declaring module. Postorder gives us
+/// the base classes before their children, even for deep inheritance chains.
 fn class_hierarchy<'a>(
     class: &'a StmtClassDef,
     classes: &HashMap<&str, &'a StmtClassDef>,
@@ -1094,22 +1094,36 @@ fn class_hierarchy<'a>(
 ) -> (bool, Vec<(&'a StmtClassDef, Option<&'a SourceFile>)>) {
     let qualified = &options.imports.qualified;
     let mut unittest = false;
-    let mut seen = HashSet::new();
     let mut hierarchy = Vec::new();
-    let mut stack = vec![(class, None::<&BaseModule>, false)];
-    while let Some((current, module, expanded)) = stack.pop() {
-        if expanded {
-            hierarchy.push((current, module.map(|owner| &owner.source)));
-            continue;
-        }
+    let mut positions = HashMap::new();
+    let mut parents = Vec::new();
+    let resolve = |current: &'a StmtClassDef, module: Option<&'a BaseModule>| {
         let module = module.or_else(|| options.owners.get(&std::ptr::from_ref(current)).copied());
         let current = module
             .and_then(|owner| owner.classes.get(current.name.as_str()))
             .unwrap_or(current);
-        if !seen.insert(std::ptr::from_ref(current)) {
+        (current, module)
+    };
+    let mut stack = vec![(resolve(class, None), None::<Vec<*const StmtClassDef>>)];
+    while let Some(((current, module), bases)) = stack.pop() {
+        let key = std::ptr::from_ref(current);
+        if let Some(bases) = bases {
+            // A base still being visited is a cycle, not a resolved ancestor.
+            parents.push(
+                bases
+                    .iter()
+                    .filter_map(|base| positions.get(base).copied().flatten())
+                    .collect::<Vec<usize>>(),
+            );
+            positions.insert(key, Some(hierarchy.len()));
+            hierarchy.push((current, module.map(|owner| &owner.source)));
             continue;
         }
-        stack.push((current, module, true));
+        if positions.contains_key(&key) {
+            continue;
+        }
+        positions.insert(key, None);
+        let mut resolved = Vec::new();
         for base in current.bases() {
             let (name, owner) = match base {
                 Expr::Name(name) => {
@@ -1138,11 +1152,88 @@ fn class_hierarchy<'a>(
                 None => classes.get(name).copied(),
             };
             if let Some(parent) = parent {
-                stack.push((parent, owner, false));
+                resolved.push(resolve(parent, owner));
             }
+        }
+        let bases = resolved
+            .iter()
+            .map(|(parent, _)| std::ptr::from_ref(*parent))
+            .collect();
+        stack.push(((current, module), Some(bases)));
+        stack.extend(resolved.into_iter().map(|base| (base, None)));
+    }
+    if parents.iter().any(|bases| bases.len() > 1) {
+        // A conflicting order has no valid Python MRO. Keep only local methods.
+        if let Some(order) = reverse_mro(parents) {
+            hierarchy = order.into_iter().map(|index| hierarchy[index]).collect();
+        } else {
+            hierarchy = hierarchy.pop().into_iter().collect();
         }
     }
     (unittest, hierarchy)
+}
+
+/// Compute Python's C3 order, stored backwards for base-first collection.
+/// Move each list into its last consumer so single inheritance extends a
+/// chain without copying its entire prefix.
+fn reverse_mro(parents: Vec<Vec<usize>>) -> Option<Vec<usize>> {
+    let mut uses = vec![0usize; parents.len()];
+    for &base in parents.iter().flatten() {
+        uses[base] += 1;
+    }
+    let mut orders: Vec<Vec<usize>> = Vec::with_capacity(parents.len());
+    for (index, mut bases) in parents.into_iter().enumerate() {
+        let mut take_order = |base: usize| {
+            uses[base] -= 1;
+            if uses[base] == 0 {
+                std::mem::take(&mut orders[base])
+            } else {
+                orders[base].clone()
+            }
+        };
+        let mut order = match bases.as_slice() {
+            [] => Vec::new(),
+            [base] => take_order(*base),
+            _ => {
+                let mut lists: Vec<_> = bases.iter().copied().map(take_order).collect();
+                bases.reverse();
+                lists.push(bases);
+                merge_mro(lists)?
+            }
+        };
+        order.push(index);
+        orders.push(order);
+    }
+    orders.pop()
+}
+
+/// Pick the first head absent from every tail. Counts keep each selection
+/// independent of the length of the remaining ancestor lists.
+fn merge_mro(mut lists: Vec<Vec<usize>>) -> Option<Vec<usize>> {
+    let mut tails = HashMap::new();
+    for list in &lists {
+        for &base in list.iter().rev().skip(1) {
+            *tails.entry(base).or_insert(0usize) += 1;
+        }
+    }
+    let mut result = Vec::new();
+    while lists.iter().any(|list| !list.is_empty()) {
+        let head = lists
+            .iter()
+            .filter_map(|list| list.last().copied())
+            .find(|base| tails.get(base).copied().unwrap_or_default() == 0)?;
+        result.push(head);
+        for list in &mut lists {
+            if list.last() == Some(&head) {
+                list.pop();
+                if let Some(next) = list.last() {
+                    *tails.get_mut(next)? -= 1;
+                }
+            }
+        }
+    }
+    result.reverse();
+    Some(result)
 }
 
 enum CollectedFunction {
@@ -2456,6 +2547,46 @@ class Thing:
         assert_eq!(
             function_names(&module.test_function_defs),
             ["test_right", "test_wrong"]
+        );
+    }
+
+    #[test]
+    fn conflicting_precedence_has_no_mro() {
+        // A(X, Y) and B(Y, X) cannot both precede their bases consistently.
+        assert_eq!(
+            reverse_mro(vec![vec![], vec![], vec![0, 1], vec![1, 0], vec![2, 3]]),
+            None
+        );
+    }
+
+    #[test]
+    fn c3_prefers_a_later_sibling_over_an_earlier_siblings_ancestor() {
+        let (_dir, root, path) = python_file(
+            "test_child.py",
+            indoc! {r"
+            class X: pass
+            class Y:
+                def test_collision(self, wrong): pass
+            class Z: pass
+            class A(X, Y): pass
+            class B(X, Z):
+                def test_collision(self, expected): pass
+            class TestChild(A, B): pass
+        "},
+        );
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("collect")
+            .expect("module");
+        assert_eq!(
+            function_names(&module.test_function_defs),
+            ["test_collision"]
+        );
+        assert_eq!(
+            module.test_function_defs[0].parameters.args[1]
+                .parameter
+                .name
+                .as_str(),
+            "expected"
         );
     }
 
