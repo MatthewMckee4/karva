@@ -287,6 +287,7 @@ fn collect_source_for_scheduling_with_imports(
         bindings: &imported_bindings,
         constants: &imported_constants,
         imports,
+        owners: &imports.class_owners(),
         unittest: &unittest,
         scheduling_only: true,
     };
@@ -297,11 +298,13 @@ fn collect_source_for_scheduling_with_imports(
         &imported_options,
         &imports.classes,
     );
+    let mut ordinary = HashSet::new();
     for statement in module_body {
         if imports.collect_function(statement, &mut collected_module, &function_names, true) {
             continue;
         }
         collect_local_class(
+            &mut ordinary,
             &mut collected_module,
             statement,
             &classes,
@@ -429,6 +432,7 @@ fn collect_source_from_body(
         bindings: &imported_bindings,
         constants: &imported_constants,
         imports,
+        owners: &imports.class_owners(),
         unittest: &unittest,
         scheduling_only: false,
     };
@@ -439,11 +443,13 @@ fn collect_source_from_body(
         &imported_options,
         &imports.classes,
     );
+    let mut ordinary = HashSet::new();
     for statement in &module_body {
         if imports.collect_function(statement, &mut collected_module, &function_names, false) {
             continue;
         }
         collect_local_class(
+            &mut ordinary,
             &mut collected_module,
             statement,
             &classes,
@@ -520,47 +526,56 @@ struct ImportedDefinitions {
     functions: HashMap<String, (TextSize, StmtFunctionDef, SourceFile)>,
 }
 
+fn remove_shadowed<T>(bindings: &mut HashMap<String, T>, statement: &Stmt) {
+    if bindings.is_empty() {
+        return;
+    }
+    match statement {
+        Stmt::FunctionDef(function) => {
+            bindings.remove(function.name.as_str());
+        }
+        Stmt::ClassDef(class) => {
+            bindings.remove(class.name.as_str());
+        }
+        Stmt::Import(import) => {
+            for alias in &import.names {
+                let name = alias.asname.as_ref().map_or_else(
+                    || alias.name.as_str().split('.').next().unwrap_or_default(),
+                    |name| name.as_str(),
+                );
+                bindings.remove(name);
+            }
+        }
+        Stmt::ImportFrom(import) => {
+            for alias in &import.names {
+                bindings.remove(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
+            }
+        }
+        Stmt::Assign(assign) => {
+            for target in &assign.targets {
+                if let Expr::Name(name) = target {
+                    bindings.remove(name.id.as_str());
+                }
+            }
+        }
+        Stmt::AnnAssign(assign) if assign.value.is_some() => {
+            if let Expr::Name(name) = &*assign.target {
+                bindings.remove(name.id.as_str());
+            }
+        }
+        _ => {}
+    }
+}
+
 impl ImportedDefinitions {
-    fn remove_shadowed_functions(&mut self, statement: &Stmt) {
-        if self.functions.is_empty() {
-            return;
-        }
-        match statement {
-            Stmt::FunctionDef(function) => {
-                self.functions.remove(function.name.as_str());
-            }
-            Stmt::ClassDef(class) => {
-                self.functions.remove(class.name.as_str());
-            }
-            Stmt::Import(import) => {
-                for alias in &import.names {
-                    let name = alias.asname.as_ref().map_or_else(
-                        || alias.name.as_str().split('.').next().unwrap_or_default(),
-                        |name| name.as_str(),
-                    );
-                    self.functions.remove(name);
-                }
-            }
-            Stmt::ImportFrom(import) => {
-                for alias in &import.names {
-                    self.functions
-                        .remove(alias.asname.as_ref().unwrap_or(&alias.name).as_str());
-                }
-            }
-            Stmt::Assign(assign) => {
-                for target in &assign.targets {
-                    if let Expr::Name(name) = target {
-                        self.functions.remove(name.id.as_str());
-                    }
-                }
-            }
-            Stmt::AnnAssign(assign) if assign.value.is_some() => {
-                if let Expr::Name(name) = &*assign.target {
-                    self.functions.remove(name.id.as_str());
-                }
-            }
-            _ => {}
-        }
+    fn class_owners(&self) -> HashMap<*const StmtClassDef, &BaseModule> {
+        self.classes
+            .iter()
+            .filter_map(|(_, class, source)| {
+                let module = self.qualified.modules.get(Utf8Path::new(source.name()))?;
+                Some((std::ptr::from_ref(class), module))
+            })
+            .collect()
     }
 
     /// Emit imports in source order and skip local definitions replaced by a later import.
@@ -619,15 +634,15 @@ fn imported_definitions(
             }
         }
     }
-    let mut definitions = ImportedDefinitions {
-        qualified: QualifiedBases::load(path, cwd, body, settings.python_version),
-        ..ImportedDefinitions::default()
-    };
+    let mut definitions = ImportedDefinitions::default();
     if base_names.is_empty() && !settings.collect_imported_tests {
+        definitions
+            .qualified
+            .load(path, cwd, body, settings.python_version);
         return definitions;
     }
     for statement in body {
-        definitions.remove_shadowed_functions(statement);
+        remove_shadowed(&mut definitions.functions, statement);
         let Stmt::ImportFrom(import) = statement else {
             continue;
         };
@@ -686,11 +701,13 @@ fn imported_definitions(
         let imported_source_file =
             SourceFileBuilder::new(candidate_path.as_str(), imported_source).finish();
         let mut bindings = None;
+        let mut has_class = false;
         for alias in aliases {
             let local_name = alias.asname.as_ref().unwrap_or(&alias.name);
             for statement in imported_body.iter().rev() {
                 match statement {
                     Stmt::ClassDef(class) if class.name.as_str() == alias.name.as_str() => {
+                        has_class = true;
                         definitions.classes.push((
                             local_name.to_string(),
                             class.clone(),
@@ -729,7 +746,19 @@ fn imported_definitions(
                 }
             }
         }
+        if has_class {
+            definitions
+                .qualified
+                .modules
+                .entry(candidate_path.clone())
+                .or_insert_with(|| {
+                    BaseModule::new(&candidate_path, cwd, imported_body, imported_source_file)
+                });
+        }
     }
+    definitions
+        .qualified
+        .load(path, cwd, body, settings.python_version);
     definitions
 }
 
@@ -755,7 +784,7 @@ fn is_case_name(name: &str) -> bool {
 /// A module can be reached through several aliases or through a cycle.
 #[derive(Default)]
 struct QualifiedBases {
-    roots: HashMap<String, Utf8PathBuf>,
+    roots: HashMap<TextSize, Utf8PathBuf>,
     modules: HashMap<Utf8PathBuf, BaseModule>,
 }
 
@@ -764,16 +793,24 @@ struct BaseModule {
     source: SourceFile,
     classes: HashMap<String, StmtClassDef>,
     unittest: HashSet<String>,
-    imports: HashMap<String, Utf8PathBuf>,
+    imports: HashMap<TextSize, Utf8PathBuf>,
 }
 
 impl QualifiedBases {
-    fn load(path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt], version: PythonVersion) -> Self {
-        let roots = base_modules(path, cwd, body);
-        let mut pending: Vec<_> = roots.values().cloned().collect();
-        let mut modules = HashMap::new();
+    fn load(&mut self, path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt], version: PythonVersion) {
+        self.roots = base_modules(path, cwd, body);
+        let mut pending: Vec<_> = self
+            .roots
+            .values()
+            .chain(
+                self.modules
+                    .values()
+                    .flat_map(|module| module.imports.values()),
+            )
+            .cloned()
+            .collect();
         while let Some(candidate) = pending.pop() {
-            if candidate == path || modules.contains_key(&candidate) {
+            if candidate == path || self.modules.contains_key(&candidate) {
                 continue;
             }
             let Ok(source) = fs::read_to_string(&candidate) else {
@@ -787,36 +824,40 @@ impl QualifiedBases {
                 continue;
             };
             let body = parsed.into_suite();
-            let imports = base_modules(&candidate, cwd, &body);
-            pending.extend(imports.values().cloned());
-            let unittest = unittest_aliases(&body)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            let classes = body
-                .into_iter()
-                .filter_map(|stmt| match stmt {
-                    Stmt::ClassDef(class) => Some((class.name.to_string(), class)),
-                    _ => None,
-                })
-                .collect();
             let source = SourceFileBuilder::new(candidate.as_str(), source).finish();
-            modules.insert(
-                candidate,
-                BaseModule {
-                    source,
-                    classes,
-                    unittest,
-                    imports,
-                },
-            );
+            let module = BaseModule::new(&candidate, cwd, body, source);
+            pending.extend(module.imports.values().cloned());
+            self.modules.insert(candidate, module);
         }
-        Self { roots, modules }
+    }
+}
+
+impl BaseModule {
+    fn new(candidate: &Utf8Path, cwd: &Utf8Path, body: Vec<Stmt>, source: SourceFile) -> Self {
+        let imports = base_modules(candidate, cwd, &body);
+
+        let unittest = unittest_aliases(&body)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let classes = body
+            .into_iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::ClassDef(class) => Some((class.name.to_string(), class)),
+                _ => None,
+            })
+            .collect();
+        Self {
+            source,
+            classes,
+            unittest,
+            imports,
+        }
     }
 }
 
 /// Resolve only modules used as class bases, without importing Python code.
-fn base_modules(path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt]) -> HashMap<String, Utf8PathBuf> {
+fn base_modules(path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt]) -> HashMap<TextSize, Utf8PathBuf> {
     let mut names = HashSet::new();
     for stmt in body {
         if let Stmt::ClassDef(class) = stmt {
@@ -833,7 +874,19 @@ fn base_modules(path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt]) -> HashMap<Strin
     if names.is_empty() {
         return modules;
     }
+    let mut active = HashMap::new();
     for stmt in body {
+        if let Stmt::ClassDef(class) = stmt {
+            for base in class.bases() {
+                if let Expr::Attribute(attr) = base
+                    && let Expr::Name(name) = attr.value.as_ref()
+                    && let Some(file) = active.get(name.id.as_str())
+                {
+                    modules.insert(base.start(), Utf8PathBuf::clone(file));
+                }
+            }
+        }
+        remove_shadowed(&mut active, stmt);
         let (aliases, level, package) = match stmt {
             Stmt::Import(import) => (&import.names, 0, None),
             Stmt::ImportFrom(import) => (&import.names, import.level, import.module.as_ref()),
@@ -862,7 +915,7 @@ fn base_modules(path: &Utf8Path, cwd: &Utf8Path, body: &[Stmt]) -> HashMap<Strin
                     .into_iter()
                     .find(|file| file.is_file())
             }) {
-                modules.insert(binding.to_owned(), file);
+                active.insert(binding.to_owned(), file);
             }
         }
     }
@@ -876,18 +929,32 @@ struct ClassMethodOptions<'a> {
     bindings: &'a DecoratorBindings,
     constants: &'a SequenceConstants,
     imports: &'a ImportedDefinitions,
+    owners: &'a HashMap<*const StmtClassDef, &'a BaseModule>,
     scheduling_only: bool,
 }
 
 /// A classmethod returning `type(...)` can publish a subclass under a module
 /// binding. Schedule only known inherited methods and verify the result in Python.
 fn collect_local_class(
+    ordinary: &mut HashSet<*const StmtClassDef>,
     module: &mut CollectedModule,
     statement: &Stmt,
     classes: &HashMap<&str, &StmtClassDef>,
     options: &ClassMethodOptions<'_>,
 ) {
     if let Stmt::ClassDef(class) = statement {
+        // A chain of ordinary helper classes needs no repeated ancestor walks.
+        // Keep their definitions available for subclasses that do match.
+        if class.bases().iter().all(|base| {
+            matches!(base, Expr::Name(name) if !is_case_name(name.id.as_str())
+                && !options.unittest.contains(name.id.as_str())
+                && classes.get(name.id.as_str()).is_some_and(|base| ordinary.contains(&std::ptr::from_ref(*base))))
+        }) {
+            ordinary.insert(std::ptr::from_ref(class));
+            if !options.settings.matches_class(class.name.as_str()) {
+                return;
+            }
+        }
         collect_class_methods(module, class, classes, class.name.as_str(), options, None);
     } else if let Stmt::Assign(assign) = statement
         && let [Expr::Name(target)] = assign.targets.as_slice()
@@ -930,9 +997,7 @@ fn collect_class_methods(
     options: &ClassMethodOptions<'_>,
     factory: Option<(&str, &str)>,
 ) {
-    let mut methods = Vec::new();
-    let unittest =
-        collect_class_methods_in_mro(class, classes, options, None, &mut Vec::new(), &mut methods);
+    let (unittest, hierarchy) = class_hierarchy(class, classes, options);
 
     if (!unittest && (factory.is_some() || !options.settings.matches_class(class_name)))
         || factory.is_none() && class.body.iter().any(|statement| {
@@ -952,6 +1017,19 @@ fn collect_class_methods(
             .iter()
             .any(|statement| matches!(statement, Stmt::Assign(_) | Stmt::AnnAssign(_)));
 
+    // Visit the preferred definition first, then restore base-before-child order.
+    let mut methods = Vec::new();
+    let mut names = HashSet::new();
+    for (owner, source) in hierarchy.into_iter().rev() {
+        for statement in owner.body.iter().rev() {
+            if let Stmt::FunctionDef(method) = statement
+                && names.insert(method.name.as_str())
+            {
+                methods.push((source, method));
+            }
+        }
+    }
+    methods.reverse();
     if let Some((_, name)) = factory
         && !methods
             .iter()
@@ -1007,76 +1085,64 @@ fn collect_class_methods(
     }
 }
 
-/// Return whether the hierarchy includes a unittest base. Track definitions by
-/// identity because a subclass can have the same name as its imported parent.
-fn collect_class_methods_in_mro<'a>(
+/// Emit ancestors before children. Visit rightmost bases first so a leftmost
+/// sibling wins a collision, and emit a shared ancestor only once.
+fn class_hierarchy<'a>(
     class: &'a StmtClassDef,
     classes: &HashMap<&str, &'a StmtClassDef>,
     options: &ClassMethodOptions<'a>,
-    module: Option<&'a BaseModule>,
-    visiting: &mut Vec<&'a StmtClassDef>,
-    methods: &mut Vec<(Option<&'a SourceFile>, &'a StmtFunctionDef)>,
-) -> bool {
-    if visiting.iter().any(|seen| std::ptr::eq(*seen, class)) {
-        return false;
-    }
-    visiting.push(class);
+) -> (bool, Vec<(&'a StmtClassDef, Option<&'a SourceFile>)>) {
     let qualified = &options.imports.qualified;
     let mut unittest = false;
-    for base in class.bases() {
-        let (name, owner) = match base {
-            Expr::Name(name) => {
-                unittest |= is_case_name(name.id.as_str())
-                    || module.map_or_else(
-                        || options.unittest.contains(name.id.as_str()),
-                        |module| module.unittest.contains(name.id.as_str()),
-                    );
-                (name.id.as_str(), module)
+    let mut seen = HashSet::new();
+    let mut hierarchy = Vec::new();
+    let mut stack = vec![(class, None::<&BaseModule>, false)];
+    while let Some((current, module, expanded)) = stack.pop() {
+        if expanded {
+            hierarchy.push((current, module.map(|owner| &owner.source)));
+            continue;
+        }
+        let module = module.or_else(|| options.owners.get(&std::ptr::from_ref(current)).copied());
+        let current = module
+            .and_then(|owner| owner.classes.get(current.name.as_str()))
+            .unwrap_or(current);
+        if !seen.insert(std::ptr::from_ref(current)) {
+            continue;
+        }
+        stack.push((current, module, true));
+        for base in current.bases() {
+            let (name, owner) = match base {
+                Expr::Name(name) => {
+                    unittest |= is_case_name(name.id.as_str())
+                        || module.map_or_else(
+                            || options.unittest.contains(name.id.as_str()),
+                            |module| module.unittest.contains(name.id.as_str()),
+                        );
+                    (name.id.as_str(), module)
+                }
+                Expr::Attribute(attr) => {
+                    unittest |= is_case_name(attr.attr.as_str());
+                    let bindings = module.map_or(&qualified.roots, |module| &module.imports);
+                    let Some(target) = bindings
+                        .get(&base.start())
+                        .and_then(|path| qualified.modules.get(path))
+                    else {
+                        continue;
+                    };
+                    (attr.attr.as_str(), Some(target))
+                }
+                _ => continue,
+            };
+            let parent = match owner {
+                Some(owner) => owner.classes.get(name),
+                None => classes.get(name).copied(),
+            };
+            if let Some(parent) = parent {
+                stack.push((parent, owner, false));
             }
-            Expr::Attribute(attr) => {
-                unittest |= is_case_name(attr.attr.as_str());
-                let Expr::Name(receiver) = attr.value.as_ref() else {
-                    continue;
-                };
-                let bindings = module.map_or(&qualified.roots, |module| &module.imports);
-                let Some(target) = bindings
-                    .get(receiver.id.as_str())
-                    .and_then(|path| qualified.modules.get(path))
-                else {
-                    continue;
-                };
-                (attr.attr.as_str(), Some(target))
-            }
-            _ => continue,
-        };
-        let parent = match owner {
-            Some(owner) => owner.classes.get(name),
-            None => classes.get(name).copied(),
-        };
-        if let Some(parent) = parent {
-            unittest |=
-                collect_class_methods_in_mro(parent, classes, options, owner, visiting, methods);
         }
     }
-    let source = module.map(|module| &module.source).or_else(|| {
-        options
-            .imports
-            .classes
-            .iter()
-            .find(|(_, imported, _)| std::ptr::eq(imported, class))
-            .map(|(_, _, source)| source)
-    });
-
-    for statement in &class.body {
-        let Stmt::FunctionDef(function) = statement else {
-            continue;
-        };
-        methods.retain(|(_, method)| method.name.as_str() != function.name.as_str());
-        methods.push((source, function));
-    }
-
-    visiting.pop();
-    unittest
+    (unittest, hierarchy)
 }
 
 enum CollectedFunction {
@@ -1258,6 +1324,7 @@ fn is_test_function_to_collect(name: &str, explicit_names: &HashSet<&str>, prefi
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
+    use std::fmt::Write;
 
     use camino::Utf8PathBuf;
     use rstest::rstest;
@@ -2322,6 +2389,101 @@ class Thing:
         assert_eq!(
             function_names(&module.test_function_defs),
             ["test_b", "test_a"]
+        );
+    }
+
+    #[test]
+    fn qualified_bases_use_the_binding_at_the_class_statement() {
+        let (_dir, root, path) = python_file(
+            "test_child.py",
+            indoc! {r"
+            import helpers as h
+            class Before(h.Base): pass
+            h = Replacement
+            class After(h.Base): pass
+            import other as h
+            class Last(h.Base): pass
+        "},
+        );
+        fs::write(
+            root.join("helpers.py"),
+            "import unittest\nclass Base(unittest.TestCase):\n    def test_first(self): pass\n",
+        )
+        .expect("write helpers");
+        fs::write(
+            root.join("other.py"),
+            "import unittest\nclass Base(unittest.TestCase):\n    def test_last(self): pass\n",
+        )
+        .expect("write other");
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("collect")
+            .expect("module");
+        assert_eq!(
+            function_names(&module.test_function_defs),
+            ["test_first", "test_last"]
+        );
+    }
+
+    #[test]
+    fn direct_import_uses_its_own_module_bindings() {
+        let (_dir, root, path) = python_file(
+            "test_child.py",
+            indoc! {r"
+            import wrong as h
+            from parent import Parent
+            class Cases(Parent): pass
+            class TestLocal(h.Base): pass
+        "},
+        );
+        fs::write(
+            root.join("parent.py"),
+            "import right as h\nclass Parent(h.Base): pass\n",
+        )
+        .expect("write parent");
+        fs::write(
+            root.join("right.py"),
+            "import unittest\nclass Base(unittest.TestCase):\n    def test_right(self): pass\n",
+        )
+        .expect("write right");
+        fs::write(
+            root.join("wrong.py"),
+            "class Base:\n    def test_wrong(self): pass\n",
+        )
+        .expect("write wrong");
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("collect")
+            .expect("module");
+        assert_eq!(
+            function_names(&module.test_function_defs),
+            ["test_right", "test_wrong"]
+        );
+    }
+
+    #[test]
+    fn diamond_prefers_leftmost_override_and_visits_shared_bases_once() {
+        let mut source = String::from(
+            "class Base:\n    def test_shared(self): pass\nclass Left0(Base): pass\nclass Right0(Base): pass\n",
+        );
+        // A recursive traversal without a visited set would follow 2^32 paths.
+        for level in 1..=32 {
+            let prev = level - 1;
+            writeln!(source, "class Left{level}(Left{prev}, Right{prev}): pass\nclass Right{level}(Left{prev}, Right{prev}): pass").expect("write class pair");
+        }
+        source.push_str("class Left(Left32):\n    def test_collision(self, left): pass\nclass Right(Right32):\n    def test_collision(self, right): pass\nclass TestChild(Left, Right): pass\n");
+        let (_dir, root, path) = python_file("test_child.py", &source);
+        let module = collect_file(&path, &root, &settings(), &[])
+            .expect("collect")
+            .expect("module");
+        assert_eq!(
+            function_names(&module.test_function_defs),
+            ["test_shared", "test_collision"]
+        );
+        assert_eq!(
+            module.test_function_defs[1].parameters.args[1]
+                .parameter
+                .name
+                .as_str(),
+            "left"
         );
     }
 
