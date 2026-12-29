@@ -28,6 +28,12 @@ const CANCELLATION_EVENT_SETTLE: Duration = Duration::from_millis(50);
 // Receipt: five polls fit inside the 50 ms event-settle window, keeping
 // timeout, fail-fast, and cancellation checks responsive without busy-spinning.
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Poll interval while a worker is connecting or exiting.
+///
+/// Neither moment wakes the controller, and the run waits for both.
+// Receipt: with the wake-up on disconnect, 1 ms cut the median warm run of eight
+// real suites by 19 ms against a fixed 10 ms poll, in two separate sessions.
+const WORKER_TRANSITION_POLL_INTERVAL: Duration = Duration::from_millis(1);
 /// How long a worker may take to exit after reporting completion before a run
 /// that no longer needs it asks it to terminate.
 ///

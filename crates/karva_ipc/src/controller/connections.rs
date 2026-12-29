@@ -46,6 +46,9 @@ pub(super) struct ControllerConnections {
     /// Reader-to-controller notification sender cloned into each reader.
     sender: Sender<Incoming>,
 
+    /// Wakes the controller loop when a reader stops, cloned into each reader.
+    wake: Sender<()>,
+
     /// Reader threads and control streams retained until run shutdown.
     readers: Vec<ControllerReader>,
 
@@ -55,13 +58,14 @@ pub(super) struct ControllerConnections {
 
 impl ControllerConnections {
     /// Binds an operating-system-selected local endpoint for one test run.
-    pub(super) fn bind(run_id: &str, sender: Sender<Incoming>) -> Result<Self> {
+    pub(super) fn bind(run_id: &str, sender: Sender<Incoming>, wake: Sender<()>) -> Result<Self> {
         let listener = ControllerListener::bind()?;
         listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
             run_id: run_id.to_string(),
             sender,
+            wake,
             readers: Vec::new(),
             worker_selections: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -97,6 +101,7 @@ impl ControllerConnections {
                     stream,
                     self.run_id.clone(),
                     self.sender.clone(),
+                    self.wake.clone(),
                     Arc::clone(&self.worker_selections),
                 )?),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),

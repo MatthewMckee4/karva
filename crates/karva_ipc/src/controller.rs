@@ -10,9 +10,10 @@ mod connections;
 mod reader;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use anyhow::Result;
-use crossbeam_channel::{Receiver, TryRecvError, unbounded};
+use crossbeam_channel::{Receiver, TryRecvError, bounded, unbounded};
 
 use crate::protocol::{WorkerEvent, WorkerSelection};
 use crate::transport::ControllerEndpoint;
@@ -62,6 +63,9 @@ pub struct ControllerServer {
 
     /// Event queue and per-run worker lifecycle sets.
     events: ControllerEvents,
+
+    /// Holds one wake-up when any reader has stopped since the last wait.
+    wake: Receiver<()>,
 }
 
 /// Controller event queue and authentication/disconnect state.
@@ -122,9 +126,11 @@ impl ControllerServer {
     /// Binds an operating-system-selected local endpoint for one test run.
     pub fn bind(run_id: &str) -> Result<Self> {
         let (events, sender) = ControllerEvents::new();
+        let (wake_sender, wake) = bounded(1);
         Ok(Self {
-            connections: ControllerConnections::bind(run_id, sender)?,
+            connections: ControllerConnections::bind(run_id, sender, wake_sender)?,
             events,
+            wake,
         })
     }
 
@@ -154,6 +160,14 @@ impl ControllerServer {
     /// Returns next queued worker event without blocking.
     pub fn try_recv(&mut self) -> Result<Option<ControllerEvent>> {
         self.events.try_recv()
+    }
+
+    /// Blocks until a worker connection ends or `limit` elapses.
+    ///
+    /// Test results do not end the wait, so a run with many quick tests does
+    /// not wake the controller for each one.
+    pub fn wait_for_disconnect(&self, limit: Duration) {
+        self.wake.recv_timeout(limit).ok();
     }
 
     /// Snapshots notifications ready for the next non-blocking dispatch pass.
