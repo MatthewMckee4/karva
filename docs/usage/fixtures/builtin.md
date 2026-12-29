@@ -18,7 +18,7 @@ docstring leaves other docstrings unchanged.
 ## Pytest configuration
 
 The session-scoped `pytestconfig` fixture returns the same object as
-`request.config`. Only `getoption` is supported. Set
+`request.config`. Only `getoption` is supported. It reads local option defaults. Set
 [`KARVA_PYTEST_OPTIONS`](fixtures.md#the-request-fixture) to supply option values.
 
 ## Temporary Directory

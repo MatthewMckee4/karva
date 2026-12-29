@@ -35,11 +35,14 @@ def _options() -> dict[str, Any]:
 
 
 class PytestConfig:
-    __slots__ = ()
+    __slots__ = ("_defaults",)
+
+    def __init__(self) -> None:
+        self._defaults: dict[str, Any] = {}
 
     def getoption(self, name: str, default: Any = _MISSING, skip: bool = False) -> Any:
         """Look up an exact name with pytest's default and skip precedence."""
-        value = _options().get(name, _MISSING)
+        value = _options().get(name, self._defaults.get(name, _MISSING))
         if value is not _MISSING and not (skip and value is None):
             return value
         if default is not _MISSING:
@@ -116,7 +119,7 @@ class FixtureRequest:
 
     Karva exposes fixture identity, the active parameter, a read-only node
     identity with marker lookup, dynamic fixture lookup, and fixture
-    cleanup registration. Configuration access is limited to explicit
+    cleanup registration. Configuration access is limited to
     option values through ``config.getoption``.
     """
 

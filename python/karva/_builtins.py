@@ -625,5 +625,5 @@ def doctest_namespace() -> dict[str, object]:
 
 @fixture(scope="session")
 def pytestconfig(request: FixtureRequest) -> PytestConfig:
-    """Provide the same explicit option lookup as request.config."""
+    """Provide the same option lookup as request.config."""
     return request.config

@@ -1193,6 +1193,9 @@ pub fn discover(
         .file_name()
         .is_some_and(|name| name == "conftest.py");
 
+    if is_conftest {
+        module.options = karva_collector::option_declarations(&body);
+    }
     let mut visitor = FunctionDefinitionVisitor::new(py, context, module, fixture_providers, body);
 
     let duplicate_test_indices = duplicate_definition_indices(

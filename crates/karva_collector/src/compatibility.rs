@@ -1,14 +1,18 @@
 //! Static checks for pytest features that Karva does not yet support.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use karva_python_semantic::{DecoratorBindings, is_fixture_function_with_bindings};
+use ruff_python_ast::name::Name;
 use ruff_python_ast::visitor::{Visitor, walk_expr};
-use ruff_python_ast::{Expr, PythonVersion, Stmt, StmtFunctionDef};
+use ruff_python_ast::{Expr, ExprCall, Number, PythonVersion, Stmt, StmtFunctionDef, UnaryOp};
 use ruff_python_parser::{Mode, ParseOptions, parse_unchecked};
 use ruff_source_file::LineIndex;
-use ruff_text_size::{Ranged, TextRange};
+use ruff_text_size::{Ranged, TextRange, TextSize};
+
+use crate::constants::module_constants;
 
 /// One source-level compatibility finding.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -37,7 +41,7 @@ pub struct CompatibilityFinding {
 #[derive(Default)]
 pub struct PytestCompatibility {
     findings: BTreeSet<CompatibilityFinding>,
-    declarations: BTreeMap<String, BTreeSet<(Utf8PathBuf, usize)>>,
+    declarations: Vec<(Utf8PathBuf, usize, OptionDeclaration)>,
     reads: Vec<(String, CompatibilityFinding)>,
 }
 
@@ -46,7 +50,9 @@ impl PytestCompatibility {
     pub fn findings(mut self, cwd: &Utf8Path) -> BTreeSet<CompatibilityFinding> {
         for (name, mut finding) in self.reads {
             let mut providers = Vec::new();
-            for (path, line) in self.declarations.get(&name).into_iter().flatten() {
+            let mut local = Vec::new();
+            let mut local_provider = None;
+            for (path, line, declaration) in &self.declarations {
                 let kind = if path.file_name() == Some("conftest.py") {
                     if !path
                         .parent()
@@ -54,16 +60,31 @@ impl PytestCompatibility {
                     {
                         continue;
                     }
+                    local.push(declaration);
                     "conftest"
                 } else {
                     "possible plugin"
                 };
+                if !declaration.names.contains(&name) {
+                    continue;
+                }
                 let relative = path.strip_prefix(cwd).unwrap_or(path);
-                providers.push(format!("{kind} `{relative}:{line}`"));
+                let provider = format!("{kind} `{relative}:{line}`");
+                if path.file_name() == Some("conftest.py") {
+                    local_provider = Some(provider.clone());
+                }
+                providers.push(provider);
             }
-            if !providers.is_empty() {
+            if let Some(provider) = local_provider
+                && option_defaults(local).contains_key(name.as_str())
+            {
+                finding.is_guidance = true;
                 finding.action = format!(
-                    "Review matching pytest_addoption calls in {}. Karva does not run these hooks.",
+                    "Karva reads the declared default from {provider}. Set KARVA_PYTEST_OPTIONS to override it."
+                );
+            } else if !providers.is_empty() {
+                finding.action = format!(
+                    "Review matching pytest_addoption calls in {}. Set KARVA_PYTEST_OPTIONS for an explicit value. Karva does not run these hooks.",
                     providers.join(", ")
                 );
             }
@@ -72,48 +93,19 @@ impl PytestCompatibility {
         self.findings
     }
 
-    fn record_hook(&mut self, path: &Utf8Path, lines: &LineIndex, hook: &StmtFunctionDef) {
-        for statement in &hook.body {
-            let Stmt::Expr(stmt) = statement else {
-                continue;
-            };
-            let Expr::Call(call) = stmt.value.as_ref() else {
-                continue;
-            };
-            let Expr::Attribute(method) = call.func.as_ref() else {
-                continue;
-            };
-            if method.attr.as_str() != "addoption"
-                || !matches!(method.value.as_ref(), Expr::Name(owner) if owner.id == "parser")
-            {
-                continue;
-            }
-            let location = (path.to_path_buf(), lines.line_index(call.start()).get());
-            let mut flags = call.arguments.args.iter().filter_map(literal);
-            for flag in flags.clone() {
-                self.declarations
-                    .entry(flag.to_owned())
-                    .or_default()
-                    .insert(location.clone());
-            }
-            // pytest uses the first long flag, falling back to the first short flag.
-            let destination = if let Some(dest) = call.arguments.find_keyword("dest") {
-                literal(&dest.value).map(str::to_owned)
-            } else if call.arguments.args.iter().all(|arg| literal(arg).is_some())
-                && call.arguments.keywords.iter().all(|kw| kw.arg.is_some())
-            {
-                flags
-                    .clone()
-                    .find(|flag| flag.starts_with("--"))
-                    .or_else(|| flags.next())
-                    .map(|flag| flag.trim_start_matches('-').replace('-', "_"))
-            } else {
-                None
-            };
-            if let Some(dest) = destination {
-                self.declarations.entry(dest).or_default().insert(location);
-            }
-        }
+    /// Only suppress the hook diagnostic when every statement is accounted for.
+    fn supported_option_hook(&self, path: &Utf8Path, hook: &StmtFunctionDef) -> bool {
+        hook.name.as_str() == "pytest_addoption"
+            && path.file_name() == Some("conftest.py")
+            && hook.body.iter().all(|stmt| {
+                let Stmt::Expr(expr) = stmt else { return false };
+                matches!(expr.value.as_ref(), Expr::StringLiteral(_))
+                    || self.declarations.iter().any(|(file, _, declaration)| {
+                        file == path
+                            && declaration.start == expr.value.start()
+                            && declaration.default.is_some()
+                    })
+            })
     }
 
     /// Inspect a Python source file without importing or executing it.
@@ -138,18 +130,206 @@ impl PytestCompatibility {
             return;
         };
 
+        let strings = OptionStrings::new(module.suite());
+        self.declarations.extend(
+            collect_declarations(&strings)
+                .into_iter()
+                .map(|d| (path.to_owned(), lines.line_index(d.start).get(), d)),
+        );
         let mut bindings = DecoratorBindings::default();
         for statement in module.suite() {
-            if let Stmt::FunctionDef(hook) = statement
-                && hook.name.as_str() == "pytest_addoption"
-                && has_parameter(hook, "parser")
-            {
-                self.record_hook(path, &lines, hook);
-            }
-            inspect_statement(path, &bindings, &lines, statement, false, self);
+            inspect_statement(path, &bindings, &lines, statement, false, &strings, self);
             bindings.update(statement);
         }
     }
+}
+
+/// A direct parser declaration. Unknown defaults still participate in conflicts.
+#[derive(Debug)]
+pub struct OptionDeclaration {
+    names: BTreeSet<String>,
+    default: Option<OptionDefault>,
+    start: TextSize,
+}
+
+/// Scalar values that require no Python evaluation or type conversion.
+#[derive(Debug)]
+pub enum OptionDefault {
+    None,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+/// Resolve all visible aliases together so a collision invalidates the entire declaration.
+pub fn option_defaults<'a>(
+    declarations: impl IntoIterator<Item = &'a OptionDeclaration>,
+) -> BTreeMap<&'a str, &'a OptionDefault> {
+    let declarations: Vec<_> = declarations.into_iter().collect();
+    let mut seen = BTreeSet::new();
+    let mut conflicts = BTreeSet::new();
+    for declaration in &declarations {
+        for name in &declaration.names {
+            if !seen.insert(name) {
+                conflicts.insert(name);
+            }
+        }
+    }
+    let mut defaults = BTreeMap::new();
+    for declaration in declarations {
+        if let Some(value) = &declaration.default
+            && !declaration
+                .names
+                .iter()
+                .any(|name| conflicts.contains(name))
+        {
+            for name in &declaration.names {
+                defaults.insert(name.as_str(), value);
+            }
+        }
+    }
+    defaults
+}
+
+fn number_default(number: &Number, negative: bool) -> Option<OptionDefault> {
+    match number {
+        Number::Int(n) => {
+            let n = n.as_i64()?;
+            Some(OptionDefault::Int(if negative { -n } else { n }))
+        }
+        Number::Float(n) => Some(OptionDefault::Float(if negative { -n } else { *n })),
+        Number::Complex { .. } => None,
+    }
+}
+
+fn declared_default(call: &ExprCall) -> Option<OptionDefault> {
+    let keyword = |name| call.arguments.find_keyword(name).map(|kw| &kw.value);
+    let action = match keyword("action") {
+        None => "store",
+        Some(expr) => literal(expr)?,
+    };
+    if !matches!(action, "store" | "store_true" | "store_false") || keyword("required").is_some() {
+        return None;
+    }
+    match keyword("default") {
+        Some(Expr::BooleanLiteral(value)) => Some(OptionDefault::Bool(value.value)),
+        Some(Expr::NoneLiteral(_)) => Some(OptionDefault::None),
+        Some(Expr::NumberLiteral(value)) => number_default(&value.value, false),
+        Some(Expr::UnaryOp(op)) if matches!(op.op, UnaryOp::USub | UnaryOp::UAdd) => {
+            let Expr::NumberLiteral(value) = op.operand.as_ref() else {
+                return None;
+            };
+            number_default(&value.value, op.op == UnaryOp::USub)
+        }
+        Some(Expr::StringLiteral(value)) if keyword("type").is_none() => {
+            Some(OptionDefault::String(value.value.to_str().to_owned()))
+        }
+        None if action == "store_true" => Some(OptionDefault::Bool(false)),
+        None if action == "store_false" => Some(OptionDefault::Bool(true)),
+        _ => None,
+    }
+}
+
+/// Extract defaults without importing the file or invoking the hook.
+pub fn option_declarations(body: &[Stmt]) -> Vec<OptionDeclaration> {
+    collect_declarations(&OptionStrings::new(body))
+}
+
+/// Only scan for rebindings when an option name actually references a constant.
+struct OptionStrings<'a> {
+    body: &'a [Stmt],
+    constants: OnceCell<HashMap<Name, &'a str>>,
+}
+
+impl<'a> OptionStrings<'a> {
+    fn new(body: &'a [Stmt]) -> Self {
+        Self {
+            body,
+            constants: OnceCell::new(),
+        }
+    }
+
+    fn resolve<'b>(&'b self, expr: &'b Expr) -> Option<&'b str> {
+        if let Expr::Name(name) = expr {
+            self.constants
+                .get_or_init(|| module_constants(self.body, literal))
+                .get(&name.id)
+                .copied()
+        } else {
+            literal(expr)
+        }
+    }
+}
+
+fn collect_declarations(strings: &OptionStrings<'_>) -> Vec<OptionDeclaration> {
+    let mut declarations = Vec::new();
+
+    for stmt in strings.body {
+        let Stmt::FunctionDef(hook) = stmt else {
+            continue;
+        };
+        if hook.name.as_str() != "pytest_addoption" || !has_parameter(hook, "parser") {
+            continue;
+        }
+
+        for statement in &hook.body {
+            let Stmt::Expr(stmt) = statement else {
+                continue;
+            };
+            let Expr::Call(call) = stmt.value.as_ref() else {
+                continue;
+            };
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                continue;
+            };
+            if method.attr.as_str() != "addoption"
+                || !matches!(method.value.as_ref(), Expr::Name(owner) if owner.id == "parser")
+            {
+                continue;
+            }
+            let mut flags = call
+                .arguments
+                .args
+                .iter()
+                .filter_map(|arg| strings.resolve(arg));
+            let mut names = flags.clone().map(str::to_owned).collect::<BTreeSet<_>>();
+            let static_arguments = flags.clone().count() == call.arguments.args.len()
+                && call.arguments.keywords.iter().all(|kw| kw.arg.is_some());
+            // pytest uses the first long flag, falling back to the first short flag.
+            let destination = if let Some(dest) = call.arguments.find_keyword("dest") {
+                strings.resolve(&dest.value).map(str::to_owned)
+            } else if static_arguments {
+                flags
+                    .clone()
+                    .find(|flag| flag.starts_with("--"))
+                    .or_else(|| flags.next())
+                    .map(|flag| flag.trim_start_matches('-').replace('-', "_"))
+            } else {
+                None
+            };
+            let default = if destination.is_some()
+                && !hook.is_async
+                && hook.decorator_list.is_empty()
+                && static_arguments
+                && !names.is_empty()
+                && names
+                    .iter()
+                    .all(|flag| flag.starts_with('-') && !flag.trim_start_matches('-').is_empty())
+            {
+                declared_default(call)
+            } else {
+                None
+            };
+            names.extend(destination);
+            declarations.push(OptionDeclaration {
+                names,
+                default,
+                start: call.start(),
+            });
+        }
+    }
+    declarations
 }
 
 fn literal(expr: &Expr) -> Option<&str> {
@@ -165,6 +345,7 @@ fn inspect_statement(
     lines: &LineIndex,
     statement: &Stmt,
     in_class: bool,
+    strings: &OptionStrings<'_>,
     report: &mut PytestCompatibility,
 ) {
     match statement {
@@ -172,7 +353,7 @@ fn inspect_statement(
             let mut local = bindings.clone();
             for member in &class.body {
                 if let Stmt::FunctionDef(method) = member {
-                    inspect_statement(path, &local, lines, member, true, report);
+                    inspect_statement(path, &local, lines, member, true, strings, report);
                     if matches!(method.name.as_str(), "__init__" | "__new__") {
                         report.findings.insert(finding(
                             path,
@@ -202,7 +383,10 @@ fn inspect_statement(
                     }
                     .visit_body(&function.body);
                 }
-            } else if function.name.starts_with("pytest_") && !fixture {
+            } else if function.name.starts_with("pytest_")
+                && !fixture
+                && (in_class || !report.supported_option_hook(path, function))
+            {
                 let (message, action) = if function.name.as_str() == "pytest_generate_tests" {
                     (
                         "Karva only runs synchronous module-level `pytest_generate_tests` hooks."
@@ -224,9 +408,11 @@ fn inspect_statement(
                     lines,
                 ));
             }
-            if has_parameter(function, "request") && (function.name.starts_with("test") || fixture)
+            if (has_parameter(function, "request") || has_parameter(function, "pytestconfig"))
+                && (function.name.starts_with("test") || fixture)
             {
                 RequestVisitor {
+                    strings,
                     path,
                     lines,
                     report,
@@ -339,30 +525,38 @@ fn finding(
     }
 }
 
-struct RequestVisitor<'a> {
+struct RequestVisitor<'a, 'module> {
+    strings: &'a OptionStrings<'module>,
     path: &'a Utf8Path,
     lines: &'a LineIndex,
     report: &'a mut PytestCompatibility,
 }
 
-impl<'a> Visitor<'a> for RequestVisitor<'a> {
+impl<'a> Visitor<'a> for RequestVisitor<'a, '_> {
     fn visit_expr(&mut self, expression: &'a Expr) {
         if let Expr::Call(call) = expression
             && let Expr::Attribute(method) = call.func.as_ref()
             && method.attr.as_str() == "getoption"
-            && let Expr::Attribute(config) = method.value.as_ref()
-            && config.attr.as_str() == "config"
-            && request_owner(&config.value) == Some("request")
+            && let Some(owner) = match method.value.as_ref() {
+                Expr::Attribute(config)
+                    if config.attr.as_str() == "config"
+                        && request_owner(&config.value) == Some("request") =>
+                {
+                    Some("request.config")
+                }
+                Expr::Name(name) if name.id == "pytestconfig" => Some("pytestconfig"),
+                _ => None,
+            }
             && let Some(name) = call
                 .arguments
                 .find_argument_value("name", 0)
-                .and_then(literal)
+                .and_then(|expr| self.strings.resolve(expr))
         {
             let read = finding(
                 self.path,
                 "pytest-option",
                 call.range(),
-                format!("`request.config.getoption` reads `{name}` from pytest configuration."),
+                format!("`{owner}.getoption` reads `{name}` from pytest configuration."),
                 "No matching declaration found in the scanned files. Check pytest plugins and other conftests.",
                 self.lines,
             );
@@ -425,6 +619,9 @@ fn supported_attribute(owner: &str, attr: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+    use ruff_python_parser::parse_module;
+
     use super::*;
 
     fn check_pytest_file(
@@ -470,11 +667,12 @@ def client(request):
             "def pytest_addoption(parser):\n    parser.addoption('-R', '--record-mode', dest='mode')",
             PythonVersion::PY312,
         );
-        let reads: Vec<_> = report
+        let mut reads: Vec<_> = report
             .findings(Utf8Path::new(""))
             .into_iter()
             .filter(|f| f.code == "pytest-option")
             .collect();
+        reads.sort_by_key(|read| read.line);
         assert_eq!(reads.len(), 5);
         assert_eq!(reads[0].line, 6);
         assert!(reads[0].message.contains("update_mypy"));
@@ -483,6 +681,53 @@ def client(request):
         assert!(reads[2].action.contains("possible plugin `plugin.py:2`"));
         assert!(reads[3].action.contains("No matching declaration"));
         assert_eq!(reads[3].action, reads[4].action);
+    }
+
+    #[test]
+    fn reports_only_unambiguous_local_defaults_as_guidance() {
+        let mut findings = check_pytest_file(
+            Utf8Path::new("conftest.py"),
+            r#"
+IMAGES: str = "--images"
+def pytest_addoption(parser):
+    parser.addoption("-I", IMAGES, action="store_true")
+    parser.addoption("--first", dest="shared", default=1)
+    parser.addoption("--second", dest="shared", default=2)
+
+def test_images(pytestconfig):
+    pytestconfig.getoption(IMAGES)
+    pytestconfig.getoption("--first")
+    pytestconfig.getoption("unknown")
+"#,
+            PythonVersion::PY312,
+        );
+        findings.sort_by_key(|finding| finding.line);
+        assert_eq!(findings.len(), 3);
+        assert!(findings[0].is_guidance);
+        assert!(findings[0].message.contains("pytestconfig.getoption"));
+        assert!(!findings[1].is_guidance);
+        assert!(findings[1].action.contains("KARVA_PYTEST_OPTIONS"));
+        assert!(!findings[2].is_guidance);
+    }
+
+    #[rstest]
+    fn rejects_rebound_option_constants(
+        #[values(
+            "FLAG = '--other'",
+            "if enabled: FLAG = '--other'",
+            "del FLAG",
+            "import FLAG.submodule",
+            "from flags import *",
+            "globals()[key] = '--other'",
+            "def change():\n    global FLAG\n    FLAG = '--other'"
+        )]
+        rebinding: &str,
+    ) {
+        let source = format!(
+            "FLAG = '--flag'\ndef pytest_addoption(parser):\n    parser.addoption(FLAG, action='store_true')\n{rebinding}\n"
+        );
+        let body = parse_module(&source).expect("valid source").into_suite();
+        assert!(option_defaults(&option_declarations(&body)).is_empty());
     }
 
     #[test]
